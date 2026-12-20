@@ -17,7 +17,7 @@ import (
 
 func TestLoadWorkersFromRaft(t *testing.T) {
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, zap.NewNop())
+	fsm := consensus.NewFSM(m, zap.NewNop())
 	payload, err := json.Marshal(consensus.RegisterWorkerPayload{Worker: &storage.WorkerInfo{
 		ID: "worker-1", Address: "localhost:9001", MaxConcurrentJobs: 4, Status: "active",
 	}})

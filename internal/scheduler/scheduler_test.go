@@ -39,7 +39,7 @@ func testConfig() *config.Config {
 func TestScheduler_NewScheduler(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
@@ -54,7 +54,7 @@ func TestScheduler_NewScheduler(t *testing.T) {
 func TestScheduler_RegisterWorker(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -73,7 +73,7 @@ func TestScheduler_RegisterWorker(t *testing.T) {
 func TestScheduler_ListWorkers(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -99,7 +99,7 @@ func TestScheduler_ListWorkers(t *testing.T) {
 func TestScheduler_UpdateHeartbeat(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -126,7 +126,7 @@ func TestScheduler_UpdateHeartbeat(t *testing.T) {
 func TestScheduler_RemoveWorker(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -143,7 +143,7 @@ func TestScheduler_RemoveWorker(t *testing.T) {
 func TestScheduler_CheckWorkerHealth(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -174,7 +174,7 @@ func TestScheduler_CheckWorkerHealth(t *testing.T) {
 func TestScheduler_PolicyBasedWorkerSelection(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -232,7 +232,7 @@ func TestScheduler_PolicyBasedWorkerSelection(t *testing.T) {
 func TestScheduler_SchedulePendingJobs_NoWorkers(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -246,7 +246,7 @@ func TestScheduler_SchedulePendingJobs_NoWorkers(t *testing.T) {
 func TestScheduler_Stop(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 
@@ -257,7 +257,7 @@ func TestScheduler_Stop(t *testing.T) {
 func TestScheduler_PolicyIgnoresInactiveWorkers(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetrics("test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
 

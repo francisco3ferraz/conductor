@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,10 +10,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/hashicorp/raft"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -26,7 +22,6 @@ type FSM struct {
 	workers         map[string]*storage.WorkerInfo
 	deadLetterQueue map[string]*job.Job // Jobs that exhausted retries
 	logger          *zap.Logger
-	ctx             context.Context // Parent context for tracing propagation
 	metrics         *metrics.Metrics
 	leader          SetLeaderPayload
 }
@@ -114,91 +109,58 @@ type SetLeaderPayload struct {
 }
 
 // NewFSM creates a new finite state machine
-// ctx is used as the parent context for tracing operations in Apply
-func NewFSM(ctx context.Context, metrics *metrics.Metrics, logger *zap.Logger) *FSM {
+func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	return &FSM{
 		jobs:            make(map[string]*job.Job),
 		workers:         make(map[string]*storage.WorkerInfo),
 		deadLetterQueue: make(map[string]*job.Job),
 		logger:          logger,
-		ctx:             ctx,
 		metrics:         metrics,
 	}
 }
 
 // Apply applies a Raft log entry to the FSM
 func (f *FSM) Apply(log *raft.Log) interface{} {
-	// Create tracing context for Raft operations, using FSM's parent context
-	tracer := tracing.GetTracer("conductor.raft")
-	parentCtx := f.ctx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	ctx, span := tracer.Start(parentCtx, "raft.apply_command",
-		trace.WithAttributes(
-			attribute.String("raft.index", fmt.Sprintf("%d", log.Index)),
-			attribute.String("raft.term", fmt.Sprintf("%d", log.Term)),
-		),
-	)
-	defer span.End()
-
 	var cmd Command
 	if err := json.Unmarshal(log.Data, &cmd); err != nil {
-		span.RecordError(err)
-		span.SetAttributes(attribute.String("error.message", "failed to unmarshal command"))
 		f.logger.Error("Failed to unmarshal command", zap.Error(err))
 		return err
 	}
-
-	span.SetAttributes(attribute.String("raft.command_type", cmd.Type))
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	switch cmd.Type {
 	case CommandSubmitJob:
-		span.AddEvent("applying_submit_job")
-		return f.applySubmitJob(ctx, cmd.Payload)
+		return f.applySubmitJob(cmd.Payload)
 	case CommandAssignJob:
-		span.AddEvent("applying_assign_job")
-		return f.applyAssignJob(ctx, cmd.Payload)
+		return f.applyAssignJob(cmd.Payload)
 	case CommandUnassignJob:
-		span.AddEvent("applying_unassign_job")
-		return f.applyUnassignJob(ctx, cmd.Payload)
+		return f.applyUnassignJob(cmd.Payload)
 	case CommandCompleteJob:
-		span.AddEvent("applying_complete_job")
-		return f.applyCompleteJob(ctx, cmd.Payload)
+		return f.applyCompleteJob(cmd.Payload)
 	case CommandFailJob:
-		span.AddEvent("applying_fail_job")
-		return f.applyFailJob(ctx, cmd.Payload)
+		return f.applyFailJob(cmd.Payload)
 	case CommandRetryJob:
-		span.AddEvent("applying_retry_job")
-		return f.applyRetryJob(ctx, cmd.Payload)
+		return f.applyRetryJob(cmd.Payload)
 	case CommandMoveToDLQ:
-		span.AddEvent("applying_move_to_dlq")
-		return f.applyMoveToDLQ(ctx, cmd.Payload)
+		return f.applyMoveToDLQ(cmd.Payload)
 	case CommandRetryFromDLQ:
-		span.AddEvent("applying_retry_from_dlq")
-		return f.applyRetryFromDLQ(ctx, cmd.Payload)
+		return f.applyRetryFromDLQ(cmd.Payload)
 	case CommandRegisterWorker:
-		span.AddEvent("applying_register_worker")
-		return f.applyRegisterWorker(ctx, cmd.Payload)
+		return f.applyRegisterWorker(cmd.Payload)
 	case CommandRemoveWorker:
-		span.AddEvent("applying_remove_worker")
-		return f.applyRemoveWorker(ctx, cmd.Payload)
+		return f.applyRemoveWorker(cmd.Payload)
 	case CommandSetLeader:
-		span.AddEvent("applying_set_leader")
 		return f.applySetLeader(cmd.Payload)
 	default:
 		err := fmt.Errorf("unknown command type: %s", cmd.Type)
-		span.RecordError(err)
-		span.SetAttributes(attribute.String("error.message", err.Error()))
 		f.logger.Error("Unknown command", zap.Error(err))
 		return err
 	}
 }
 
-func (f *FSM) applySubmitJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 	var p SubmitJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal SubmitJobPayload: %w", err)
@@ -216,7 +178,7 @@ func (f *FSM) applySubmitJob(_ context.Context, payload json.RawMessage) interfa
 	return nil
 }
 
-func (f *FSM) applyAssignJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	var p AssignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal AssignJobPayload: %w", err)
@@ -237,7 +199,7 @@ func (f *FSM) applyAssignJob(_ context.Context, payload json.RawMessage) interfa
 	return nil
 }
 
-func (f *FSM) applyUnassignJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
 	var p UnassignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal UnassignJobPayload: %w", err)
@@ -265,7 +227,7 @@ func (f *FSM) applyUnassignJob(_ context.Context, payload json.RawMessage) inter
 	return nil
 }
 
-func (f *FSM) applyCompleteJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 	var p CompleteJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal CompleteJobPayload: %w", err)
@@ -298,7 +260,7 @@ func (f *FSM) applyCompleteJob(_ context.Context, payload json.RawMessage) inter
 	return nil
 }
 
-func (f *FSM) applyFailJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 	var p FailJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal FailJobPayload: %w", err)
@@ -330,7 +292,7 @@ func (f *FSM) applyFailJob(_ context.Context, payload json.RawMessage) interface
 	return nil
 }
 
-func (f *FSM) applyRetryJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRetryJob(payload json.RawMessage) interface{} {
 	var p RetryJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RetryJobPayload: %w", err)
@@ -355,7 +317,7 @@ func (f *FSM) applyRetryJob(_ context.Context, payload json.RawMessage) interfac
 	return nil
 }
 
-func (f *FSM) applyMoveToDLQ(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyMoveToDLQ(payload json.RawMessage) interface{} {
 	var p MoveToDLQPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal MoveToDLQPayload: %w", err)
@@ -377,7 +339,7 @@ func (f *FSM) applyMoveToDLQ(_ context.Context, payload json.RawMessage) interfa
 	return nil
 }
 
-func (f *FSM) applyRetryFromDLQ(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 	var p RetryFromDLQPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RetryFromDLQPayload: %w", err)
@@ -403,7 +365,7 @@ func (f *FSM) applyRetryFromDLQ(_ context.Context, payload json.RawMessage) inte
 	return nil
 }
 
-func (f *FSM) applyRegisterWorker(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRegisterWorker(payload json.RawMessage) interface{} {
 	var p RegisterWorkerPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RegisterWorkerPayload: %w", err)
@@ -414,7 +376,7 @@ func (f *FSM) applyRegisterWorker(_ context.Context, payload json.RawMessage) in
 	return nil
 }
 
-func (f *FSM) applyRemoveWorker(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRemoveWorker(payload json.RawMessage) interface{} {
 	var p RemoveWorkerPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RemoveWorkerPayload: %w", err)

@@ -14,7 +14,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/security"
-	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -39,32 +38,7 @@ func main() {
 	}
 	defer logger.Sync()
 
-	// Initialize distributed tracing
-	tracingConfig := tracing.DefaultConfig()
-	tracingConfig.ServiceName = "conductor-worker"
-	tracingConfig.ServiceVersion = "1.0.0"
-	tracingConfig.Environment = string(cfg.Profile)
-
-	// Match tracing security to profile
-	if cfg.Profile == config.ProfileProduction || cfg.Profile == config.ProfileStaging {
-		tracingConfig.Insecure = false
-	} else {
-		tracingConfig.Insecure = true
-	}
-
 	ctx := context.Background()
-	tracingShutdown, err := tracing.Initialize(ctx, tracingConfig)
-	if err != nil {
-		logger.Error("Failed to initialize tracing", zap.Error(err))
-		// Don't exit - tracing is optional in development
-	} else {
-		defer tracingShutdown()
-		logger.Info("Distributed tracing initialized",
-			zap.String("service", tracingConfig.ServiceName),
-			zap.String("endpoint", tracingConfig.OTLPEndpoint),
-			zap.Bool("secure", !tracingConfig.Insecure),
-		)
-	}
 
 	logger.Info("Starting worker node",
 		zap.String("worker_id", cfg.Worker.WorkerID),

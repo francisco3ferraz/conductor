@@ -7,7 +7,6 @@ import (
 	"log"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/francisco3ferraz/conductor/pkg/client"
 )
 
@@ -33,21 +32,6 @@ func main() {
 	token := flag.String("token", "", "JWT Bearer token")
 
 	flag.Parse()
-
-	// Initialize distributed tracing
-	tracingConfig := tracing.DefaultConfig()
-	tracingConfig.ServiceName = "conductor-client"
-	tracingConfig.ServiceVersion = "1.0.0"
-	// Client defaults to insecure for development; override via env vars for production
-
-	ctx := context.Background()
-	tracingShutdown, err := tracing.Initialize(ctx, tracingConfig)
-	if err != nil {
-		// Tracing is optional for client
-		log.Printf("Warning: Failed to initialize tracing: %v", err)
-	} else {
-		defer tracingShutdown()
-	}
 
 	// Create client options
 	var opts []client.ClientOption

@@ -21,7 +21,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/scheduler"
 	"github.com/francisco3ferraz/conductor/internal/security"
 	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -47,34 +46,7 @@ func main() {
 	}
 	defer logger.Sync()
 
-	// Initialize distributed tracing
-	tracingConfig := tracing.DefaultConfig()
-	tracingConfig.ServiceName = "conductor-master"
-	tracingConfig.ServiceVersion = "1.0.0"
-	tracingConfig.Environment = string(cfg.Profile)
-
-	// Match tracing security to profile (production = secure, dev = insecure)
-	if cfg.Profile == config.ProfileProduction || cfg.Profile == config.ProfileStaging {
-		tracingConfig.Insecure = false
-		logger.Info("Tracing configured for secure OTLP connection")
-	} else {
-		tracingConfig.Insecure = true
-		logger.Info("Tracing configured for insecure OTLP connection (development mode)")
-	}
-
 	ctx := context.Background()
-	tracingShutdown, err := tracing.Initialize(ctx, tracingConfig)
-	if err != nil {
-		logger.Error("Failed to initialize tracing", zap.Error(err))
-		// Don't exit - tracing is optional in development
-	} else {
-		defer tracingShutdown()
-		logger.Info("Distributed tracing initialized",
-			zap.String("service", tracingConfig.ServiceName),
-			zap.String("endpoint", tracingConfig.OTLPEndpoint),
-			zap.Bool("secure", !tracingConfig.Insecure),
-		)
-	}
 
 	logger.Info("Starting master node",
 		zap.String("node_id", cfg.Cluster.NodeID),
@@ -97,8 +69,7 @@ func main() {
 	m := metrics.NewMetrics("conductor")
 	logger.Info("Prometheus metrics initialized")
 
-	// Initialize Raft FSM with tracing context and metrics
-	fsm := consensus.NewFSM(ctx, m, logger)
+	fsm := consensus.NewFSM(m, logger)
 
 	// Initialize security components
 	var raftTLSConfig *security.TLSConfig

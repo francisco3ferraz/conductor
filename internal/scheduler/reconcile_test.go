@@ -25,7 +25,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	require.NoError(t, l.Close())
 
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, zap.NewNop())
+	fsm := consensus.NewFSM(m, zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
-	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -67,10 +66,7 @@ func WithDialOptions(opts ...grpc.DialOption) ClientOption {
 
 // NewClient creates a new Conductor client
 func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
-	// Default options
-	options := &clientOptions{
-		dialOptions: rpc.GetClientInterceptors(),
-	}
+	options := &clientOptions{}
 
 	// Apply options
 	for _, opt := range opts {

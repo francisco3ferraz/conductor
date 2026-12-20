@@ -2,7 +2,6 @@ package consensus_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -17,7 +16,7 @@ import (
 
 func newFSM() *consensus.FSM {
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	return consensus.NewFSM(context.Background(), m, zap.NewNop())
+	return consensus.NewFSM(m, zap.NewNop())
 }
 
 func applySetLeader(t *testing.T, fsm *consensus.FSM, nodeID, grpcAddr string) {

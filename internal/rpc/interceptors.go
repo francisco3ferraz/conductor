@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	oteltrace "go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	grpccodes "google.golang.org/grpc/codes"
@@ -24,26 +22,12 @@ func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 		handler grpc.UnaryHandler,
 	) (interface{}, error) {
 		start := time.Now()
-
-		// Extract trace information if available
-		span := oteltrace.SpanFromContext(ctx)
-		traceID := span.SpanContext().TraceID().String()
-
-		// Call the handler
 		resp, err := handler(ctx, req)
 
-		// Log the request
-		duration := time.Since(start)
 		fields := []zap.Field{
 			zap.String("method", info.FullMethod),
-			zap.Duration("duration", duration),
+			zap.Duration("duration", time.Since(start)),
 		}
-
-		// Add trace ID if available
-		if span.SpanContext().IsValid() {
-			fields = append(fields, zap.String("trace_id", traceID))
-		}
-
 		if err != nil {
 			fields = append(fields, zap.Error(err))
 			logger.Error("RPC call failed", fields...)
@@ -99,20 +83,13 @@ func ChainInterceptors(interceptors ...grpc.UnaryServerInterceptor) grpc.UnarySe
 	}
 }
 
-// GetServerInterceptors returns the standard gRPC server options with tracing
+// GetServerInterceptors returns the standard gRPC server options: request
+// logging and panic recovery.
 func GetServerInterceptors(logger *zap.Logger) []grpc.ServerOption {
 	return []grpc.ServerOption{
-		grpc.StatsHandler(otelgrpc.NewServerHandler()), // OpenTelemetry tracing via stats handler
 		grpc.ChainUnaryInterceptor(
-			LoggingInterceptor(logger),  // Logging with trace IDs
-			RecoveryInterceptor(logger), // Panic recovery
+			LoggingInterceptor(logger),
+			RecoveryInterceptor(logger),
 		),
-	}
-}
-
-// GetClientInterceptors returns the standard gRPC client options with tracing
-func GetClientInterceptors() []grpc.DialOption {
-	return []grpc.DialOption{
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 	}
 }
