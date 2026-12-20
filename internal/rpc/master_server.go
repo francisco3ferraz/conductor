@@ -22,7 +22,7 @@ import (
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
 	UpdateHeartbeat(workerID string, activeJobs int)
-	RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs []string)
+	RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs, runningJobIDs []string)
 	GetFailureDetector() *failover.FailureDetector
 	GetRecoveryManager() *failover.RecoveryManager
 	CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error
@@ -417,7 +417,7 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 
 	// Update worker heartbeat in scheduler (includes failover system)
 	if s.scheduler != nil {
-		s.scheduler.RecordWorkerHeartbeat(req.WorkerId, stats, req.HeldJobIds)
+		s.scheduler.RecordWorkerHeartbeat(req.WorkerId, stats, req.HeldJobIds, req.RunningJobIds)
 	}
 
 	return &proto.HeartbeatResponse{

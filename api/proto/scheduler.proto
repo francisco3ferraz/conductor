@@ -135,6 +135,9 @@ message HeartbeatRequest {
   // Every job the worker holds, from the push until its result is delivered.
   // The leader re-queues jobs it assigned to this worker that are not listed.
   repeated string held_job_ids = 3;
+  // The held jobs that have started executing. The leader records them as
+  // running, which starts their timeout.
+  repeated string running_job_ids = 4;
 }
 
 message HeartbeatResponse {

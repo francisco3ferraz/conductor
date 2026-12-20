@@ -158,6 +158,21 @@ func TestCompletionFromPreviousAssigneeIsRejected(t *testing.T) {
 	assert.Equal(t, job.StatusCompleted, j.Status)
 }
 
+func TestStartJobRecordsRunningSinceGivenTime(t *testing.T) {
+	fsm := newFSM()
+	id := assignedJob(t, fsm)
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+
+	assert.Error(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: id, WorkerID: "worker-2", StartedAt: at}), "not worker-2's job")
+	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: id, WorkerID: "worker-1", StartedAt: at}))
+	assert.Error(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: id, WorkerID: "worker-1", StartedAt: at.Add(time.Minute)}), "already running")
+
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusRunning, j.Status)
+	assert.True(t, at.Equal(j.StartedAt), "StartedAt = %v, want %v", j.StartedAt, at)
+}
+
 func TestCancelCompletedJobIsRejected(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)

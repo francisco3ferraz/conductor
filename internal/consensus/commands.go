@@ -81,6 +81,21 @@ func (a *ApplyCommand) AssignJob(jobID, workerID string) error {
 	return a.raft.Apply(cmdBytes, a.applyTimeout)
 }
 
+// StartJob records that workerID began executing a job at startedAt
+func (a *ApplyCommand) StartJob(jobID, workerID string, startedAt time.Time) error {
+	payload, err := json.Marshal(StartJobPayload{JobID: jobID, WorkerID: workerID, StartedAt: startedAt})
+	if err != nil {
+		return fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	cmdBytes, err := json.Marshal(Command{Type: CommandStartJob, Payload: payload})
+	if err != nil {
+		return fmt.Errorf("failed to marshal command: %w", err)
+	}
+
+	return a.raft.Apply(cmdBytes, a.applyTimeout)
+}
+
 // UnassignJob unassigns a job from a worker (rollback operation)
 func (a *ApplyCommand) UnassignJob(jobID string) error {
 	payload, err := json.Marshal(UnassignJobPayload{

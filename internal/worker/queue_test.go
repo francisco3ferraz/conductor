@@ -157,6 +157,34 @@ func (b *blockingReporter) ReportResult(_ context.Context, jobID string, _ *job.
 	return nil
 }
 
+func TestJobQueue_ListsOnlyStartedJobsAsRunning(t *testing.T) {
+	logger := zap.NewNop()
+	reporter := &blockingReporter{reporting: make(chan string, 1), release: make(chan struct{})}
+	queue := NewJobQueue(NewExecutor("test-worker", logger), reporter, 1, logger) // one job at a time
+	queue.Start()
+	defer queue.Stop()
+
+	first := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 60, "test")
+	second := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 60, "test")
+	require.NoError(t, first.Assign("test-worker"))
+	require.NoError(t, second.Assign("test-worker"))
+	queue.Enqueue(context.Background(), first)
+
+	select {
+	case <-reporter.reporting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("job was not executed")
+	}
+	// first is stuck delivering its result, so second waits in the queue.
+	queue.Enqueue(context.Background(), second)
+	assert.ElementsMatch(t, []string{first.ID, second.ID}, queue.HeldJobIDs())
+	assert.Equal(t, []string{first.ID}, queue.RunningJobIDs())
+
+	close(reporter.release)
+	require.Eventually(t, func() bool { return len(queue.HeldJobIDs()) == 0 }, 10*time.Second, 10*time.Millisecond)
+	assert.Empty(t, queue.RunningJobIDs())
+}
+
 func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
 	logger := zap.NewNop()
 	reporter := &blockingReporter{reporting: make(chan string, 1), release: make(chan struct{})}

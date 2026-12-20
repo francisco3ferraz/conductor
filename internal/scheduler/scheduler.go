@@ -553,7 +553,7 @@ func (s *Scheduler) handleWorkerFailure(workerID string) {
 }
 
 // RecordWorkerHeartbeat records a heartbeat from a worker
-func (s *Scheduler) RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs []string) {
+func (s *Scheduler) RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs, runningJobIDs []string) {
 	if s.failureDetector != nil {
 		s.failureDetector.RecordHeartbeat(workerID, stats)
 	}
@@ -561,7 +561,24 @@ func (s *Scheduler) RecordWorkerHeartbeat(workerID string, stats *failover.Worke
 	// Also update the local registry
 	s.registry.UpdateHeartbeat(workerID, int(stats.ActiveJobs))
 
-	s.reconcileAssignments(workerID, heldJobIDs, time.Now())
+	now := time.Now()
+	s.recordStarts(workerID, runningJobIDs, now)
+	s.reconcileAssignments(workerID, heldJobIDs, now)
+}
+
+// recordStarts moves the jobs a worker reports running from assigned to
+// running in Raft, which starts their timeout. The start time is when the
+// leader heard about it, up to one heartbeat after the worker began.
+func (s *Scheduler) recordStarts(workerID string, runningJobIDs []string, now time.Time) {
+	for _, id := range runningJobIDs {
+		j, err := s.fsm.GetJob(id)
+		if err != nil || j.AssignedTo != workerID || j.Status != job.StatusAssigned {
+			continue // already recorded, or no longer this worker's attempt
+		}
+		if err := s.applier.StartJob(id, workerID, now); err != nil {
+			s.logger.Error("Failed to record job start", zap.String("job_id", id), zap.Error(err))
+		}
+	}
 }
 
 // lostAssignmentGrace is how long a job assigned to a worker may be missing
@@ -572,9 +589,11 @@ func (s *Scheduler) lostAssignmentGrace() time.Duration {
 	return s.cfg.Scheduler.AssignmentTimeout + 2*s.cfg.Worker.HeartbeatInterval
 }
 
-// reconcileAssignments re-queues jobs that Raft assigns to workerID but the
-// worker does not hold. That happens when a leader recorded an assignment and
-// died before pushing the job: no worker would ever run or report it.
+// reconcileAssignments re-queues jobs that Raft gives to workerID but the
+// worker does not hold. An assigned job was never received (a leader recorded
+// the assignment and died before pushing it), so it is re-queued without
+// spending an attempt. A running job was lost by the worker, for example in a
+// restart, so the attempt counts as failed.
 func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, now time.Time) {
 	held := make(map[string]bool, len(heldJobIDs))
 	for _, id := range heldJobIDs {
@@ -588,7 +607,8 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, n
 	prev := s.missingSince[workerID]
 	missing := make(map[string]time.Time)
 	for _, j := range s.fsm.ListJobs() {
-		if j.AssignedTo != workerID || j.Status != job.StatusAssigned || held[j.ID] {
+		active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
+		if j.AssignedTo != workerID || !active || held[j.ID] {
 			continue
 		}
 		since, seen := prev[j.ID]
@@ -599,14 +619,21 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, n
 			missing[j.ID] = since
 			continue
 		}
-		if err := s.applier.UnassignJob(j.ID); err != nil {
-			s.logger.Error("Failed to re-queue lost assignment", zap.String("job_id", j.ID), zap.Error(err))
+		var err error
+		if j.Status == job.StatusAssigned {
+			err = s.applier.UnassignJob(j.ID)
+		} else {
+			err = s.applier.FailJob(j.ID, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
+		}
+		if err != nil {
+			s.logger.Error("Failed to re-queue lost job", zap.String("job_id", j.ID), zap.Error(err))
 			missing[j.ID] = since
 			continue
 		}
-		s.logger.Warn("Re-queued job its worker never received",
+		s.logger.Warn("Re-queued job its worker does not hold",
 			zap.String("job_id", j.ID),
 			zap.String("worker_id", workerID),
+			zap.String("was", j.Status.String()),
 			zap.Duration("missing_for", now.Sub(since)),
 		)
 	}

@@ -35,7 +35,7 @@ func TestJobStateMachine(t *testing.T) {
 	assert.Error(t, err)
 
 	// Test start
-	err = j.Start()
+	err = j.Start(time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, StatusRunning, j.Status)
 	assert.False(t, j.StartedAt.IsZero())
@@ -52,7 +52,7 @@ func TestJobStateMachine(t *testing.T) {
 func TestJobFailAndRetry(t *testing.T) {
 	j := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
 	j.Assign("worker-1")
-	j.Start()
+	j.Start(time.Now())
 
 	// First failure - should allow retry
 	err := j.Fail("network error")
@@ -64,7 +64,7 @@ func TestJobFailAndRetry(t *testing.T) {
 
 	// Retry
 	j.Assign("worker-2")
-	j.Start()
+	j.Start(time.Now())
 	j.Fail("timeout")
 
 	assert.Equal(t, 2, j.RetryCount)
@@ -72,7 +72,7 @@ func TestJobFailAndRetry(t *testing.T) {
 
 	// Third failure - should mark as failed
 	j.Assign("worker-3")
-	j.Start()
+	j.Start(time.Now())
 	j.Fail("persistent error")
 
 	assert.Equal(t, 3, j.RetryCount)
@@ -110,7 +110,7 @@ func TestJobCancel(t *testing.T) {
 	// Cannot cancel completed job
 	j2 := New(TypeDataAnalysis, []byte("data"), 1, 3, 0, "test-node")
 	j2.Assign("worker-1")
-	j2.Start()
+	j2.Start(time.Now())
 	j2.Complete(NewResult([]byte("result"), time.Second))
 
 	err = j2.Cancel()
@@ -122,7 +122,7 @@ func TestJobDuration(t *testing.T) {
 	j.Assign("worker-1")
 
 	time.Sleep(10 * time.Millisecond)
-	j.Start()
+	j.Start(time.Now())
 
 	time.Sleep(50 * time.Millisecond)
 	j.Complete(NewResult([]byte("output"), 50*time.Millisecond))
@@ -135,7 +135,7 @@ func TestJobTimeout(t *testing.T) {
 	// Job with 100ms timeout
 	j := New(TypeImageProcessing, []byte("test"), 1, 3, 0, "test-node") // 0 = no timeout
 	j.Assign("worker-1")
-	j.Start()
+	j.Start(time.Now())
 
 	// Should not timeout with 0 timeout
 	assert.False(t, j.IsTimeout())
@@ -149,7 +149,7 @@ func TestJobTimeout(t *testing.T) {
 	// Not timeout before starting
 	assert.False(t, timeoutJob.IsTimeout())
 
-	timeoutJob.Start()
+	timeoutJob.Start(time.Now())
 
 	// Should not timeout immediately
 	assert.False(t, timeoutJob.IsTimeout())

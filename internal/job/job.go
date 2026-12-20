@@ -102,13 +102,14 @@ func (j *Job) Assign(workerID string) error {
 	return nil
 }
 
-// Start marks the job as running
-func (j *Job) Start() error {
+// Start marks the job as running since at. The caller supplies the time so
+// every Raft replica records the same one.
+func (j *Job) Start(at time.Time) error {
 	if j.Status != StatusAssigned {
 		return fmt.Errorf("cannot start job in status %s", j.Status)
 	}
 	j.Status = StatusRunning
-	j.StartedAt = time.Now()
+	j.StartedAt = at
 	return nil
 }
 

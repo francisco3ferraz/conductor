@@ -934,7 +934,10 @@ type HeartbeatRequest struct {
 	Stats    *WorkerStats           `protobuf:"bytes,2,opt,name=stats,proto3" json:"stats,omitempty"`
 	// Every job the worker holds, from the push until its result is delivered.
 	// The leader re-queues jobs it assigned to this worker that are not listed.
-	HeldJobIds    []string `protobuf:"bytes,3,rep,name=held_job_ids,json=heldJobIds,proto3" json:"held_job_ids,omitempty"`
+	HeldJobIds []string `protobuf:"bytes,3,rep,name=held_job_ids,json=heldJobIds,proto3" json:"held_job_ids,omitempty"`
+	// The held jobs that have started executing. The leader records them as
+	// running, which starts their timeout.
+	RunningJobIds []string `protobuf:"bytes,4,rep,name=running_job_ids,json=runningJobIds,proto3" json:"running_job_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -986,6 +989,13 @@ func (x *HeartbeatRequest) GetStats() *WorkerStats {
 func (x *HeartbeatRequest) GetHeldJobIds() []string {
 	if x != nil {
 		return x.HeldJobIds
+	}
+	return nil
+}
+
+func (x *HeartbeatRequest) GetRunningJobIds() []string {
+	if x != nil {
+		return x.RunningJobIds
 	}
 	return nil
 }
@@ -1878,12 +1888,13 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\n" +
 	"not_leader\x18\x03 \x01(\bR\tnotLeader\x12\x1f\n" +
 	"\vleader_addr\x18\x04 \x01(\tR\n" +
-	"leaderAddr\"{\n" +
+	"leaderAddr\"\xa3\x01\n" +
 	"\x10HeartbeatRequest\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12(\n" +
 	"\x05stats\x18\x02 \x01(\v2\x12.proto.WorkerStatsR\x05stats\x12 \n" +
 	"\fheld_job_ids\x18\x03 \x03(\tR\n" +
-	"heldJobIds\"\x95\x01\n" +
+	"heldJobIds\x12&\n" +
+	"\x0frunning_job_ids\x18\x04 \x03(\tR\rrunningJobIds\"\x95\x01\n" +
 	"\x11HeartbeatResponse\x12\x10\n" +
 	"\x03ack\x18\x01 \x01(\bR\x03ack\x12.\n" +
 	"\x13assigned_jobs_count\x18\x02 \x01(\x05R\x11assignedJobsCount\x12\x1d\n" +

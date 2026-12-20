@@ -30,6 +30,7 @@ type FSM struct {
 const (
 	CommandSubmitJob      = "submit_job"
 	CommandAssignJob      = "assign_job"
+	CommandStartJob       = "start_job"
 	CommandUnassignJob    = "unassign_job"
 	CommandCompleteJob    = "complete_job"
 	CommandFailJob        = "fail_job"
@@ -55,6 +56,14 @@ type SubmitJobPayload struct {
 type AssignJobPayload struct {
 	JobID    string `json:"job_id"`
 	WorkerID string `json:"worker_id"`
+}
+
+// StartJobPayload records that the assigned worker began executing a job.
+// StartedAt is set by the leader, so all replicas store the same time.
+type StartJobPayload struct {
+	JobID     string    `json:"job_id"`
+	WorkerID  string    `json:"worker_id"`
+	StartedAt time.Time `json:"started_at"`
 }
 
 // UnassignJobPayload is the payload for unassigning a job (rollback)
@@ -132,6 +141,8 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 		return f.applySubmitJob(cmd.Payload)
 	case CommandAssignJob:
 		return f.applyAssignJob(cmd.Payload)
+	case CommandStartJob:
+		return f.applyStartJob(cmd.Payload)
 	case CommandUnassignJob:
 		return f.applyUnassignJob(cmd.Payload)
 	case CommandCompleteJob:
@@ -191,6 +202,27 @@ func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	f.logger.Debug("Job assigned",
 		zap.String("job_id", p.JobID),
 		zap.String("worker_id", p.WorkerID))
+	return nil
+}
+
+func (f *FSM) applyStartJob(payload json.RawMessage) interface{} {
+	var p StartJobPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal StartJobPayload: %w", err)
+	}
+
+	j, exists := f.jobs[p.JobID]
+	if !exists {
+		return fmt.Errorf("StartJob: job not found: %s", p.JobID)
+	}
+	if j.AssignedTo != p.WorkerID {
+		return fmt.Errorf("StartJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
+	}
+	if err := j.Start(p.StartedAt); err != nil {
+		return fmt.Errorf("failed to start job %s: %w", p.JobID, err)
+	}
+
+	f.logger.Debug("Job running", zap.String("job_id", p.JobID), zap.String("worker_id", p.WorkerID))
 	return nil
 }
 

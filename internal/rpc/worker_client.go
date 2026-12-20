@@ -113,9 +113,10 @@ func (w *WorkerClient) Register(ctx context.Context) error {
 
 // StartHeartbeat sends a heartbeat to the leader every interval until ctx
 // ends. Each one lists the jobs heldJobs returns, so the leader can re-queue
-// jobs it assigned here that never arrived.
-func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, heldJobs func() []string) {
-	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, w.GetStats, heldJobs, w.logger).Start(ctx)
+// jobs it assigned here that never arrived, and the ones runningJobs returns,
+// so it can record them as running.
+func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, heldJobs, runningJobs func() []string) {
+	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, w.GetStats, heldJobs, runningJobs, w.logger).Start(ctx)
 }
 
 // ReportResult delivers a job's result to the leader. It keeps trying across
