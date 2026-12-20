@@ -125,6 +125,7 @@ func main() {
 		logger.Fatal("Failed to create Raft node", zap.Error(err))
 	}
 	defer raftNode.Shutdown()
+	m.ObserveCluster(fsm.JobCounts, raftNode.IsLeader)
 
 	logger.Info("Raft node initialized",
 		zap.String("node_id", raftConfig.NodeID),

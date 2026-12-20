@@ -34,7 +34,7 @@ func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Shutdown() })
 	require.NoError(t, node.WaitForLeader(5*time.Second))
-	return fsm, consensus.NewApplyCommand(node, time.Second, nil)
+	return fsm, consensus.NewApplyCommand(node, time.Second)
 }
 
 func TestApplyReturnsStateMachineRejection(t *testing.T) {

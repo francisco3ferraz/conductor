@@ -59,7 +59,7 @@ func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consen
 	s := &Scheduler{
 		raftNode:     raftNode,
 		fsm:          fsm,
-		applier:      consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout, metrics),
+		applier:      consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
 		logger:       logger,
 		cfg:          cfg,
 		registry:     worker.NewRegistry(),
@@ -407,7 +407,6 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				policyName = policy.Name()
 			}
 			s.metrics.RecordSchedulingAttempt(policyName, "success", schedulingLatency)
-			s.metrics.JobsActive.Inc()
 		}
 
 		// Update worker's active job count in registry (not on the local copy!)

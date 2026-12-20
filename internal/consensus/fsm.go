@@ -183,7 +183,6 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 	// Record metrics
 	if f.metrics != nil {
 		f.metrics.JobsTotal.WithLabelValues(p.Job.Type.String(), p.Job.Status.String()).Inc()
-		f.metrics.JobQueueSize.Inc()
 	}
 
 	return nil
@@ -288,8 +287,6 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 	// Record metrics
 	if f.metrics != nil {
 		f.metrics.UpdateJobMetrics(job.Type.String(), "completed", duration)
-		f.metrics.JobsActive.Dec()
-		f.metrics.JobQueueSize.Dec()
 	}
 
 	return nil
@@ -333,7 +330,9 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 	// Record metrics
 	if f.metrics != nil {
 		f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
-		f.metrics.JobsActive.Dec()
+		if j.Status == job.StatusFailed {
+			f.metrics.DLQMovements.Inc()
+		}
 	}
 
 	return nil
@@ -458,6 +457,23 @@ func (f *FSM) ListJobs() []*job.Job {
 		jobs = append(jobs, j)
 	}
 	return jobs
+}
+
+// JobCounts returns how many jobs are pending, assigned or running, and in
+// the dead letter queue.
+func (f *FSM) JobCounts() (pending, active, dead int) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	for _, j := range f.jobs {
+		switch j.Status {
+		case job.StatusPending:
+			pending++
+		case job.StatusAssigned, job.StatusRunning:
+			active++
+		}
+	}
+	return pending, active, len(f.deadLetterQueue)
 }
 
 // GetWorker retrieves a worker by ID (read-only)
