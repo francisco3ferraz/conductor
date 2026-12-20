@@ -236,6 +236,21 @@ func (a *ApplyCommand) RegisterWorker(worker *storage.WorkerInfo) error {
 	return a.raft.Apply(cmdBytes, a.applyTimeout)
 }
 
+// SetLeader announces the gRPC address of the leader with this node ID
+func (a *ApplyCommand) SetLeader(nodeID, grpcAddr string) error {
+	payload, err := json.Marshal(SetLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
+	if err != nil {
+		return fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	cmdBytes, err := json.Marshal(Command{Type: CommandSetLeader, Payload: payload})
+	if err != nil {
+		return fmt.Errorf("failed to marshal command: %w", err)
+	}
+
+	return a.raft.Apply(cmdBytes, a.applyTimeout)
+}
+
 // RemoveWorker removes a worker from the cluster
 func (a *ApplyCommand) RemoveWorker(workerID string) error {
 	payload, err := json.Marshal(RemoveWorkerPayload{WorkerID: workerID})

@@ -25,7 +25,7 @@ grpc:
 
 worker:
   worker_id: staging-worker-1
-  master_addr: staging-master.conductor.svc:9000
+  master_addrs: [staging-master.conductor.svc:9000]
   heartbeat_interval: 3s
   heartbeat_timeout: 10s
   result_timeout: 15s

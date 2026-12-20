@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 // connMetadata tracks connection state and lifecycle
@@ -203,7 +204,7 @@ func (f *ClientForwarder) ForwardSubmitJob(ctx context.Context, leaderAddr strin
 	}
 
 	client := proto.NewMasterServiceClient(conn)
-	resp, err := client.SubmitJob(ctx, req)
+	resp, err := client.SubmitJob(withCallerToken(ctx), req)
 	if err != nil {
 		return nil, fmt.Errorf("leader SubmitJob request failed: %w", err)
 	}
@@ -223,11 +224,21 @@ func (f *ClientForwarder) ForwardCancelJob(ctx context.Context, leaderAddr strin
 	}
 
 	client := proto.NewMasterServiceClient(conn)
-	resp, err := client.CancelJob(ctx, req)
+	resp, err := client.CancelJob(withCallerToken(ctx), req)
 	if err != nil {
 		return nil, fmt.Errorf("leader CancelJob request failed: %w", err)
 	}
 	return resp, nil
+}
+
+// withCallerToken passes the caller's token on to the leader, so the leader
+// authenticates and authorizes the original caller, not this follower.
+func withCallerToken(ctx context.Context) context.Context {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if tokens := md.Get("authorization"); len(tokens) > 0 {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", tokens[0])
+	}
+	return ctx
 }
 
 // Close closes all forwarding connections and stops cleanup goroutine

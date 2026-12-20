@@ -327,9 +327,6 @@ func main() {
 	policy := getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy, logger)
 	sched.SetSchedulingPolicy(policy)
 
-	// Set job store for recovery manager
-	sched.SetJobStore(store)
-
 	// Wire scheduler to master server
 	masterSvc.SetScheduler(sched)
 

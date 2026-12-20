@@ -1,0 +1,58 @@
+package consensus_test
+
+import (
+	"net"
+	"testing"
+	"time"
+
+	"github.com/francisco3ferraz/conductor/internal/consensus"
+	"github.com/francisco3ferraz/conductor/internal/job"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+)
+
+// newSingleNode starts a one-node Raft cluster, which elects itself leader.
+func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+
+	fsm := newFSM()
+	node, err := consensus.NewRaftNode(&consensus.Config{
+		NodeID:            "node-1",
+		BindAddr:          addr,
+		DataDir:           t.TempDir(),
+		Bootstrap:         true,
+		HeartbeatTimeout:  500 * time.Millisecond,
+		ElectionTimeout:   time.Second,
+		SnapshotInterval:  time.Hour,
+		SnapshotThreshold: 1000,
+	}, fsm, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Shutdown() })
+	require.NoError(t, node.WaitForLeader(5*time.Second))
+	return fsm, consensus.NewApplyCommand(node, time.Second, nil)
+}
+
+func TestApplyReturnsStateMachineRejection(t *testing.T) {
+	fsm, apply := newSingleNode(t)
+
+	err := apply.CompleteJob("job-missing", &job.Result{Success: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "job not found: job-missing")
+
+	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+	require.NoError(t, apply.SubmitJob(j))
+	require.NoError(t, apply.AssignJob(j.ID, "worker-1"))
+
+	err = apply.AssignJob(j.ID, "worker-2")
+	require.Error(t, err, "a job that is already assigned cannot be assigned again")
+	assert.Contains(t, err.Error(), "cannot assign job in status assigned")
+
+	got, err := fsm.GetJob(j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "worker-1", got.AssignedTo)
+}

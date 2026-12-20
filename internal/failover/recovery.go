@@ -8,7 +8,6 @@ import (
 
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 )
 
@@ -21,7 +20,6 @@ type SchedulerInterface interface {
 // RecoveryManager handles job recovery and reassignment when workers fail
 type RecoveryManager struct {
 	scheduler     SchedulerInterface
-	jobStore      storage.Store
 	fsm           JobStateMachine
 	applyCmd      *consensus.ApplyCommand
 	logger        *zap.Logger
@@ -40,8 +38,6 @@ type RecoveryManager struct {
 type JobStateMachine interface {
 	GetJob(id string) (*job.Job, error)
 	ListJobs() []*job.Job
-	AssignJob(jobID, workerID string) error
-	FailJob(jobID, errorMsg string) error
 	ListDLQJobs() []*job.Job
 	GetDLQJob(id string) (*job.Job, error)
 }
@@ -61,7 +57,6 @@ type RecoveryStats struct {
 func NewRecoveryManager(
 	ctx context.Context,
 	scheduler SchedulerInterface,
-	jobStore storage.Store,
 	fsm JobStateMachine,
 	applyCmd *consensus.ApplyCommand,
 	maxRetries int,
@@ -72,7 +67,6 @@ func NewRecoveryManager(
 
 	return &RecoveryManager{
 		scheduler:     scheduler,
-		jobStore:      jobStore,
 		fsm:           fsm,
 		applyCmd:      applyCmd,
 		logger:        logger,
@@ -230,7 +224,7 @@ func (rm *RecoveryManager) recoverJob(j *job.Job) error {
 
 		// First fail the job
 		errMsg := fmt.Sprintf("Permanent failure: worker failures exceeded max retries (%d/%d)", j.RetryCount, rm.maxRetries)
-		if err := rm.fsm.FailJob(j.ID, errMsg); err != nil {
+		if err := rm.applyCmd.FailJob(j.ID, errMsg); err != nil {
 			return fmt.Errorf("failed to mark job as failed: %w", err)
 		}
 
@@ -270,16 +264,8 @@ func (rm *RecoveryManager) recoverJob(j *job.Job) error {
 		}
 	}
 
-	// Check if there are any healthy workers available
-	if !rm.hasHealthyWorkers() {
-		rm.logger.Warn("No healthy workers available for job reassignment",
-			zap.String("job_id", j.ID),
-		)
-		// Job remains in pending state until workers become available
-		return nil
-	}
-
-	// Attempt to reassign the job to a different worker
+	// Attempt to reassign. With no worker available the job stays pending and
+	// the scheduler loop assigns it once one is.
 	if err := rm.scheduler.TriggerAssignment(rm.ctx); err != nil {
 		rm.logger.Error("Failed to trigger job reassignment",
 			zap.String("job_id", j.ID),
@@ -309,22 +295,6 @@ func (rm *RecoveryManager) resetJobForReassignment(j *job.Job) error {
 		zap.Int("new_retry_count", j.RetryCount+1))
 
 	return nil
-}
-
-// hasHealthyWorkers checks if there are any active workers available
-func (rm *RecoveryManager) hasHealthyWorkers() bool {
-	workers, err := rm.jobStore.ListWorkers()
-	if err != nil {
-		rm.logger.Error("Failed to list workers", zap.Error(err))
-		return false
-	}
-
-	for _, w := range workers {
-		if w.Status == "active" {
-			return true
-		}
-	}
-	return false
 }
 
 // RecoverOrphanedJobs finds and recovers jobs that may have been orphaned

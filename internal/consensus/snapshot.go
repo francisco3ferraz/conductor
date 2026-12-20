@@ -17,6 +17,7 @@ type FSMSnapshot struct {
 	jobs            map[string]*job.Job
 	workers         map[string]*storage.WorkerInfo
 	deadLetterQueue map[string]*job.Job
+	leader          SetLeaderPayload
 }
 
 // Persist writes the snapshot to the given sink with gzip compression
@@ -31,6 +32,7 @@ func (s *FSMSnapshot) Persist(sink raft.SnapshotSink) error {
 			"jobs":              s.jobs,
 			"workers":           s.workers,
 			"dead_letter_queue": s.deadLetterQueue,
+			"leader":            s.leader,
 		}
 
 		// Use JSON encoder for streaming (more memory efficient than Marshal)
@@ -85,6 +87,7 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 		jobs:            jobs,
 		workers:         workers,
 		deadLetterQueue: dlq,
+		leader:          f.leader,
 	}, nil
 }
 
@@ -102,6 +105,7 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 		Jobs            map[string]*job.Job            `json:"jobs"`
 		Workers         map[string]*storage.WorkerInfo `json:"workers"`
 		DeadLetterQueue map[string]*job.Job            `json:"dead_letter_queue"`
+		Leader          SetLeaderPayload               `json:"leader"`
 	}
 
 	// Try gzip decompression first
@@ -119,6 +123,7 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 
 		f.jobs = snapshot.Jobs
 		f.workers = snapshot.Workers
+		f.leader = snapshot.Leader
 		if snapshot.DeadLetterQueue != nil {
 			f.deadLetterQueue = snapshot.DeadLetterQueue
 		} else {
@@ -144,6 +149,7 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 
 	f.jobs = snapshot.Jobs
 	f.workers = snapshot.Workers
+	f.leader = snapshot.Leader
 	if snapshot.DeadLetterQueue != nil {
 		f.deadLetterQueue = snapshot.DeadLetterQueue
 	} else {

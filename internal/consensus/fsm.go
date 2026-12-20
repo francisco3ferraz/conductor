@@ -28,6 +28,7 @@ type FSM struct {
 	logger          *zap.Logger
 	ctx             context.Context // Parent context for tracing propagation
 	metrics         *metrics.Metrics
+	leader          SetLeaderPayload
 }
 
 // Command types for state machine operations
@@ -42,6 +43,7 @@ const (
 	CommandRetryFromDLQ   = "retry_from_dlq"
 	CommandRegisterWorker = "register_worker"
 	CommandRemoveWorker   = "remove_worker"
+	CommandSetLeader      = "set_leader"
 )
 
 // Command represents a state machine command
@@ -102,6 +104,13 @@ type RegisterWorkerPayload struct {
 // RemoveWorkerPayload is the payload for removing a worker
 type RemoveWorkerPayload struct {
 	WorkerID string `json:"worker_id"`
+}
+
+// SetLeaderPayload records where a leader serves gRPC. Raft only knows each
+// node's Raft address, so followers need this to forward client requests.
+type SetLeaderPayload struct {
+	NodeID   string `json:"node_id"`
+	GRPCAddr string `json:"grpc_addr"`
 }
 
 // NewFSM creates a new finite state machine
@@ -177,6 +186,9 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 	case CommandRemoveWorker:
 		span.AddEvent("applying_remove_worker")
 		return f.applyRemoveWorker(ctx, cmd.Payload)
+	case CommandSetLeader:
+		span.AddEvent("applying_set_leader")
+		return f.applySetLeader(cmd.Payload)
 	default:
 		err := fmt.Errorf("unknown command type: %s", cmd.Type)
 		span.RecordError(err)
@@ -413,6 +425,27 @@ func (f *FSM) applyRemoveWorker(_ context.Context, payload json.RawMessage) inte
 	return nil
 }
 
+func (f *FSM) applySetLeader(payload json.RawMessage) interface{} {
+	var p SetLeaderPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal SetLeaderPayload: %w", err)
+	}
+	f.leader = p
+	return nil
+}
+
+// LeaderGRPCAddr returns the gRPC address announced by the Raft leader with
+// this node ID, or "" if that leader has not announced one yet. Right after an
+// election the stored address still belongs to the previous leader.
+func (f *FSM) LeaderGRPCAddr(leaderID string) string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if leaderID == "" || f.leader.NodeID != leaderID {
+		return ""
+	}
+	return f.leader.GRPCAddr
+}
+
 // Snapshot creates a snapshot of the current state
 func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
 	return f.CreateSnapshot()
@@ -445,32 +478,6 @@ func (f *FSM) ListJobs() []*job.Job {
 		jobs = append(jobs, j)
 	}
 	return jobs
-}
-
-// AssignJob assigns a job to a worker (for JobStateMachine interface)
-func (f *FSM) AssignJob(jobID, workerID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	job, exists := f.jobs[jobID]
-	if !exists {
-		return fmt.Errorf("job not found: %s", jobID)
-	}
-
-	return job.Assign(workerID)
-}
-
-// FailJob fails a job (for JobStateMachine interface)
-func (f *FSM) FailJob(jobID, errorMsg string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	job, exists := f.jobs[jobID]
-	if !exists {
-		return fmt.Errorf("job not found: %s", jobID)
-	}
-
-	return job.Fail(errorMsg)
 }
 
 // GetWorker retrieves a worker by ID (read-only)

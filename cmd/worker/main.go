@@ -12,7 +12,6 @@ import (
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
-	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/security"
 	"github.com/francisco3ferraz/conductor/internal/tracing"
@@ -23,47 +22,6 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
-
-// MasterResultReporter implements rpc.ResultReporter interface
-type MasterResultReporter struct {
-	client   proto.MasterServiceClient
-	workerID string
-	logger   *zap.Logger
-}
-
-// ReportResult sends job result to the master
-func (r *MasterResultReporter) ReportResult(ctx context.Context, jobID string, result *job.Result) error {
-	r.logger.Info("Job execution completed",
-		zap.String("job_id", jobID),
-		zap.Bool("success", result.Success),
-		zap.Int64("duration_ms", result.DurationMs),
-	)
-
-	// Report result to master via gRPC
-	reportCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	resp, err := r.client.ReportResult(reportCtx, &proto.ReportResultRequest{
-		JobId:    jobID,
-		WorkerId: r.workerID,
-		Result: &proto.JobResult{
-			Success:    result.Success,
-			Output:     result.Output,
-			Error:      result.Error,
-			DurationMs: result.DurationMs,
-		},
-	})
-	if err != nil {
-		r.logger.Error("Failed to report result", zap.Error(err))
-		return err
-	}
-
-	if !resp.Success {
-		r.logger.Warn("Result report not acknowledged", zap.String("message", resp.Message))
-	}
-
-	return nil
-}
 
 func main() {
 	// Load configuration
@@ -110,7 +68,7 @@ func main() {
 
 	logger.Info("Starting worker node",
 		zap.String("worker_id", cfg.Worker.WorkerID),
-		zap.String("master_addr", cfg.Worker.MasterAddr),
+		zap.Strings("master_addrs", cfg.Worker.MasterAddrs),
 		zap.Int("max_jobs", cfg.Worker.MaxConcurrentJobs),
 	)
 
@@ -164,11 +122,15 @@ func main() {
 	// Create job executor
 	exec := worker.NewExecutor(cfg.Worker.WorkerID, logger)
 
+	// Determine worker's gRPC address to advertise (use WORKER_ADDR env var or default)
+	advertiseAddr := fmt.Sprintf("localhost:%d", cfg.GRPC.WorkerPort)
+
 	// Create worker client with TLS and JWT credentials
 	workerClient, err := rpc.NewWorkerClient(
 		cfg.Worker.WorkerID,
-		cfg.Worker.MasterAddr,
-		exec,
+		cfg.Worker.MasterAddrs,
+		advertiseAddr,
+		int32(cfg.Worker.MaxConcurrentJobs),
 		logger,
 		tlsCreds, // nil for insecure, or valid credentials for TLS
 		jwtToken, // empty for no auth, or valid JWT for RBAC
@@ -186,38 +148,29 @@ func main() {
 		logger,
 	)
 
-	// Determine worker's gRPC address to advertise (use WORKER_ADDR env var or default)
-	advertiseAddr := fmt.Sprintf("localhost:%d", cfg.GRPC.WorkerPort)
-
-	// Register with master
-	regCtx := context.Background()
-	if err := workerClient.Register(regCtx, int32(cfg.Worker.MaxConcurrentJobs), advertiseAddr); err != nil {
+	// Register with the leader, waiting long enough for an election to finish
+	regCtx, regCancel := context.WithTimeout(ctx, 30*time.Second)
+	if err := workerClient.Register(regCtx); err != nil {
 		logger.Fatal("Failed to register with master", zap.Error(err))
 	}
+	regCancel()
+
+	// Create priority job queue
+	jobQueue := worker.NewJobQueue(exec, workerClient, cfg.Worker.MaxConcurrentJobs, logger)
+	jobQueue.Start()
+	defer jobQueue.Stop()
 
 	// Start heartbeat goroutine
 	heartbeatCtx, heartbeatCancel := context.WithCancel(ctx)
 	defer heartbeatCancel()
 
-	go workerClient.StartHeartbeat(heartbeatCtx)
+	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue.HeldJobIDs)
 
 	// Start worker manager
 	if err := mgr.Start(heartbeatCtx); err != nil {
 		logger.Fatal("Failed to start worker manager", zap.Error(err))
 	}
 	defer mgr.Stop()
-
-	// Create result reporter that sends results back to master
-	resultReporter := &MasterResultReporter{
-		client:   workerClient.Client,
-		workerID: cfg.Worker.WorkerID,
-		logger:   logger,
-	}
-
-	// Create priority job queue
-	jobQueue := worker.NewJobQueue(exec, resultReporter, cfg.Worker.MaxConcurrentJobs, logger)
-	jobQueue.Start()
-	defer jobQueue.Stop()
 
 	// Create gRPC server with interceptors
 	interceptors := []grpc.UnaryServerInterceptor{
@@ -227,7 +180,7 @@ func main() {
 	grpcServer := grpc.NewServer(
 		grpc.UnaryInterceptor(rpc.ChainInterceptors(interceptors...)),
 	)
-	workerSvc := rpc.NewWorkerServer(cfg.Worker.WorkerID, exec, jobQueue, resultReporter, cfg, logger)
+	workerSvc := rpc.NewWorkerServer(cfg.Worker.WorkerID, exec, jobQueue, workerClient, cfg, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 
 	workerAddr := fmt.Sprintf(":%d", cfg.GRPC.WorkerPort)

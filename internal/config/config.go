@@ -85,7 +85,7 @@ type GRPCConfig struct {
 
 type WorkerConfig struct {
 	WorkerID          string        `mapstructure:"worker_id"`
-	MasterAddr        string        `mapstructure:"master_addr"`
+	MasterAddrs       []string      `mapstructure:"master_addrs"` // Every master; the worker finds the leader among them
 	HeartbeatInterval time.Duration `mapstructure:"heartbeat_interval"`
 	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"`
 	ResultTimeout     time.Duration `mapstructure:"result_timeout"` // Timeout for reporting job results
@@ -272,7 +272,7 @@ func bindEnvVars(v *viper.Viper) {
 
 	// Worker
 	v.BindEnv("worker.worker_id", "WORKER_ID")
-	v.BindEnv("worker.master_addr", "MASTER_ADDR")
+	v.BindEnv("worker.master_addrs", "MASTER_ADDRS", "MASTER_ADDR") // comma-separated
 	v.BindEnv("worker.heartbeat_interval", "WORKER_HEARTBEAT_INTERVAL")
 	v.BindEnv("worker.heartbeat_timeout", "WORKER_HEARTBEAT_TIMEOUT")
 	v.BindEnv("worker.result_timeout", "WORKER_RESULT_TIMEOUT")
@@ -373,7 +373,7 @@ func setCommonDefaults(v *viper.Viper) {
 
 	// Worker
 	v.SetDefault("worker.worker_id", "worker-1")
-	v.SetDefault("worker.master_addr", "localhost:9000")
+	v.SetDefault("worker.master_addrs", []string{"localhost:9000"})
 	v.SetDefault("worker.heartbeat_interval", "3s")
 	v.SetDefault("worker.heartbeat_timeout", "10s")
 	v.SetDefault("worker.result_timeout", "10s")

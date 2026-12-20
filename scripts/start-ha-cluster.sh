@@ -186,7 +186,7 @@ log "Node 3 started."
 log "Starting Worker..."
 (
     export WORKER_ID="worker-1"
-    export MASTER_ADDR="localhost:9000"
+    export MASTER_ADDRS="localhost:9000,localhost:9002,localhost:9004"
     # Worker needs to trust the master's cert or skip verify
     export SECURITY_TLS_SKIP_VERIFY="true"
     

@@ -25,7 +25,7 @@ grpc:
 
 worker:
   worker_id: dev-worker-1
-  master_addr: localhost:9000
+  master_addrs: [localhost:9000]
   heartbeat_interval: 3s
   heartbeat_timeout: 10s
   result_timeout: 10s

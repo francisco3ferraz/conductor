@@ -144,3 +144,38 @@ func TestPriorityQueue_Size(t *testing.T) {
 
 	assert.Equal(t, 0, queue.Size(), "Queue should be empty after processing")
 }
+
+// blockingReporter holds every report until release is closed.
+type blockingReporter struct {
+	reporting chan string
+	release   chan struct{}
+}
+
+func (b *blockingReporter) ReportResult(_ context.Context, jobID string, _ *job.Result) error {
+	b.reporting <- jobID
+	<-b.release
+	return nil
+}
+
+func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
+	logger := zap.NewNop()
+	reporter := &blockingReporter{reporting: make(chan string, 1), release: make(chan struct{})}
+	queue := NewJobQueue(NewExecutor("test-worker", logger), reporter, 1, logger)
+	queue.Start()
+	defer queue.Stop()
+
+	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 60, "test")
+	require.NoError(t, j.Assign("test-worker")) // pushed jobs arrive assigned
+	queue.Enqueue(context.Background(), j)
+	assert.Equal(t, []string{j.ID}, queue.HeldJobIDs(), "held from the moment it is queued")
+
+	select {
+	case <-reporter.reporting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("job was not executed")
+	}
+	assert.Equal(t, []string{j.ID}, queue.HeldJobIDs(), "still held while its result is being delivered")
+
+	close(reporter.release)
+	require.Eventually(t, func() bool { return len(queue.HeldJobIDs()) == 0 }, 5*time.Second, 10*time.Millisecond)
+}

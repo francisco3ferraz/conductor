@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/hashicorp/raft"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -23,7 +25,7 @@ import (
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
 	UpdateHeartbeat(workerID string, activeJobs int)
-	RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats)
+	RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs []string)
 	GetFailureDetector() *failover.FailureDetector
 	GetRecoveryManager() *failover.RecoveryManager
 	CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error
@@ -57,6 +59,12 @@ func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *conf
 	}
 }
 
+// leaderGRPCAddr returns the gRPC address the current leader announced, or ""
+// if it has not announced one yet.
+func (s *MasterServer) leaderGRPCAddr() string {
+	return s.fsm.LeaderGRPCAddr(s.raftNode.LeaderID())
+}
+
 // SetScheduler sets the scheduler reference (to avoid circular dependency)
 func (s *MasterServer) SetScheduler(scheduler Scheduler) {
 	s.scheduler = scheduler
@@ -79,7 +87,7 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
 		span.AddEvent("forwarding_to_leader")
-		leader := s.raftNode.Leader()
+		leader := s.leaderGRPCAddr()
 		if leader == "" {
 			span.RecordError(fmt.Errorf("no leader available"))
 			span.SetAttributes(attribute.String("error.message", "no leader available"))
@@ -293,7 +301,7 @@ func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest)
 func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
 	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.raftNode.Leader()
+		leader := s.leaderGRPCAddr()
 		if leader == "" {
 			return &proto.CancelJobResponse{
 				Success: false,
@@ -390,6 +398,9 @@ func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRe
 
 // RegisterWorker handles worker registration
 func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
+	if !s.raftNode.IsLeader() {
+		return &proto.RegisterWorkerResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
+	}
 	s.logger.Info("Worker registration request",
 		zap.String("worker_id", req.WorkerId),
 		zap.String("address", req.Address),
@@ -429,6 +440,9 @@ func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWo
 
 // Heartbeat handles worker heartbeat messages
 func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
+	if !s.raftNode.IsLeader() {
+		return &proto.HeartbeatResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
+	}
 	s.logger.Debug("Worker heartbeat",
 		zap.String("worker_id", req.WorkerId),
 		zap.Int32("active_jobs", req.Stats.ActiveJobs),
@@ -443,7 +457,7 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 
 	// Update worker heartbeat in scheduler (includes failover system)
 	if s.scheduler != nil {
-		s.scheduler.RecordWorkerHeartbeat(req.WorkerId, stats)
+		s.scheduler.RecordWorkerHeartbeat(req.WorkerId, stats, req.HeldJobIds)
 	}
 
 	return &proto.HeartbeatResponse{
@@ -455,11 +469,7 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
 	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.raftNode.Leader()
-		return &proto.ReportResultResponse{
-			Success: false,
-			Message: fmt.Sprintf("not leader, redirect to %s", leader),
-		}, nil
+		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
 
 	s.logger.Info("Job result reported",
@@ -484,6 +494,10 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 		err = s.applier.FailJob(req.JobId, result.Error)
 	}
 
+	if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+		// Leadership moved while the result was being written; the worker retries with the new leader.
+		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
+	}
 	if err != nil {
 		s.logger.Error("Failed to apply job result", zap.Error(err))
 		return &proto.ReportResultResponse{

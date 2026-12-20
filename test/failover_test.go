@@ -1,0 +1,354 @@
+// Package test holds end-to-end tests that run the real master and worker
+// binaries as separate processes.
+package test
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/pkg/client"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+)
+
+// repoRoot is where the binaries look for ./config/<profile>.yaml.
+const repoRoot = ".."
+
+type master struct {
+	nodeID   string
+	grpcAddr string
+	cmd      *exec.Cmd
+}
+
+// TestLeaderFailover kills the Raft leader of a 3-master cluster and requires
+// that the cluster keeps running jobs: the job submitted just before the kill
+// and new jobs submitted to either survivor all complete.
+func TestLeaderFailover(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a 3-master cluster")
+	}
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+
+	masters := make([]*master, 3)
+	for i := range masters {
+		joinAddr := ""
+		if i > 0 {
+			joinAddr = masters[0].grpcAddr
+		}
+		masters[i] = startMaster(t, bin, logDir, i+1, joinAddr)
+		// A node joins by calling the leader, so the first one must lead before the others start.
+		if i == 0 {
+			waitForLeader(t, masters[:1], 15*time.Second)
+		}
+	}
+	leader := waitForLeader(t, masters, 15*time.Second)
+	if leader != masters[0] {
+		t.Fatalf("expected bootstrap node %s to lead, got %s", masters[0].nodeID, leader.nodeID)
+	}
+	// Until every node has joined, losing the leader can leave no majority.
+	waitForJoined(t, masters, 15*time.Second)
+
+	masterAddrs := ""
+	for i, m := range masters {
+		if i > 0 {
+			masterAddrs += ","
+		}
+		masterAddrs += m.grpcAddr
+	}
+	startWorker(t, bin, logDir, "worker-1", masterAddrs)
+	waitForWorkers(t, leader, 1, 15*time.Second)
+
+	beforeKill := submit(t, leader, "image_processing")
+	stop(t, leader.cmd)
+
+	survivors := make([]*master, 0, 2)
+	for _, m := range masters {
+		if m != leader {
+			survivors = append(survivors, m)
+		}
+	}
+	newLeader := waitForLeader(t, survivors, 10*time.Second)
+	var follower *master
+	for _, m := range survivors {
+		if m != newLeader {
+			follower = m
+		}
+	}
+
+	viaLeader := submit(t, newLeader, "image_processing")
+	viaFollower := submit(t, follower, "image_processing")
+
+	for _, id := range []string{beforeKill, viaLeader, viaFollower} {
+		if got := waitForTerminal(t, newLeader, id, 45*time.Second); got.Status != "completed" {
+			t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
+		}
+	}
+}
+
+// TestWorkerFailover kills the worker running a job and requires the job to
+// be retried on the other worker and complete there.
+func TestWorkerFailover(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and two workers")
+	}
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	m := startMaster(t, bin, logDir, 1, "")
+	waitForLeader(t, []*master{m}, 15*time.Second)
+
+	workers := map[string]*exec.Cmd{
+		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr),
+		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr),
+	}
+	waitForWorkers(t, m, 2, 15*time.Second)
+
+	// data_analysis runs 3-5s, long enough to kill its worker mid-job.
+	id := submit(t, m, "data_analysis")
+	first := waitForAssignment(t, m, id, 10*time.Second)
+	stop(t, workers[first])
+
+	// Failure detection takes up to 3 heartbeat timeouts (30s in dev), then the retry delay.
+	j := waitForTerminal(t, m, id, 60*time.Second)
+	if j.Status != "completed" {
+		t.Fatalf("job %s ended %q, want \"completed\"", id, j.Status)
+	}
+	if j.AssignedTo == first {
+		t.Errorf("job %s completed on %s, the worker that was killed", id, first)
+	}
+}
+
+func buildBinaries(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"master", "worker"} {
+		cmd := exec.Command("go", "build", "-o", filepath.Join(dir, name), "./cmd/"+name)
+		cmd.Dir = repoRoot
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", name, err, out)
+		}
+	}
+	return dir
+}
+
+func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string) *master {
+	t.Helper()
+	m := &master{
+		nodeID:   fmt.Sprintf("master-%d", n),
+		grpcAddr: fmt.Sprintf("localhost:%d", freePort(t)),
+	}
+	data := t.TempDir()
+	_, grpcPort, _ := net.SplitHostPort(m.grpcAddr)
+	env := []string{
+		"NODE_ID=" + m.nodeID,
+		fmt.Sprintf("BIND_ADDR=localhost:%d", freePort(t)),
+		"GRPC_MASTER_PORT=" + grpcPort,
+		fmt.Sprintf("HTTP_PORT=%d", freePort(t)),
+		fmt.Sprintf("METRICS_PORT=%d", freePort(t)),
+		"RAFT_DIR=" + filepath.Join(data, "raft"),
+		"DATA_DIR=" + filepath.Join(data, "data"),
+		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
+		"JOIN_ADDR=" + joinAddr,
+	}
+	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), env)
+	return m
+}
+
+func startWorker(t *testing.T, bin, logDir, id, masterAddrs string) *exec.Cmd {
+	t.Helper()
+	env := []string{
+		"WORKER_ID=" + id,
+		"MASTER_ADDRS=" + masterAddrs,
+		fmt.Sprintf("GRPC_WORKER_PORT=%d", freePort(t)),
+	}
+	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), env)
+}
+
+func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
+	t.Helper()
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(path)
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(),
+		"CONDUCTOR_PROFILE=development",
+		"JWT_SECRET_KEY=failover-test-secret",
+		"LOG_OUTPUT=stdout",
+	)
+	cmd.Env = append(cmd.Env, env...)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		logFile.Close()
+	})
+	return cmd
+}
+
+// stop sends SIGKILL, the way a crashed machine leaves the cluster: no
+// graceful leadership transfer.
+func stop(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func health(m *master) (*proto.GetClusterHealthResponse, error) {
+	conn, err := grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return proto.NewMasterServiceClient(conn).GetClusterHealth(ctx, &proto.GetClusterHealthRequest{})
+}
+
+func waitForLeader(t *testing.T, candidates []*master, timeout time.Duration) *master {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, m := range candidates {
+			if h, err := health(m); err == nil && h.IsLeader {
+				return m
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("no leader among %d masters after %v", len(candidates), timeout)
+	return nil
+}
+
+// waitForJoined waits until every master follows or is the leader, which a
+// node only does once it has joined the cluster.
+func waitForJoined(t *testing.T, masters []*master, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		joined := 0
+		for _, m := range masters {
+			if h, err := health(m); err == nil && h.LeaderAddress != "" {
+				joined++
+			}
+		}
+		if joined == len(masters) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("not all %d masters joined after %v", len(masters), timeout)
+}
+
+// keptOnFailure returns a directory for process logs that is deleted when the
+// test passes and kept, with its path printed, when it fails.
+func keptOnFailure(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "conductor-failover-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("process logs kept in %s", dir)
+			return
+		}
+		_ = os.RemoveAll(dir)
+	})
+	return dir
+}
+
+func waitForWorkers(t *testing.T, m *master, want int32, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if h, err := health(m); err == nil && h.ActiveWorkerCount == want {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("%s did not see %d active workers after %v", m.nodeID, want, timeout)
+}
+
+func submit(t *testing.T, m *master, jobType string) string {
+	t.Helper()
+	c, err := client.NewClient(m.grpcAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, err := c.SubmitJob(ctx, jobType, []byte("failover"), 5, 3)
+	if err != nil {
+		t.Fatalf("submit via %s: %v", m.nodeID, err)
+	}
+	return id
+}
+
+// waitForAssignment returns the worker a job is assigned to once it is.
+func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
+	t.Helper()
+	c, err := client.NewClient(m.grpcAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		j, err := c.GetJobStatus(ctx, jobID)
+		cancel()
+		if err == nil && j.Status == "assigned" {
+			return j.AssignedTo
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("job %s not assigned after %v", jobID, timeout)
+	return ""
+}
+
+func waitForTerminal(t *testing.T, m *master, jobID string, timeout time.Duration) *proto.Job {
+	t.Helper()
+	c, err := client.NewClient(m.grpcAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	j, err := c.WaitForJobCompletion(ctx, jobID, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("job %s: %v", jobID, err)
+	}
+	return j
+}

@@ -143,3 +143,21 @@ func TestRaftConfigParsing(t *testing.T) {
 	assert.Equal(t, 30*time.Second, cfg.Raft.SnapshotInterval)
 	assert.Equal(t, uint64(100), cfg.Raft.SnapshotThreshold)
 }
+
+func TestMasterAddrsFromEnv(t *testing.T) {
+	t.Setenv("CONDUCTOR_PROFILE", "development")
+
+	t.Run("MASTER_ADDRS lists every master", func(t *testing.T) {
+		t.Setenv("MASTER_ADDRS", "m1:9000,m2:9000,m3:9000")
+		cfg, err := Load("")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"m1:9000", "m2:9000", "m3:9000"}, cfg.Worker.MasterAddrs)
+	})
+
+	t.Run("MASTER_ADDR still names a single master", func(t *testing.T) {
+		t.Setenv("MASTER_ADDR", "m1:9000")
+		cfg, err := Load("")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"m1:9000"}, cfg.Worker.MasterAddrs)
+	})
+}
