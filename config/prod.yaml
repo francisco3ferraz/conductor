@@ -32,7 +32,7 @@ worker:
   max_concurrent_jobs: 50
 
 scheduler:
-  scheduling_policy: capacity-aware
+  scheduling_policy: least-loaded
   job_timeout: 10m
   assignment_timeout: 10s
   max_retries: 5

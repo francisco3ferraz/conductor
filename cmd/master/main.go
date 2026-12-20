@@ -218,8 +218,7 @@ func main() {
 	sched := scheduler.NewScheduler(ctx, raftNode, fsm, cfg, m, logger)
 
 	// Configure scheduling policy based on config
-	policy := getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy, logger)
-	sched.SetSchedulingPolicy(policy)
+	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
 
 	// Wire scheduler to master server
 	masterSvc.SetScheduler(sched)
@@ -446,26 +445,14 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 	}
 }
 
-// getSchedulingPolicy creates a scheduling policy based on the configured name
-func getSchedulingPolicy(policyName string, logger *zap.Logger) scheduler.SchedulingPolicy {
+// getSchedulingPolicy creates the scheduling policy config.Validate accepted.
+func getSchedulingPolicy(policyName string) scheduler.SchedulingPolicy {
 	switch policyName {
 	case "round-robin":
-		logger.Info("Using round-robin scheduling policy")
 		return scheduler.NewRoundRobinPolicy()
 	case "least-loaded":
-		logger.Info("Using least-loaded scheduling policy")
 		return scheduler.NewLeastLoadedPolicy()
-	case "priority":
-		logger.Info("Using priority scheduling policy")
-		return scheduler.NewPriorityPolicy()
-	case "random":
-		logger.Info("Using random scheduling policy")
-		return scheduler.NewRandomPolicy()
-	case "capacity-aware":
-		logger.Info("Using capacity-aware scheduling policy")
-		return scheduler.NewCapacityAwarePolicy()
 	default:
-		logger.Warn("Unknown scheduling policy, using least-loaded", zap.String("policy", policyName))
-		return scheduler.NewLeastLoadedPolicy()
+		panic(fmt.Sprintf("unknown scheduling policy %q passed validation", policyName))
 	}
 }

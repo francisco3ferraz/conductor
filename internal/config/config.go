@@ -90,7 +90,7 @@ type WorkerConfig struct {
 }
 
 type SchedulerConfig struct {
-	SchedulingPolicy  string        `mapstructure:"scheduling_policy"` // round-robin, least-loaded, priority, random, capacity-aware
+	SchedulingPolicy  string        `mapstructure:"scheduling_policy"` // round-robin or least-loaded
 	JobTimeout        time.Duration `mapstructure:"job_timeout"`
 	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Timeout for assigning job to worker
 	MaxRetries        int           `mapstructure:"max_retries"`
@@ -483,10 +483,7 @@ func (c *Config) Validate() error {
 	if c.Scheduler.MaxRetries < 0 {
 		errors = append(errors, ValidationError{"scheduler.max_retries", fmt.Sprintf("must be non-negative, got %d", c.Scheduler.MaxRetries)})
 	}
-	validPolicies := map[string]bool{
-		"round-robin": true, "least-loaded": true, "priority": true,
-		"random": true, "capacity-aware": true,
-	}
+	validPolicies := map[string]bool{"round-robin": true, "least-loaded": true}
 	if !validPolicies[c.Scheduler.SchedulingPolicy] {
 		errors = append(errors, ValidationError{"scheduler.scheduling_policy", fmt.Sprintf("invalid policy '%s'", c.Scheduler.SchedulingPolicy)})
 	}

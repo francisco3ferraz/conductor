@@ -522,25 +522,7 @@ func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
 	defer s.mu.Unlock()
 
 	s.policy = policy
-	s.logger.Info("Scheduling policy updated", zap.String("policy", getPolicyName(policy)))
-}
-
-// getPolicyName returns a human-readable name for the policy
-func getPolicyName(policy SchedulingPolicy) string {
-	switch policy.(type) {
-	case *RoundRobinPolicy:
-		return "round-robin"
-	case *LeastLoadedPolicy:
-		return "least-loaded"
-	case *PriorityPolicy:
-		return "priority"
-	case *RandomPolicy:
-		return "random"
-	case *CapacityAwarePolicy:
-		return "capacity-aware"
-	default:
-		return "unknown"
-	}
+	s.logger.Info("Scheduling policy updated", zap.String("policy", policy.Name()))
 }
 
 // TriggerAssignment triggers the job assignment process
