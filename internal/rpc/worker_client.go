@@ -42,10 +42,6 @@ type WorkerClient struct {
 	addr         string // master all calls go to
 	conn         *grpc.ClientConn
 	registeredAt string // master this worker last registered with
-
-	activeJobs     int32
-	totalCompleted int32
-	totalFailed    int32
 }
 
 // reply is what a master's answer says about where worker calls belong.
@@ -116,7 +112,7 @@ func (w *WorkerClient) Register(ctx context.Context) error {
 // jobs it assigned here that never arrived, and the ones runningJobs returns,
 // so it can record them as running.
 func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, heldJobs, runningJobs func() []string) {
-	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, w.GetStats, heldJobs, runningJobs, w.logger).Start(ctx)
+	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, heldJobs, runningJobs, w.logger).Start(ctx)
 }
 
 // ReportResult delivers a job's result to the leader. It keeps trying across
@@ -280,9 +276,4 @@ func (w *WorkerClient) switchMaster(from, hint string) error {
 	w.conn = conn
 	w.addr = next
 	return nil
-}
-
-// GetStats returns worker statistics
-func (w *WorkerClient) GetStats() (active, completed, failed int32) {
-	return w.activeJobs, w.totalCompleted, w.totalFailed
 }
