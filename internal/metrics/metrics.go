@@ -43,10 +43,6 @@ type Metrics struct {
 	RecoverySuccesses prometheus.Counter
 	RecoveryFailures  prometheus.Counter
 	DLQMovements      prometheus.Counter
-
-	// Security metrics
-	AuthAttempts  *prometheus.CounterVec
-	RateLimitHits *prometheus.CounterVec
 }
 
 // NewMetrics creates and registers all Prometheus metrics with the default registerer
@@ -260,24 +256,6 @@ func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metric
 				Name:      "dlq_movements_total",
 				Help:      "Total number of jobs moved to dead letter queue",
 			},
-		),
-
-		// Security metrics
-		AuthAttempts: factory.NewCounterVec(
-			prometheus.CounterOpts{
-				Namespace: namespace,
-				Name:      "auth_attempts_total",
-				Help:      "Total number of authentication attempts",
-			},
-			[]string{"result"},
-		),
-		RateLimitHits: factory.NewCounterVec(
-			prometheus.CounterOpts{
-				Namespace: namespace,
-				Name:      "rate_limit_hits_total",
-				Help:      "Total number of rate limit hits",
-			},
-			[]string{"client"},
 		),
 	}
 

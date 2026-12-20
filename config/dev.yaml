@@ -43,8 +43,6 @@ log:
   level: debug
   format: json
   output: stdout
-  audit_enabled: true
-  audit_output: stdout
 
 metrics:
   enabled: true
@@ -67,15 +65,9 @@ security:
     #   export JWT_SECRET_KEY="your-secure-random-secret"
     # For development, a simple secret is acceptable (not production!)
     secret_key: "${JWT_SECRET_KEY}"  # Must be set via environment variable
-    public_key_path: ""
     issuer: conductor-dev
     audience: conductor-api
-    access_token_ttl: 15m
-    refresh_token_ttl: 168h
     skip_expiry: true
-  rbac:
-    enabled: false
-    policy_file: config/rbac-policies.json
   raft_tls:
     enabled: false
     cert_file: ""
@@ -84,9 +76,3 @@ security:
     server_name: ""
     skip_verify: true
     auto_generate: false
-  rate_limit:
-    enabled: false  # Disabled for easier development
-    requests_per_sec: 100
-    burst: 50
-    cleanup_interval: 5m
-    client_ttl: 30m

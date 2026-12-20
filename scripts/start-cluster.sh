@@ -111,7 +111,7 @@ else
     exit 1
 fi
 
-log "Cluster is running via TLS + JWT + RBAC."
+log "Cluster is running via TLS + JWT."
 log "Dashboard: http://localhost:8080/cluster/status"
 log "Press Ctrl+C to stop."
 

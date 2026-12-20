@@ -77,7 +77,7 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(NewJWTCredentials(jwtToken, allowInsecure)))
 		logger.Info("JWT authentication enabled for master connection")
 	} else {
-		logger.Warn("No JWT token provided - requests may be rejected by RBAC")
+		logger.Warn("No JWT token provided - masters outside development mode will reject this worker")
 	}
 
 	conn, err := grpc.NewClient(masterAddrs[0], dialOpts...)

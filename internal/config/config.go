@@ -104,11 +104,9 @@ type SchedulerConfig struct {
 }
 
 type LogConfig struct {
-	Level        string `mapstructure:"level"`
-	Format       string `mapstructure:"format"`
-	Output       string `mapstructure:"output"`
-	AuditEnabled bool   `mapstructure:"audit_enabled"`
-	AuditOutput  string `mapstructure:"audit_output"`
+	Level  string `mapstructure:"level"`
+	Format string `mapstructure:"format"`
+	Output string `mapstructure:"output"`
 }
 
 type MetricsConfig struct {
@@ -126,14 +124,8 @@ type SecurityConfig struct {
 	// JWT configuration for authentication
 	JWT JWTConfig `mapstructure:"jwt"`
 
-	// RBAC configuration
-	RBAC RBACConfig `mapstructure:"rbac"`
-
 	// Raft TLS configuration
 	RaftTLS TLSConfig `mapstructure:"raft_tls"`
-
-	// Rate limiting configuration
-	RateLimit RateLimitConfig `mapstructure:"rate_limit"`
 }
 
 type TLSConfig struct {
@@ -146,27 +138,11 @@ type TLSConfig struct {
 	AutoGenerate bool   `mapstructure:"auto_generate"` // Auto-generate self-signed certs
 }
 
-type RBACConfig struct {
-	Enabled    bool   `mapstructure:"enabled"`
-	PolicyFile string `mapstructure:"policy_file"`
-}
-
 type JWTConfig struct {
-	SecretKey       string        `mapstructure:"secret_key"`
-	PublicKeyPath   string        `mapstructure:"public_key_path"`
-	Issuer          string        `mapstructure:"issuer"`
-	Audience        string        `mapstructure:"audience"`
-	AccessTokenTTL  time.Duration `mapstructure:"access_token_ttl"`
-	RefreshTokenTTL time.Duration `mapstructure:"refresh_token_ttl"`
-	SkipExpiry      bool          `mapstructure:"skip_expiry"`
-}
-
-type RateLimitConfig struct {
-	Enabled         bool          `mapstructure:"enabled"`
-	RequestsPerSec  float64       `mapstructure:"requests_per_sec"`
-	Burst           int           `mapstructure:"burst"`
-	CleanupInterval time.Duration `mapstructure:"cleanup_interval"` // How often to clean up inactive limiters
-	ClientTTL       time.Duration `mapstructure:"client_ttl"`       // How long to keep inactive client limiters
+	SecretKey  string `mapstructure:"secret_key"`
+	Issuer     string `mapstructure:"issuer"`
+	Audience   string `mapstructure:"audience"`
+	SkipExpiry bool   `mapstructure:"skip_expiry"`
 }
 
 // Load loads configuration with profile-based defaults
@@ -292,8 +268,6 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("log.level", "LOG_LEVEL")
 	v.BindEnv("log.format", "LOG_FORMAT")
 	v.BindEnv("log.output", "LOG_OUTPUT")
-	v.BindEnv("log.audit_enabled", "LOG_AUDIT_ENABLED")
-	v.BindEnv("log.audit_output", "LOG_AUDIT_OUTPUT")
 
 	// Metrics
 	v.BindEnv("metrics.enabled", "METRICS_ENABLED")
@@ -312,23 +286,9 @@ func bindEnvVars(v *viper.Viper) {
 
 	// Security - JWT
 	v.BindEnv("security.jwt.secret_key", "JWT_SECRET_KEY")
-	v.BindEnv("security.jwt.public_key_path", "JWT_PUBLIC_KEY_PATH")
 	v.BindEnv("security.jwt.issuer", "JWT_ISSUER")
 	v.BindEnv("security.jwt.audience", "JWT_AUDIENCE")
-	v.BindEnv("security.jwt.access_token_ttl", "JWT_ACCESS_TOKEN_TTL")
-	v.BindEnv("security.jwt.refresh_token_ttl", "JWT_REFRESH_TOKEN_TTL")
 	v.BindEnv("security.jwt.skip_expiry", "JWT_SKIP_EXPIRY")
-
-	// Security - RBAC
-	v.BindEnv("security.rbac.enabled", "RBAC_ENABLED")
-	v.BindEnv("security.rbac.policy_file", "RBAC_POLICY_FILE")
-
-	// Security - Rate Limiting
-	v.BindEnv("security.rate_limit.enabled", "SECURITY_RATE_LIMIT_ENABLED")
-	v.BindEnv("security.rate_limit.requests_per_sec", "SECURITY_RATE_LIMIT_REQUESTS_PER_SEC")
-	v.BindEnv("security.rate_limit.burst", "SECURITY_RATE_LIMIT_BURST")
-	v.BindEnv("security.rate_limit.cleanup_interval", "SECURITY_RATE_LIMIT_CLEANUP_INTERVAL")
-	v.BindEnv("security.rate_limit.client_ttl", "SECURITY_RATE_LIMIT_CLIENT_TTL")
 
 	// Security - Raft TLS
 	v.BindEnv("security.raft_tls.enabled", "SECURITY_RAFT_TLS_ENABLED")
@@ -393,8 +353,6 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("log.level", "info")
 	v.SetDefault("log.format", "json")
 	v.SetDefault("log.output", "stdout")
-	v.SetDefault("log.audit_enabled", true)
-	v.SetDefault("log.audit_output", "stdout")
 
 	// Metrics
 	v.SetDefault("metrics.enabled", true)
@@ -406,18 +364,6 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("security.jwt.secret_key", "change-this-secret-key")
 	v.SetDefault("security.jwt.issuer", "conductor")
 	v.SetDefault("security.jwt.audience", "conductor")
-	v.SetDefault("security.jwt.access_token_ttl", "15m")
-	v.SetDefault("security.jwt.refresh_token_ttl", "168h") // 7 days
-
-	// RBAC
-	v.SetDefault("security.rbac.policy_file", "./config/rbac-policies.json")
-
-	// Rate limiting defaults
-	v.SetDefault("security.rate_limit.enabled", true)
-	v.SetDefault("security.rate_limit.requests_per_sec", 100.0)
-	v.SetDefault("security.rate_limit.burst", 50)
-	v.SetDefault("security.rate_limit.cleanup_interval", "5m")
-	v.SetDefault("security.rate_limit.client_ttl", "30m")
 }
 
 // setDevDefaults sets development-specific defaults
@@ -442,7 +388,6 @@ func setDevDefaults(v *viper.Viper) {
 	v.SetDefault("security.tls.skip_verify", true)
 	v.SetDefault("security.tls.auto_generate", true)
 	v.SetDefault("security.jwt.skip_expiry", true)
-	v.SetDefault("security.rbac.enabled", false)
 	v.SetDefault("security.raft_tls.enabled", false)
 }
 
@@ -470,7 +415,6 @@ func setStagingDefaults(v *viper.Viper) {
 	v.SetDefault("security.tls.key_file", "/etc/conductor/certs/server.key")
 	v.SetDefault("security.tls.ca_file", "/etc/conductor/certs/ca.crt")
 	v.SetDefault("security.jwt.skip_expiry", false)
-	v.SetDefault("security.rbac.enabled", true)
 	v.SetDefault("security.raft_tls.enabled", true)
 	v.SetDefault("security.raft_tls.cert_file", "/etc/conductor/certs/raft.crt")
 	v.SetDefault("security.raft_tls.key_file", "/etc/conductor/certs/raft.key")
@@ -500,7 +444,6 @@ func setProdDefaults(v *viper.Viper) {
 	v.SetDefault("security.tls.key_file", "/etc/conductor/certs/server.key")
 	v.SetDefault("security.tls.ca_file", "/etc/conductor/certs/ca.crt")
 	v.SetDefault("security.jwt.skip_expiry", false)
-	v.SetDefault("security.rbac.enabled", true)
 	v.SetDefault("security.raft_tls.enabled", true)
 	v.SetDefault("security.raft_tls.cert_file", "/etc/conductor/certs/raft.crt")
 	v.SetDefault("security.raft_tls.key_file", "/etc/conductor/certs/raft.key")
@@ -571,9 +514,6 @@ func (c *Config) Validate() error {
 		}
 		if c.Security.JWT.SkipExpiry {
 			errors = append(errors, ValidationError{"security.jwt.skip_expiry", "cannot be enabled in production"})
-		}
-		if !c.Security.RBAC.Enabled {
-			errors = append(errors, ValidationError{"security.rbac.enabled", "must be enabled in production"})
 		}
 		// Require JWT secret to be set (not empty or placeholder)
 		if c.Security.JWT.SecretKey == "" || c.Security.JWT.SecretKey == "${JWT_SECRET_KEY}" || c.Security.JWT.SecretKey == "${CONDUCTOR_JWT_SECRET}" {

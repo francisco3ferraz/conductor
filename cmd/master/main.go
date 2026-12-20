@@ -199,8 +199,7 @@ func main() {
 
 		client := proto.NewMasterServiceClient(conn)
 
-		// Generate token for join request (using admin role for cluster management)
-		token, err := authManager.GenerateToken("system-node-"+cfg.Cluster.NodeID, []string{"admin"}, 5*time.Minute)
+		token, err := authManager.GenerateToken("system-node-"+cfg.Cluster.NodeID, 5*time.Minute)
 		if err != nil {
 			logger.Fatal("Failed to generate token for join", zap.Error(err))
 		}
@@ -233,73 +232,9 @@ func main() {
 		logger.Info("Leader elected", zap.String("leader", raftNode.Leader()))
 	}
 
-	// Initialize auth manager (already initialized above)
-
-	// Initialize RBAC if enabled
-	var rbac *security.RBAC
-	logger.Info("RBAC configuration",
-		zap.Bool("enabled", cfg.Security.RBAC.Enabled),
-		zap.String("policy_file", cfg.Security.RBAC.PolicyFile))
-	if cfg.Security.RBAC.Enabled {
-		rbacConfig := &security.RBACConfig{
-			Enabled:         cfg.Security.RBAC.Enabled,
-			DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
-			PolicyFile:      cfg.Security.RBAC.PolicyFile,
-		}
-		rbac = security.NewRBAC(rbacConfig, logger)
-
-		// Define default policies for all endpoints
-		// rbac.DefineDefaultPolicies()
-
-		// Add default admin user for testing
-		if err := rbac.AddUser("admin", "admin", "admin"); err != nil {
-			logger.Fatal("Failed to create admin user", zap.Error(err))
-		}
-
-		// Wire RBAC as role provider for auth manager
-		authManager.SetRoleProvider(rbac)
-		logger.Info("RBAC enabled with default policies and connected to auth manager")
-	}
-
-	// Initialize rate limiter
-	var rateLimiter *security.RateLimiter
-	logger.Info("Rate limit configuration",
-		zap.Bool("enabled", cfg.Security.RateLimit.Enabled),
-		zap.Float64("requests_per_sec", cfg.Security.RateLimit.RequestsPerSec),
-		zap.Int("burst", cfg.Security.RateLimit.Burst))
-	if cfg.Security.RateLimit.Enabled {
-		// Pass the config struct directly - no need to recreate it
-		rateLimiter = security.NewRateLimiter(&cfg.Security.RateLimit, logger)
-		logger.Info("Rate limiting enabled",
-			zap.Float64("requests_per_sec", cfg.Security.RateLimit.RequestsPerSec),
-			zap.Int("burst", cfg.Security.RateLimit.Burst))
-	} else {
-		// Create disabled rate limiter for consistency
-		disabledConfig := cfg.Security.RateLimit
-		disabledConfig.Enabled = false
-		rateLimiter = security.NewRateLimiter(&disabledConfig, logger)
-		logger.Warn("Rate limiting DISABLED - vulnerable to DoS attacks")
-	}
-	defer rateLimiter.Shutdown()
-
-	// Get tracing-enabled gRPC server options
 	grpcOpts := rpc.GetServerInterceptors(logger)
 
-	// Add additional interceptors (order matters: rate limit -> auth -> RBAC)
-	additionalInterceptors := []grpc.UnaryServerInterceptor{
-		security.RateLimitInterceptor(rateLimiter, logger), // Rate limit first
-		authManager.AuthInterceptor(),                      // Then authenticate
-	}
-
-	// Add RBAC interceptor if enabled
-	if rbac != nil {
-		additionalInterceptors = append(additionalInterceptors, rbac.RBACInterceptor())
-	}
-
-	// Combine with existing server options
-	if len(additionalInterceptors) > 0 {
-		grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(additionalInterceptors...))
-	}
+	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()))
 
 	// Load TLS credentials for gRPC if enabled
 	if cfg.Security.TLS.Enabled {
@@ -405,11 +340,6 @@ func main() {
 
 	// Stop scheduler first (stops failover components)
 	sched.Stop()
-
-	// Shutdown auth manager to stop token cleanup goroutine
-	if err := authManager.Shutdown(); err != nil {
-		logger.Error("Auth manager shutdown error", zap.Error(err))
-	}
 
 	// Shutdown master service to close forwarder connections
 	if err := masterSvc.Shutdown(); err != nil {

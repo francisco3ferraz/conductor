@@ -43,8 +43,6 @@ log:
   level: info
   format: json
   output: /var/log/conductor/master.log
-  audit_enabled: true
-  audit_output: /var/log/conductor/audit.log
 
 metrics:
   enabled: true
@@ -63,15 +61,9 @@ security:
     auto_generate: false
   jwt:
     secret_key: ${CONDUCTOR_JWT_SECRET}
-    public_key_path: ""
     issuer: conductor-staging
     audience: conductor-api
-    access_token_ttl: 15m
-    refresh_token_ttl: 168h
     skip_expiry: false
-  rbac:
-    enabled: true
-    policy_file: config/rbac-policies.json
   raft_tls:
     enabled: true
     cert_file: /etc/conductor/certs/raft.crt
@@ -80,9 +72,3 @@ security:
     server_name: conductor-raft-staging.svc
     skip_verify: false
     auto_generate: false
-  rate_limit:
-    enabled: true
-    requests_per_sec: 50   # 50 req/s per client
-    burst: 25
-    cleanup_interval: 5m
-    client_ttl: 30m

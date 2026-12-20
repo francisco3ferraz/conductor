@@ -43,8 +43,6 @@ log:
   level: warn
   format: json
   output: /var/log/conductor/master.log
-  audit_enabled: true
-  audit_output: /var/log/conductor/audit.log
 metrics:
   enabled: true
   port: 9090
@@ -61,15 +59,9 @@ security:
     auto_generate: false
   jwt:
     secret_key: ${CONDUCTOR_JWT_SECRET}
-    public_key_path: ""
     issuer: conductor-production
     audience: conductor-api
-    access_token_ttl: 15m
-    refresh_token_ttl: 168h
     skip_expiry: false
-  rbac:
-    enabled: true
-    policy_file: config/rbac-policies.json
   raft_tls:
     enabled: true
     cert_file: /etc/conductor/certs/raft.crt
@@ -78,9 +70,3 @@ security:
     server_name: conductor-raft.production.svc
     skip_verify: false
     auto_generate: false
-  rate_limit:
-    enabled: true
-    requests_per_sec: 100  # 100 req/s per client (conservative for production)
-    burst: 50
-    cleanup_interval: 10m  # Longer cleanup in production
-    client_ttl: 1h         # Longer TTL in production

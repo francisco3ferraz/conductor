@@ -95,28 +95,19 @@ func main() {
 		)
 	}
 
-	// Generate JWT token for worker authentication (if RBAC is enabled)
+	// Workers share the masters' signing secret and issue their own token.
 	var jwtToken string
-	if cfg.Security.RBAC.Enabled && cfg.Security.JWT.SecretKey != "" {
-		// Create auth manager for token generation
-		authConfig := &security.JWTConfig{
-			SecretKey:      cfg.Security.JWT.SecretKey,
-			Issuer:         cfg.Security.JWT.Issuer,
-			Audience:       cfg.Security.JWT.Audience,
-			AccessTokenTTL: cfg.Security.JWT.AccessTokenTTL,
-		}
-		authManager := security.NewAuthManager(authConfig, logger)
-
-		// Generate token with worker role
+	if cfg.Security.JWT.SecretKey != "" {
+		authManager := security.NewAuthManager(&security.JWTConfig{
+			SecretKey: cfg.Security.JWT.SecretKey,
+			Issuer:    cfg.Security.JWT.Issuer,
+			Audience:  cfg.Security.JWT.Audience,
+		}, logger)
 		var err error
-		jwtToken, err = authManager.GenerateToken(cfg.Worker.WorkerID, []string{"worker"}, 24*time.Hour)
+		jwtToken, err = authManager.GenerateToken(cfg.Worker.WorkerID, 24*time.Hour)
 		if err != nil {
 			logger.Fatal("Failed to generate JWT token", zap.Error(err))
 		}
-		logger.Info("Generated JWT token for worker authentication",
-			zap.String("worker_id", cfg.Worker.WorkerID),
-			zap.Strings("roles", []string{"worker"}),
-		)
 	}
 
 	// Create job executor
@@ -133,7 +124,7 @@ func main() {
 		int32(cfg.Worker.MaxConcurrentJobs),
 		logger,
 		tlsCreds, // nil for insecure, or valid credentials for TLS
-		jwtToken, // empty for no auth, or valid JWT for RBAC
+		jwtToken, // empty when no JWT secret is configured
 	)
 	if err != nil {
 		logger.Fatal("Failed to create worker client", zap.Error(err))
