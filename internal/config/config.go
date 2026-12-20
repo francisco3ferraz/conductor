@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/viper"
@@ -30,9 +29,6 @@ type Config struct {
 	Log       LogConfig       `mapstructure:"log"`
 	Security  SecurityConfig  `mapstructure:"security"`
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
-
-	mu    sync.RWMutex
-	viper *viper.Viper
 }
 
 // ValidationError represents configuration validation errors
@@ -210,7 +206,6 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	cfg.Profile = profile
-	cfg.viper = v
 
 	// Validate configuration with detailed errors
 	if err := cfg.Validate(); err != nil {
@@ -525,45 +520,4 @@ func (c *Config) Validate() error {
 		return errors
 	}
 	return nil
-}
-
-// Reload reloads non-critical configuration settings (hot-reload)
-func (c *Config) Reload() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.viper == nil {
-		return fmt.Errorf("cannot reload: viper not initialized")
-	}
-
-	if err := c.viper.ReadInConfig(); err != nil {
-		return fmt.Errorf("failed to reload config: %w", err)
-	}
-
-	// Only reload safe-to-change settings
-	var newCfg Config
-	if err := c.viper.Unmarshal(&newCfg); err != nil {
-		return fmt.Errorf("failed to unmarshal reloaded config: %w", err)
-	}
-
-	// Hot-reloadable settings (non-critical)
-	c.Log.Level = newCfg.Log.Level
-	c.Worker.MaxConcurrentJobs = newCfg.Worker.MaxConcurrentJobs
-	c.Scheduler.JobTimeout = newCfg.Scheduler.JobTimeout
-
-	return nil
-}
-
-// GetLogLevel returns current log level (thread-safe)
-func (c *Config) GetLogLevel() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.Log.Level
-}
-
-// GetMaxConcurrentJobs returns current max concurrent jobs (thread-safe)
-func (c *Config) GetMaxConcurrentJobs() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.Worker.MaxConcurrentJobs
 }

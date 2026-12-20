@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/scheduler"
 	"github.com/francisco3ferraz/conductor/internal/security"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -54,16 +52,6 @@ func main() {
 		zap.Int("grpc_port", cfg.GRPC.MasterPort),
 		zap.String("profile", string(cfg.Profile)),
 	)
-
-	// Initialize storage with BoltDB
-	boltPath := filepath.Join(cfg.Cluster.DataDir, "jobs.db")
-	store, err := storage.NewBoltStore(boltPath)
-	if err != nil {
-		logger.Fatal("Failed to create bolt store", zap.Error(err))
-	}
-	defer store.Close()
-
-	logger.Info("Storage initialized", zap.String("type", "boltdb"), zap.String("path", boltPath))
 
 	// Initialize Prometheus metrics
 	m := metrics.NewMetrics("conductor")
@@ -275,7 +263,7 @@ func main() {
 	// Create HTTP server for health checks
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
-	mux.HandleFunc("/ready", readyHandler(logger, store))
+	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
 	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
 	mux.HandleFunc("/failover/status", failoverStatusHandler(logger, sched))
 
@@ -358,12 +346,11 @@ func healthHandler(logger *zap.Logger) http.HandlerFunc {
 	}
 }
 
-func readyHandler(logger *zap.Logger, store storage.Store) http.HandlerFunc {
+// readyHandler reports ready once this node knows a Raft leader: without one
+// it can neither apply writes nor forward them.
+func readyHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Check if storage is accessible
-		_, err := store.ListJobs(storage.JobFilter{Limit: 1})
-		if err != nil {
-			logger.Error("Storage health check failed", zap.Error(err))
+		if raftNode.Leader() == "" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			if _, writeErr := w.Write([]byte("NOT READY")); writeErr != nil {
 				logger.Error("Failed to write not ready response", zap.Error(writeErr))

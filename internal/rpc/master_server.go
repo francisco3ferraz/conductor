@@ -473,16 +473,6 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 	}, nil
 }
 
-// AssignJob is a placeholder - workers receive jobs via active push from scheduler
-func (s *MasterServer) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
-	// This endpoint is not used in our design - scheduler pushes jobs to workers
-	// Kept for API compatibility
-	return &proto.AssignJobResponse{
-		Accepted: false,
-		Message:  "Use scheduler-initiated job assignment",
-	}, nil
-}
-
 // Helper to parse job type string to enum
 func parseJobType(typeStr string) job.Type {
 	switch typeStr {
