@@ -210,7 +210,7 @@ func (rm *RecoveryManager) recoverWorkerJobs(workerID string) error {
 // recoverJob counts the lost attempt as a failure. The FSM then re-queues the
 // job, or moves it to the DLQ if that was its last attempt.
 func (rm *RecoveryManager) recoverJob(j *job.Job) error {
-	if err := rm.applyCmd.FailJob(j.ID, fmt.Sprintf("worker %s failed", j.AssignedTo)); err != nil {
+	if err := rm.applyCmd.FailJob(j.ID, j.AssignedTo, fmt.Sprintf("worker %s failed", j.AssignedTo)); err != nil {
 		return fmt.Errorf("failed to record lost attempt: %w", err)
 	}
 

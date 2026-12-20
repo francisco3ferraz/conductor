@@ -62,16 +62,20 @@ type UnassignJobPayload struct {
 	JobID string `json:"job_id"`
 }
 
-// CompleteJobPayload is the payload for completing a job
+// CompleteJobPayload is the payload for completing a job. WorkerID is the
+// worker whose attempt this is; it must match the job's current assignee.
 type CompleteJobPayload struct {
-	JobID  string      `json:"job_id"`
-	Result *job.Result `json:"result"`
+	JobID    string      `json:"job_id"`
+	WorkerID string      `json:"worker_id"`
+	Result   *job.Result `json:"result"`
 }
 
-// FailJobPayload is the payload for failing a job
+// FailJobPayload is the payload for failing a job. WorkerID is the worker
+// whose attempt failed; it must match the job's current assignee.
 type FailJobPayload struct {
-	JobID string `json:"job_id"`
-	Error string `json:"error"`
+	JobID    string `json:"job_id"`
+	WorkerID string `json:"worker_id"`
+	Error    string `json:"error"`
 }
 
 // CancelJobPayload is the payload for cancelling a job
@@ -228,6 +232,9 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 	if !exists {
 		return fmt.Errorf("CompleteJob: job not found: %s", p.JobID)
 	}
+	if job.AssignedTo != p.WorkerID {
+		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
+	}
 
 	// Calculate duration if job has started
 	var duration float64
@@ -260,6 +267,10 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 	j, exists := f.jobs[p.JobID]
 	if !exists {
 		return fmt.Errorf("FailJob: job not found: %s", p.JobID)
+	}
+	// A report from an earlier assignee must not spend the current attempt.
+	if j.AssignedTo != p.WorkerID {
+		return fmt.Errorf("FailJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
 	}
 
 	if err := j.Fail(p.Error); err != nil {

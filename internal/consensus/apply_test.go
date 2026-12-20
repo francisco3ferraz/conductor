@@ -40,7 +40,7 @@ func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
 func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	fsm, apply := newSingleNode(t)
 
-	err := apply.CompleteJob("job-missing", &job.Result{Success: true})
+	err := apply.CompleteJob("job-missing", "worker-1", &job.Result{Success: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "job not found: job-missing")
 

@@ -103,11 +103,12 @@ func (a *ApplyCommand) UnassignJob(jobID string) error {
 	return a.raft.Apply(cmdBytes, a.applyTimeout)
 }
 
-// CompleteJob marks a job as completed
-func (a *ApplyCommand) CompleteJob(jobID string, result *job.Result) error {
+// CompleteJob marks a job as completed by workerID's attempt
+func (a *ApplyCommand) CompleteJob(jobID, workerID string, result *job.Result) error {
 	payload, err := json.Marshal(CompleteJobPayload{
-		JobID:  jobID,
-		Result: result,
+		JobID:    jobID,
+		WorkerID: workerID,
+		Result:   result,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
@@ -126,11 +127,12 @@ func (a *ApplyCommand) CompleteJob(jobID string, result *job.Result) error {
 	return a.raft.Apply(cmdBytes, a.applyTimeout)
 }
 
-// FailJob marks a job as failed
-func (a *ApplyCommand) FailJob(jobID, errorMsg string) error {
+// FailJob records that workerID's attempt at a job failed
+func (a *ApplyCommand) FailJob(jobID, workerID, errorMsg string) error {
 	payload, err := json.Marshal(FailJobPayload{
-		JobID: jobID,
-		Error: errorMsg,
+		JobID:    jobID,
+		WorkerID: workerID,
+		Error:    errorMsg,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)

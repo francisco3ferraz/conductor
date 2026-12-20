@@ -266,7 +266,7 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 
 			// Then fail the job in Raft FSM
 			timeoutErr := fmt.Sprintf("job timed out after %v", j.TimeoutDuration())
-			if err := s.applier.FailJob(j.ID, timeoutErr); err != nil {
+			if err := s.applier.FailJob(j.ID, j.AssignedTo, timeoutErr); err != nil {
 				s.logger.Error("Failed to timeout job",
 					zap.String("job_id", j.ID),
 					zap.Error(err),

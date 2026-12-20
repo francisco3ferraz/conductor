@@ -449,9 +449,9 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 	// Apply result to Raft cluster
 	var err error
 	if result.Success {
-		err = s.applier.CompleteJob(req.JobId, result)
+		err = s.applier.CompleteJob(req.JobId, req.WorkerId, result)
 	} else {
-		err = s.applier.FailJob(req.JobId, result.Error)
+		err = s.applier.FailJob(req.JobId, req.WorkerId, result.Error)
 	}
 
 	if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {

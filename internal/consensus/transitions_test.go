@@ -45,7 +45,7 @@ func TestCancelledJobIsNotRetried(t *testing.T) {
 
 	require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: id}))
 	// The worker was running it when the cancel came in and reports a failure.
-	assert.Error(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, Error: "context canceled"}))
+	assert.Error(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, WorkerID: "worker-1", Error: "context canceled"}))
 
 	j, err := fsm.GetJob(id)
 	require.NoError(t, err)
@@ -57,8 +57,8 @@ func TestLateFailureDoesNotReopenCompletedJob(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
 
-	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, Result: job.NewResult([]byte("ok"), time.Second)}))
-	assert.Error(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, Error: "timed out"}))
+	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second)}))
+	assert.Error(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, WorkerID: "worker-1", Error: "timed out"}))
 
 	j, err := fsm.GetJob(id)
 	require.NoError(t, err)
@@ -73,7 +73,7 @@ func exhaust(t *testing.T, fsm *consensus.FSM, id string) {
 		if attempt > 1 {
 			require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: id, WorkerID: "worker-1"}))
 		}
-		require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, Error: "boom"}))
+		require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, WorkerID: "worker-1", Error: "boom"}))
 	}
 }
 
@@ -82,7 +82,7 @@ func TestJobEntersDLQOnlyOnLastFailedAttempt(t *testing.T) {
 	id := assignedJob(t, fsm)
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, Error: "boom"}))
+		require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, WorkerID: "worker-1", Error: "boom"}))
 		j, err := fsm.GetJob(id)
 		require.NoError(t, err)
 		assert.Equal(t, job.StatusPending, j.Status, "attempt %d", attempt)
@@ -90,7 +90,7 @@ func TestJobEntersDLQOnlyOnLastFailedAttempt(t *testing.T) {
 		require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: id, WorkerID: "worker-1"}))
 	}
 
-	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, Error: "boom"}))
+	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, WorkerID: "worker-1", Error: "boom"}))
 	j, err := fsm.GetJob(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusFailed, j.Status)
@@ -120,10 +120,48 @@ func TestRetryFromDLQAfterSnapshotRestore(t *testing.T) {
 	assert.Empty(t, restored.ListDLQJobs())
 }
 
+// The job moved from worker-1 to worker-2; worker-1's late reports must not
+// touch worker-2's attempt.
+func reassigned(t *testing.T, fsm *consensus.FSM) string {
+	t.Helper()
+	id := assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, consensus.CommandUnassignJob, consensus.UnassignJobPayload{JobID: id}))
+	require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: id, WorkerID: "worker-2"}))
+	return id
+}
+
+func TestFailureFromPreviousAssigneeIsRejected(t *testing.T) {
+	fsm := newFSM()
+	id := reassigned(t, fsm)
+
+	assert.Error(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: id, WorkerID: "worker-1", Error: "lost"}))
+
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusAssigned, j.Status)
+	assert.Equal(t, "worker-2", j.AssignedTo)
+	assert.Equal(t, 0, j.RetryCount)
+}
+
+func TestCompletionFromPreviousAssigneeIsRejected(t *testing.T) {
+	fsm := newFSM()
+	id := reassigned(t, fsm)
+
+	assert.Error(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second)}))
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusAssigned, j.Status)
+
+	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, WorkerID: "worker-2", Result: job.NewResult([]byte("ok"), time.Second)}))
+	j, err = fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusCompleted, j.Status)
+}
+
 func TestCancelCompletedJobIsRejected(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, Result: job.NewResult([]byte("ok"), time.Second)}))
+	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second)}))
 
 	assert.Error(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: id}))
 
