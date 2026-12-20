@@ -34,8 +34,6 @@ const (
 	CommandCompleteJob    = "complete_job"
 	CommandFailJob        = "fail_job"
 	CommandCancelJob      = "cancel_job"
-	CommandRetryJob       = "retry_job"
-	CommandMoveToDLQ      = "move_to_dlq"
 	CommandRetryFromDLQ   = "retry_from_dlq"
 	CommandRegisterWorker = "register_worker"
 	CommandRemoveWorker   = "remove_worker"
@@ -79,17 +77,6 @@ type FailJobPayload struct {
 // CancelJobPayload is the payload for cancelling a job
 type CancelJobPayload struct {
 	JobID string `json:"job_id"`
-}
-
-// RetryJobPayload is the payload for retrying a job after worker failure
-type RetryJobPayload struct {
-	JobID string `json:"job_id"`
-}
-
-// MoveToDLQPayload is the payload for moving a job to DLQ
-type MoveToDLQPayload struct {
-	JobID  string `json:"job_id"`
-	Reason string `json:"reason"`
 }
 
 // RetryFromDLQPayload is the payload for retrying a job from DLQ
@@ -149,10 +136,6 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 		return f.applyFailJob(cmd.Payload)
 	case CommandCancelJob:
 		return f.applyCancelJob(cmd.Payload)
-	case CommandRetryJob:
-		return f.applyRetryJob(cmd.Payload)
-	case CommandMoveToDLQ:
-		return f.applyMoveToDLQ(cmd.Payload)
 	case CommandRetryFromDLQ:
 		return f.applyRetryFromDLQ(cmd.Payload)
 	case CommandRegisterWorker:
@@ -283,8 +266,16 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("failed to mark job %s as failed: %w", p.JobID, err)
 	}
 
-	// Check if job exceeded max retries - if so, it should be moved to DLQ
-	// This is just marking as failed; DLQ move happens via separate command
+	// A job out of attempts enters the DLQ in this same log entry, so no
+	// replica ever sees it failed but not dead-lettered.
+	if j.Status == job.StatusFailed {
+		f.deadLetterQueue[j.ID] = j
+		f.logger.Info("Job moved to dead letter queue",
+			zap.String("job_id", j.ID),
+			zap.Int("retry_count", j.RetryCount),
+			zap.Int("max_retries", j.MaxRetries))
+	}
+
 	f.logger.Debug("Job failed",
 		zap.String("job_id", p.JobID),
 		zap.String("error", p.Error),
@@ -315,53 +306,6 @@ func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
 	}
 
 	f.logger.Debug("Job cancelled", zap.String("job_id", p.JobID))
-	return nil
-}
-
-func (f *FSM) applyRetryJob(payload json.RawMessage) interface{} {
-	var p RetryJobPayload
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal RetryJobPayload: %w", err)
-	}
-
-	j, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("RetryJob: job not found: %s", p.JobID)
-	}
-
-	// Reset job state for retry
-	j.Status = job.StatusPending
-	j.AssignedTo = ""
-	j.RetryCount++
-	j.StartedAt = time.Time{}
-	j.ErrorMessage = ""
-
-	f.logger.Info("Job reset for retry",
-		zap.String("job_id", p.JobID),
-		zap.Int("retry_count", j.RetryCount),
-		zap.Int("max_retries", j.MaxRetries))
-	return nil
-}
-
-func (f *FSM) applyMoveToDLQ(payload json.RawMessage) interface{} {
-	var p MoveToDLQPayload
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal MoveToDLQPayload: %w", err)
-	}
-
-	j, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("MoveToDLQ: job not found: %s", p.JobID)
-	}
-
-	// Move job to DLQ (keep in jobs map but also add to DLQ for tracking)
-	f.deadLetterQueue[p.JobID] = j
-
-	f.logger.Info("Job moved to dead letter queue",
-		zap.String("job_id", p.JobID),
-		zap.String("reason", p.Reason),
-		zap.Int("retry_count", j.RetryCount),
-		zap.Int("max_retries", j.MaxRetries))
 	return nil
 }
 

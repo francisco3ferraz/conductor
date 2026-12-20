@@ -88,7 +88,6 @@ func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consen
 		s,
 		fsm,
 		s.applier,
-		3,             // Max retries
 		5*time.Second, // Retry delay
 		logger,
 	)
