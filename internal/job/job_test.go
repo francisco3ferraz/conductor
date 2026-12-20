@@ -80,6 +80,26 @@ func TestJobFailAndRetry(t *testing.T) {
 	assert.False(t, j.CanRetry())
 }
 
+func TestJobFailRequiresActiveAttempt(t *testing.T) {
+	pending := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+
+	completed := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+	require.NoError(t, completed.Assign("worker-1"))
+	require.NoError(t, completed.Complete(NewResult([]byte("ok"), time.Second)))
+
+	cancelled := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+	require.NoError(t, cancelled.Cancel())
+
+	for _, tc := range []struct {
+		job  *Job
+		want Status
+	}{{pending, StatusPending}, {completed, StatusCompleted}, {cancelled, StatusCancelled}} {
+		assert.Error(t, tc.job.Fail("late failure"), "fail from %s", tc.want)
+		assert.Equal(t, tc.want, tc.job.Status)
+		assert.Equal(t, 0, tc.job.RetryCount)
+	}
+}
+
 func TestJobCancel(t *testing.T) {
 	j := New(TypeImageProcessing, []byte("image"), 1, 3, 0, "test-node")
 

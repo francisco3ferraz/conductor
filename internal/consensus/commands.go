@@ -149,6 +149,21 @@ func (a *ApplyCommand) FailJob(jobID, errorMsg string) error {
 	return a.raft.Apply(cmdBytes, a.applyTimeout)
 }
 
+// CancelJob marks a job as cancelled; it is never retried
+func (a *ApplyCommand) CancelJob(jobID string) error {
+	payload, err := json.Marshal(CancelJobPayload{JobID: jobID})
+	if err != nil {
+		return fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	cmdBytes, err := json.Marshal(Command{Type: CommandCancelJob, Payload: payload})
+	if err != nil {
+		return fmt.Errorf("failed to marshal command: %w", err)
+	}
+
+	return a.raft.Apply(cmdBytes, a.applyTimeout)
+}
+
 // RetryJob resets a job for retry after worker failure
 func (a *ApplyCommand) RetryJob(jobID string) error {
 	payload, err := json.Marshal(RetryJobPayload{

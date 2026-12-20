@@ -33,6 +33,7 @@ const (
 	CommandUnassignJob    = "unassign_job"
 	CommandCompleteJob    = "complete_job"
 	CommandFailJob        = "fail_job"
+	CommandCancelJob      = "cancel_job"
 	CommandRetryJob       = "retry_job"
 	CommandMoveToDLQ      = "move_to_dlq"
 	CommandRetryFromDLQ   = "retry_from_dlq"
@@ -73,6 +74,11 @@ type CompleteJobPayload struct {
 type FailJobPayload struct {
 	JobID string `json:"job_id"`
 	Error string `json:"error"`
+}
+
+// CancelJobPayload is the payload for cancelling a job
+type CancelJobPayload struct {
+	JobID string `json:"job_id"`
 }
 
 // RetryJobPayload is the payload for retrying a job after worker failure
@@ -141,6 +147,8 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 		return f.applyCompleteJob(cmd.Payload)
 	case CommandFailJob:
 		return f.applyFailJob(cmd.Payload)
+	case CommandCancelJob:
+		return f.applyCancelJob(cmd.Payload)
 	case CommandRetryJob:
 		return f.applyRetryJob(cmd.Payload)
 	case CommandMoveToDLQ:
@@ -289,6 +297,24 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 		f.metrics.JobsActive.Dec()
 	}
 
+	return nil
+}
+
+func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
+	var p CancelJobPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal CancelJobPayload: %w", err)
+	}
+
+	j, exists := f.jobs[p.JobID]
+	if !exists {
+		return fmt.Errorf("CancelJob: job not found: %s", p.JobID)
+	}
+	if err := j.Cancel(); err != nil {
+		return fmt.Errorf("failed to cancel job %s: %w", p.JobID, err)
+	}
+
+	f.logger.Debug("Job cancelled", zap.String("job_id", p.JobID))
 	return nil
 }
 

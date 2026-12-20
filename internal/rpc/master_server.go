@@ -292,17 +292,16 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 	// Cancel job on worker if it's assigned
 	if j.AssignedTo != "" && (j.Status == job.StatusAssigned || j.Status == job.StatusRunning) {
 		if err := s.scheduler.CancelJobOnWorker(ctx, j.ID, j.AssignedTo, "user_cancelled"); err != nil {
-			s.logger.Warn("Failed to cancel job on worker (will still mark as failed)",
+			s.logger.Warn("Failed to cancel job on worker (will still mark as cancelled)",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", j.AssignedTo),
 				zap.Error(err),
 			)
-			// Continue anyway - we'll mark it as failed in Raft
+			// Continue anyway - we'll mark it as cancelled in Raft
 		}
 	}
 
-	// Mark as failed with cancellation message
-	if err := s.applier.FailJob(j.ID, "cancelled by user"); err != nil {
+	if err := s.applier.CancelJob(j.ID); err != nil {
 		return &proto.CancelJobResponse{
 			Success: false,
 			Message: fmt.Sprintf("failed to cancel: %v", err),

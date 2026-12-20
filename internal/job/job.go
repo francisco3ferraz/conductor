@@ -124,8 +124,12 @@ func (j *Job) Complete(result *Result) error {
 	return nil
 }
 
-// Fail marks the job as failed
+// Fail records a failed attempt: the job goes back to pending if it has
+// attempts left, otherwise it is failed for good.
 func (j *Job) Fail(errMsg string) error {
+	if j.Status != StatusAssigned && j.Status != StatusRunning {
+		return fmt.Errorf("cannot fail job in status %s", j.Status)
+	}
 	j.RetryCount++
 	j.ErrorMessage = errMsg
 	j.CompletedAt = time.Now()
