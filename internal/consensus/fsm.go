@@ -73,23 +73,28 @@ type UnassignJobPayload struct {
 
 // CompleteJobPayload is the payload for completing a job. WorkerID is the
 // worker whose attempt this is; it must match the job's current assignee.
+// At, like every time in a payload, is set by the leader so all replicas
+// store the same time.
 type CompleteJobPayload struct {
 	JobID    string      `json:"job_id"`
 	WorkerID string      `json:"worker_id"`
 	Result   *job.Result `json:"result"`
+	At       time.Time   `json:"at"`
 }
 
 // FailJobPayload is the payload for failing a job. WorkerID is the worker
 // whose attempt failed; it must match the job's current assignee.
 type FailJobPayload struct {
-	JobID    string `json:"job_id"`
-	WorkerID string `json:"worker_id"`
-	Error    string `json:"error"`
+	JobID    string    `json:"job_id"`
+	WorkerID string    `json:"worker_id"`
+	Error    string    `json:"error"`
+	At       time.Time `json:"at"`
 }
 
 // CancelJobPayload is the payload for cancelling a job
 type CancelJobPayload struct {
-	JobID string `json:"job_id"`
+	JobID string    `json:"job_id"`
+	At    time.Time `json:"at"`
 }
 
 // RetryFromDLQPayload is the payload for retrying a job from DLQ
@@ -271,10 +276,10 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 	// Calculate duration if job has started
 	var duration float64
 	if !job.StartedAt.IsZero() {
-		duration = time.Since(job.StartedAt).Seconds()
+		duration = p.At.Sub(job.StartedAt).Seconds()
 	}
 
-	if err := job.Complete(p.Result); err != nil {
+	if err := job.Complete(p.Result, p.At); err != nil {
 		return fmt.Errorf("failed to complete job %s: %w", p.JobID, err)
 	}
 
@@ -305,7 +310,7 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("FailJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
 	}
 
-	if err := j.Fail(p.Error); err != nil {
+	if err := j.Fail(p.Error, p.At); err != nil {
 		return fmt.Errorf("failed to mark job %s as failed: %w", p.JobID, err)
 	}
 
@@ -344,7 +349,7 @@ func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
 	if !exists {
 		return fmt.Errorf("CancelJob: job not found: %s", p.JobID)
 	}
-	if err := j.Cancel(); err != nil {
+	if err := j.Cancel(p.At); err != nil {
 		return fmt.Errorf("failed to cancel job %s: %w", p.JobID, err)
 	}
 

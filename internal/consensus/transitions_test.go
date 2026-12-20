@@ -173,6 +173,22 @@ func TestStartJobRecordsRunningSinceGivenTime(t *testing.T) {
 	assert.True(t, at.Equal(j.StartedAt), "StartedAt = %v, want %v", j.StartedAt, at)
 }
 
+func TestJobEndTimesComeFromThePayload(t *testing.T) {
+	fsm := newFSM()
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	completed, failed, cancelled := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
+
+	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: completed, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: at}))
+	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: failed, WorkerID: "worker-1", Error: "boom", At: at.Add(time.Minute)}))
+	require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: cancelled, At: at.Add(2 * time.Minute)}))
+
+	for id, want := range map[string]time.Time{completed: at, failed: at.Add(time.Minute), cancelled: at.Add(2 * time.Minute)} {
+		j, err := fsm.GetJob(id)
+		require.NoError(t, err)
+		assert.True(t, want.Equal(j.CompletedAt), "job %s: CompletedAt = %v, want %v", j.Status, j.CompletedAt, want)
+	}
+}
+
 func TestCancelCompletedJobIsRejected(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)

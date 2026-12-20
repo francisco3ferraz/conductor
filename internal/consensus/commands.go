@@ -124,6 +124,7 @@ func (a *ApplyCommand) CompleteJob(jobID, workerID string, result *job.Result) e
 		JobID:    jobID,
 		WorkerID: workerID,
 		Result:   result,
+		At:       time.Now(),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
@@ -148,6 +149,7 @@ func (a *ApplyCommand) FailJob(jobID, workerID, errorMsg string) error {
 		JobID:    jobID,
 		WorkerID: workerID,
 		Error:    errorMsg,
+		At:       time.Now(),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
@@ -168,7 +170,7 @@ func (a *ApplyCommand) FailJob(jobID, workerID, errorMsg string) error {
 
 // CancelJob marks a job as cancelled; it is never retried
 func (a *ApplyCommand) CancelJob(jobID string) error {
-	payload, err := json.Marshal(CancelJobPayload{JobID: jobID})
+	payload, err := json.Marshal(CancelJobPayload{JobID: jobID, At: time.Now()})
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
 	}

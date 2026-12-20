@@ -113,27 +113,27 @@ func (j *Job) Start(at time.Time) error {
 	return nil
 }
 
-// Complete marks the job as completed
-func (j *Job) Complete(result *Result) error {
+// Complete marks the job as completed at at
+func (j *Job) Complete(result *Result, at time.Time) error {
 	// Allow completion from either assigned or running status
 	if j.Status != StatusRunning && j.Status != StatusAssigned {
 		return fmt.Errorf("cannot complete job in status %s", j.Status)
 	}
 	j.Status = StatusCompleted
-	j.CompletedAt = time.Now()
+	j.CompletedAt = at
 	j.Result = result
 	return nil
 }
 
 // Fail records a failed attempt: the job goes back to pending if it has
 // attempts left, otherwise it is failed for good.
-func (j *Job) Fail(errMsg string) error {
+func (j *Job) Fail(errMsg string, at time.Time) error {
 	if j.Status != StatusAssigned && j.Status != StatusRunning {
 		return fmt.Errorf("cannot fail job in status %s", j.Status)
 	}
 	j.RetryCount++
 	j.ErrorMessage = errMsg
-	j.CompletedAt = time.Now()
+	j.CompletedAt = at
 
 	if j.RetryCount >= j.MaxRetries {
 		j.Status = StatusFailed
@@ -147,13 +147,13 @@ func (j *Job) Fail(errMsg string) error {
 	return nil
 }
 
-// Cancel marks the job as cancelled
-func (j *Job) Cancel() error {
+// Cancel marks the job as cancelled at at
+func (j *Job) Cancel(at time.Time) error {
 	if j.Status == StatusCompleted || j.Status == StatusFailed {
 		return fmt.Errorf("cannot cancel job in status %s", j.Status)
 	}
 	j.Status = StatusCancelled
-	j.CompletedAt = time.Now()
+	j.CompletedAt = at
 	return nil
 }
 
