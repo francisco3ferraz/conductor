@@ -33,7 +33,7 @@ message SubmitJobRequest {
   string type = 1;           // Job type: "image_processing", "web_scraping", "data_analysis"
   bytes payload = 2;         // Job payload
   int32 priority = 3;        // Job priority (higher = more important)
-  int32 max_retries = 4;     // Maximum retry attempts
+  int32 max_retries = 4;     // Total attempts allowed; 0 = the cluster's scheduler.max_retries
   int64 timeout_seconds = 5; // Job timeout in seconds
 }
 

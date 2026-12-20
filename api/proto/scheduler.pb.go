@@ -28,7 +28,7 @@ type SubmitJobRequest struct {
 	Type           string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`                                            // Job type: "image_processing", "web_scraping", "data_analysis"
 	Payload        []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`                                      // Job payload
 	Priority       int32                  `protobuf:"varint,3,opt,name=priority,proto3" json:"priority,omitempty"`                                   // Job priority (higher = more important)
-	MaxRetries     int32                  `protobuf:"varint,4,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`             // Maximum retry attempts
+	MaxRetries     int32                  `protobuf:"varint,4,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`             // Total attempts allowed; 0 = the cluster's scheduler.max_retries
 	TimeoutSeconds int64                  `protobuf:"varint,5,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"` // Job timeout in seconds
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache

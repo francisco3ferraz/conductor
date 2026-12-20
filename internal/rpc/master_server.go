@@ -120,8 +120,13 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 	// Parse job type
 	jobType := parseJobType(req.Type)
 
+	maxRetries := int(req.MaxRetries)
+	if maxRetries == 0 {
+		maxRetries = s.cfg.Scheduler.MaxRetries
+	}
+
 	// Create job with node ID for distributed uniqueness
-	j := job.New(jobType, req.Payload, int(req.Priority), int(req.MaxRetries), req.GetTimeoutSeconds(), s.raftNode.NodeID())
+	j := job.New(jobType, req.Payload, int(req.Priority), maxRetries, req.GetTimeoutSeconds(), s.raftNode.NodeID())
 
 	s.logger.Info("Submitting job via gRPC",
 		zap.String("job_id", j.ID),
