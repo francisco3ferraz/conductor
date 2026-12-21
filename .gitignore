@@ -25,6 +25,9 @@ vendor/
 
 # Raft data
 /raft-data/
+
+# Local cluster from scripts/start-cluster.sh: certificates, data, logs
+/.cluster/
 *.db
 
 # Logs

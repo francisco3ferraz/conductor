@@ -2,7 +2,7 @@
 # Makefile for building, testing, and running the system
 
 .PHONY: all build test clean proto deps lint fmt vet check \
-        run-master run-worker cluster ha-cluster stop help
+        run-master run-worker cluster stop help
 
 # ==============================================================================
 # Configuration
@@ -163,13 +163,8 @@ run-worker: build ## Run worker node (development mode)
 	@echo "==> Starting worker node..."
 	@CONDUCTOR_PROFILE=development $(WORKER)
 
-cluster: build ## Start single node cluster (1 master + 1 worker)
-	@echo "==> Starting single node cluster..."
+cluster: ## Start a local cluster (3 masters + 2 workers) with mTLS and JWT
 	@./scripts/start-cluster.sh
-
-ha-cluster: build ## Start HA cluster (3 masters + 1 worker)
-	@echo "==> Starting HA cluster..."
-	@./scripts/start-ha-cluster.sh
 
 # ==============================================================================
 # Cleanup

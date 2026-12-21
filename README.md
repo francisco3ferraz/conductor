@@ -37,20 +37,11 @@ make run-worker
 ./bin/client -addr localhost:9000 -type image_processing -payload '{"url": "example.com/image.jpg"}'
 ```
 
-### Run Development Cluster (1 Master + 1 Worker)
+### Run a Local Cluster (3 Masters + 2 Workers)
 ```bash
 ./scripts/start-cluster.sh
 ```
-This script starts a single-node cluster with automatic worker registration. Useful for local development and testing.
-
-### Run HA Cluster (3 Masters + 1 Worker)
-```bash
-./scripts/start-ha-cluster.sh
-```
-This script bootstraps a 3-node Raft cluster for high availability testing. Nodes use ports:
-- Master 1: gRPC 9000, HTTP 8080 (bootstrap/leader)
-- Master 2: gRPC 9002, HTTP 8081
-- Master 3: gRPC 9004, HTTP 8082
+This script generates a local CA and node certificates in `.cluster/certs`, then starts 3 masters (gRPC 9101-9103) and 2 workers (gRPC 9201-9202) with the staging profile: verified mTLS on every gRPC and Raft link, and JWT auth with a random secret. It prints a ready-to-use client command and stops the processes on Ctrl+C.
 
 ## Architecture
 
@@ -158,8 +149,7 @@ Structured JSON logs for security events:
 
 | Script | Description |
 |--------|-------------|
-| `scripts/start-cluster.sh` | Start dev cluster (1 master + 1 worker) |
-| `scripts/start-ha-cluster.sh` | Start HA cluster (3 masters + 1 worker) |
+| `scripts/start-cluster.sh` | Start a local cluster (3 masters + 2 workers) with mTLS and JWT |
 
 ## Development
 
@@ -171,7 +161,7 @@ make test-short     # Run tests (skip slow)
 make check          # Run fmt + vet + staticcheck
 make clean          # Clean build artifacts
 make stop           # Stop all conductor processes
-make ha-cluster     # Start HA cluster
+make cluster        # Start a local cluster with mTLS (scripts/start-cluster.sh)
 ```
 
 ### Project Structure
