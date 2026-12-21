@@ -359,7 +359,6 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("metrics.collect_interval", "15s")
 
 	// JWT
-	v.SetDefault("security.jwt.secret_key", "change-this-secret-key")
 	v.SetDefault("security.jwt.issuer", "conductor")
 	v.SetDefault("security.jwt.audience", "conductor")
 }
@@ -510,10 +509,11 @@ func (c *Config) Validate() error {
 		if c.Security.JWT.SkipExpiry {
 			errors = append(errors, ValidationError{"security.jwt.skip_expiry", "cannot be enabled in production"})
 		}
-		// Require JWT secret to be set (not empty or placeholder)
-		if c.Security.JWT.SecretKey == "" || c.Security.JWT.SecretKey == "${JWT_SECRET_KEY}" || c.Security.JWT.SecretKey == "${CONDUCTOR_JWT_SECRET}" {
-			errors = append(errors, ValidationError{"security.jwt.secret_key", "must be set via JWT_SECRET_KEY environment variable in production"})
-		}
+	}
+	// Required in every profile: with an empty key, tokens are signed and
+	// checked with no secret at all.
+	if c.Security.JWT.SecretKey == "" {
+		errors = append(errors, ValidationError{"security.jwt.secret_key", "must be set via the JWT_SECRET_KEY environment variable"})
 	}
 
 	if len(errors) > 0 {

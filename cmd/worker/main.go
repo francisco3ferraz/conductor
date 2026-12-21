@@ -78,18 +78,14 @@ func main() {
 	}
 
 	// Workers share the masters' signing secret and issue their own token.
-	var jwtToken string
-	if cfg.Security.JWT.SecretKey != "" {
-		authManager := security.NewAuthManager(&security.JWTConfig{
-			SecretKey: cfg.Security.JWT.SecretKey,
-			Issuer:    cfg.Security.JWT.Issuer,
-			Audience:  cfg.Security.JWT.Audience,
-		}, logger)
-		var err error
-		jwtToken, err = authManager.GenerateToken(cfg.Worker.WorkerID, 24*time.Hour)
-		if err != nil {
-			logger.Fatal("Failed to generate JWT token", zap.Error(err))
-		}
+	authManager := security.NewAuthManager(&security.JWTConfig{
+		SecretKey: cfg.Security.JWT.SecretKey,
+		Issuer:    cfg.Security.JWT.Issuer,
+		Audience:  cfg.Security.JWT.Audience,
+	}, logger)
+	jwtToken, err := authManager.GenerateToken(cfg.Worker.WorkerID, 24*time.Hour)
+	if err != nil {
+		logger.Fatal("Failed to generate JWT token", zap.Error(err))
 	}
 
 	// Create job executor
@@ -106,7 +102,7 @@ func main() {
 		int32(cfg.Worker.MaxConcurrentJobs),
 		logger,
 		tlsCreds, // nil for insecure, or valid credentials for TLS
-		jwtToken, // empty when no JWT secret is configured
+		jwtToken,
 	)
 	if err != nil {
 		logger.Fatal("Failed to create worker client", zap.Error(err))

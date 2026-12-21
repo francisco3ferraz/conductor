@@ -24,9 +24,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
 	}
-	if cfg.Security.JWT.SecretKey == "" {
-		log.Fatal("JWT_SECRET_KEY is not set")
-	}
 
 	auth := security.NewAuthManager(&security.JWTConfig{
 		SecretKey: cfg.Security.JWT.SecretKey,

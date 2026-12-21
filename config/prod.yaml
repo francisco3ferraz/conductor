@@ -58,7 +58,7 @@ security:
     skip_verify: false
     auto_generate: false
   jwt:
-    secret_key: ${CONDUCTOR_JWT_SECRET}
+    secret_key: ${JWT_SECRET_KEY}
     issuer: conductor-production
     audience: conductor-api
     skip_expiry: false
