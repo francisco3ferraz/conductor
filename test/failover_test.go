@@ -17,6 +17,7 @@ import (
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/pkg/client"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -27,6 +28,7 @@ type master struct {
 	nodeID   string
 	grpcAddr string
 	cmd      *exec.Cmd
+	certs    *testCerts // nil: the cluster runs without TLS
 }
 
 // TestLeaderFailover kills the Raft leader of a 3-master cluster and requires
@@ -46,7 +48,7 @@ func TestLeaderFailover(t *testing.T) {
 		if i > 0 {
 			joinAddr = masters[0].grpcAddr
 		}
-		masters[i] = startMaster(t, bin, logDir, i+1, joinAddr)
+		masters[i] = startMaster(t, bin, logDir, i+1, joinAddr, nil)
 		// A node joins by calling the leader, so the first one must lead before the others start.
 		if i == 0 {
 			waitForLeader(t, masters[:1], 15*time.Second)
@@ -66,7 +68,7 @@ func TestLeaderFailover(t *testing.T) {
 		}
 		masterAddrs += m.grpcAddr
 	}
-	startWorker(t, bin, logDir, "worker-1", masterAddrs)
+	startWorker(t, bin, logDir, "worker-1", masterAddrs, freePort(t), nil)
 	waitForWorkers(t, leader, 1, 15*time.Second)
 
 	beforeKill := submit(t, leader, "image_processing")
@@ -105,12 +107,12 @@ func TestWorkerFailover(t *testing.T) {
 
 	bin := buildBinaries(t)
 	logDir := keptOnFailure(t)
-	m := startMaster(t, bin, logDir, 1, "")
+	m := startMaster(t, bin, logDir, 1, "", nil)
 	waitForLeader(t, []*master{m}, 15*time.Second)
 
 	workers := map[string]*exec.Cmd{
-		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr),
-		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr),
+		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil),
+		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr, freePort(t), nil),
 	}
 	waitForWorkers(t, m, 2, 15*time.Second)
 
@@ -142,11 +144,12 @@ func buildBinaries(t *testing.T) string {
 	return dir
 }
 
-func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string) *master {
+func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts) *master {
 	t.Helper()
 	m := &master{
 		nodeID:   fmt.Sprintf("master-%d", n),
 		grpcAddr: fmt.Sprintf("localhost:%d", freePort(t)),
+		certs:    certs,
 	}
 	data := t.TempDir()
 	_, grpcPort, _ := net.SplitHostPort(m.grpcAddr)
@@ -161,18 +164,20 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string) *mast
 		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
 		"JOIN_ADDR=" + joinAddr,
 	}
-	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), env)
+	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), append(env, certs.env()...))
 	return m
 }
 
-func startWorker(t *testing.T, bin, logDir, id, masterAddrs string) *exec.Cmd {
+// startWorker starts a worker whose gRPC server listens on grpcPort.
+func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts) *exec.Cmd {
 	t.Helper()
 	env := []string{
 		"WORKER_ID=" + id,
 		"MASTER_ADDRS=" + masterAddrs,
-		fmt.Sprintf("GRPC_WORKER_PORT=%d", freePort(t)),
+		fmt.Sprintf("GRPC_WORKER_PORT=%d", grpcPort),
+		fmt.Sprintf("WORKER_HTTP_PORT=%d", freePort(t)),
 	}
-	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), env)
+	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), append(env, certs.env()...))
 }
 
 func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
@@ -242,7 +247,15 @@ func freePort(t *testing.T) int {
 }
 
 func health(m *master) (*proto.GetClusterHealthResponse, error) {
-	conn, err := grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	creds := insecure.NewCredentials()
+	if m.certs != nil {
+		creds = m.certs.clientCreds(true)
+	}
+	return healthWith(m, creds)
+}
+
+func healthWith(m *master, creds credentials.TransportCredentials) (*proto.GetClusterHealthResponse, error) {
+	conn, err := grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(creds))
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +332,7 @@ func waitForWorkers(t *testing.T, m *master, want int32, timeout time.Duration) 
 
 func submit(t *testing.T, m *master, jobType string) string {
 	t.Helper()
-	c, err := client.NewClient(m.grpcAddr)
+	c, err := client.NewClient(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +349,7 @@ func submit(t *testing.T, m *master, jobType string) string {
 // waitForAssignment returns the worker a job is assigned to once it is.
 func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
 	t.Helper()
-	c, err := client.NewClient(m.grpcAddr)
+	c, err := client.NewClient(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +370,7 @@ func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Durat
 
 func waitForTerminal(t *testing.T, m *master, jobID string, timeout time.Duration) *proto.Job {
 	t.Helper()
-	c, err := client.NewClient(m.grpcAddr)
+	c, err := client.NewClient(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}

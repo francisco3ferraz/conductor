@@ -46,8 +46,11 @@ func main() {
 		zap.Int("max_jobs", cfg.Worker.MaxConcurrentJobs),
 	)
 
-	// Load TLS credentials for connecting to master (if TLS is enabled)
+	// Load TLS credentials for connecting to master (if TLS is enabled), and
+	// for serving the leader: with mTLS, only a node holding a certificate
+	// from the cluster CA can push or cancel jobs here.
 	var tlsCreds credentials.TransportCredentials
+	var serverOpts []grpc.ServerOption
 	if cfg.Security.TLS.Enabled {
 		tlsConfig := &security.TLSConfig{
 			Enabled:      cfg.Security.TLS.Enabled,
@@ -63,6 +66,11 @@ func main() {
 		if err != nil {
 			logger.Fatal("Failed to load TLS credentials", zap.Error(err))
 		}
+		serverCreds, err := certManager.LoadOrGenerateServerTLS()
+		if err != nil {
+			logger.Fatal("Failed to load TLS server credentials", zap.Error(err))
+		}
+		serverOpts = append(serverOpts, grpc.Creds(serverCreds))
 		logger.Info("TLS enabled for master connection",
 			zap.String("server_name", cfg.Security.TLS.ServerName),
 			zap.Bool("skip_verify", cfg.Security.TLS.SkipVerify),
@@ -142,9 +150,9 @@ func main() {
 		rpc.LoggingInterceptor(logger),
 		rpc.RecoveryInterceptor(logger),
 	}
-	grpcServer := grpc.NewServer(
+	grpcServer := grpc.NewServer(append(serverOpts,
 		grpc.UnaryInterceptor(rpc.ChainInterceptors(interceptors...)),
-	)
+	)...)
 	workerSvc := rpc.NewWorkerServer(cfg.Worker.WorkerID, exec, jobQueue, workerClient, cfg, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 

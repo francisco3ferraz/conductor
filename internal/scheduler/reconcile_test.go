@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // newLeaderScheduler returns a scheduler on a one-node Raft cluster that has
@@ -44,7 +45,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	cfg.Raft.ApplyTimeout = time.Second
 	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
 	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
-	s := NewScheduler(context.Background(), node, fsm, cfg, m, zap.NewNop())
+	s := NewScheduler(context.Background(), node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
 
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, s.applier.SubmitJob(j))

@@ -17,7 +17,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 )
 
 // Scheduler assigns jobs to workers
@@ -36,8 +36,9 @@ type Scheduler struct {
 	failureDetector *failover.FailureDetector
 	recoveryManager *failover.RecoveryManager
 
-	// Connection pooling for worker gRPC connections
+	// Connection pooling for worker gRPC connections, dialled with workerCreds
 	workerConns map[string]*grpc.ClientConn
+	workerCreds credentials.TransportCredentials
 	connMu      sync.RWMutex
 
 	// Parent context for lifecycle management
@@ -54,8 +55,9 @@ type Scheduler struct {
 	stopCh chan struct{}
 }
 
-// NewScheduler creates a new job scheduler
-func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
+// NewScheduler creates a new job scheduler. workerCreds secure the calls
+// that push and cancel jobs on workers.
+func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
 	s := &Scheduler{
 		raftNode:     raftNode,
 		fsm:          fsm,
@@ -65,6 +67,7 @@ func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consen
 		registry:     worker.NewRegistry(),
 		policy:       NewLeastLoadedPolicy(), // Default to least-loaded policy
 		workerConns:  make(map[string]*grpc.ClientConn),
+		workerCreds:  workerCreds,
 		ctx:          ctx,
 		metrics:      metrics,
 		missingSince: make(map[string]map[string]time.Time),
@@ -691,7 +694,7 @@ func (s *Scheduler) getWorkerConnection(addr string) (*grpc.ClientConn, error) {
 	}
 
 	// Create new connection
-	newConn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	newConn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(s.workerCreds))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to worker at %s: %w", addr, err)
 	}

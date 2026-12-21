@@ -15,6 +15,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -44,13 +45,14 @@ type MasterServer struct {
 	logger    *zap.Logger
 }
 
-// NewMasterServer creates a new master gRPC server
-func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, logger *zap.Logger) *MasterServer {
+// NewMasterServer creates a new master gRPC server. peerCreds secure the
+// calls it forwards to the leader.
+func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
 	return &MasterServer{
 		raftNode:  raftNode,
 		fsm:       fsm,
 		applier:   consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
-		forwarder: NewClientForwarder(logger),
+		forwarder: NewClientForwarder(peerCreds, logger),
 		cfg:       cfg,
 		logger:    logger,
 	}

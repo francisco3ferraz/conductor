@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // newLeaderMaster returns a master on a single-node Raft cluster it leads,
@@ -44,7 +45,7 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 		Raft:      config.RaftConfig{ApplyTimeout: time.Second},
 		Scheduler: config.SchedulerConfig{MaxRetries: 4},
 	}
-	return NewMasterServer(node, fsm, cfg, zap.NewNop()), fsm
+	return NewMasterServer(node, fsm, cfg, insecure.NewCredentials(), zap.NewNop()), fsm
 }
 
 // The leader's address must be the gRPC one clients can call, not its Raft

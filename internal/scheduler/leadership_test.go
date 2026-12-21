@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func TestLoadWorkersFromRaft(t *testing.T) {
@@ -26,7 +27,7 @@ func TestLoadWorkersFromRaft(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, fsm.Apply(&raft.Log{Data: data}))
 
-	s := NewScheduler(context.Background(), nil, fsm, testConfig(), m, zap.NewNop())
+	s := NewScheduler(context.Background(), nil, fsm, testConfig(), insecure.NewCredentials(), m, zap.NewNop())
 	// Left over from an earlier term as leader; Raft no longer lists it.
 	s.registry.Register("worker-gone", "localhost:9999", 2)
 	s.failureDetector.RegisterWorker(&storage.WorkerInfo{ID: "worker-gone"})

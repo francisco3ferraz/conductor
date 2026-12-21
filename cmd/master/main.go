@@ -120,6 +120,16 @@ func main() {
 	}
 	certManager := security.NewCertManager(tlsConfig, logger)
 
+	// peerCreds secure every call this master makes to other nodes: joining,
+	// forwarding to the leader, and pushing jobs to workers.
+	peerCreds := insecure.NewCredentials()
+	if cfg.Security.TLS.Enabled {
+		peerCreds, err = certManager.LoadOrGenerateClientTLS()
+		if err != nil {
+			logger.Fatal("Failed to load TLS client credentials", zap.Error(err))
+		}
+	}
+
 	raftNode, err := consensus.NewRaftNode(raftConfig, fsm, logger)
 	if err != nil {
 		logger.Fatal("Failed to create Raft node", zap.Error(err))
@@ -139,19 +149,7 @@ func main() {
 			zap.String("join_addr", cfg.Cluster.JoinAddr),
 		)
 
-		// Create gRPC client to join
-		var opts []grpc.DialOption
-		if cfg.Security.TLS.Enabled {
-			creds, err := certManager.LoadOrGenerateClientTLS()
-			if err != nil {
-				logger.Fatal("Failed to load TLS credentials for join", zap.Error(err))
-			}
-			opts = append(opts, grpc.WithTransportCredentials(creds))
-		} else {
-			opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
-		}
-
-		conn, err := grpc.NewClient(cfg.Cluster.JoinAddr, opts...)
+		conn, err := grpc.NewClient(cfg.Cluster.JoinAddr, grpc.WithTransportCredentials(peerCreds))
 		if err != nil {
 			logger.Fatal("Failed to connect to cluster", zap.Error(err))
 		}
@@ -212,11 +210,11 @@ func main() {
 
 	// Create gRPC server with security
 	grpcServer := grpc.NewServer(grpcOpts...)
-	masterSvc := rpc.NewMasterServer(raftNode, fsm, cfg, logger)
+	masterSvc := rpc.NewMasterServer(raftNode, fsm, cfg, peerCreds, logger)
 	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
 
 	// Create and start scheduler with parent context for proper lifecycle management
-	sched := scheduler.NewScheduler(ctx, raftNode, fsm, cfg, m, logger)
+	sched := scheduler.NewScheduler(ctx, raftNode, fsm, cfg, peerCreds, m, logger)
 
 	// Configure scheduling policy based on config
 	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))

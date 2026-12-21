@@ -9,7 +9,7 @@ import (
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -23,6 +23,7 @@ type connMetadata struct {
 
 // ClientForwarder handles forwarding requests to the leader
 type ClientForwarder struct {
+	creds       credentials.TransportCredentials
 	logger      *zap.Logger
 	mu          sync.RWMutex
 	connections map[string]*connMetadata
@@ -33,10 +34,12 @@ type ClientForwarder struct {
 	cancel      context.CancelFunc
 }
 
-// NewClientForwarder creates a new request forwarder
-func NewClientForwarder(logger *zap.Logger) *ClientForwarder {
+// NewClientForwarder creates a new request forwarder that dials the leader
+// with creds
+func NewClientForwarder(creds credentials.TransportCredentials, logger *zap.Logger) *ClientForwarder {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &ClientForwarder{
+		creds:       creds,
 		logger:      logger,
 		connections: make(map[string]*connMetadata),
 		dialTimeout: 5 * time.Second,
@@ -166,9 +169,7 @@ func (f *ClientForwarder) getOrCreateConnection(addr string) (*grpc.ClientConn, 
 	}
 
 	// Create new connection
-	conn, err := grpc.NewClient(addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(f.creds))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s: %w", addr, err)
 	}
