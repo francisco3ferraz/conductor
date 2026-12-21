@@ -161,23 +161,19 @@ func main() {
 		}
 	}()
 
-	// Register worker with scheduler (including gRPC address)
-	// We need to expose the scheduler registration endpoint
-	// For now, we'll register via direct scheduler access (to be implemented)
-
 	// Create HTTP server for health checks
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
-	mux.HandleFunc("/ready", readyHandler(logger))
+	mux.HandleFunc("/ready", readyHandler(logger, workerClient.Registered))
 
 	httpServer := &http.Server{
-		Addr:    ":8081",
+		Addr:    fmt.Sprintf(":%d", cfg.Worker.HTTPPort),
 		Handler: mux,
 	}
 
 	// Start HTTP server
 	go func() {
-		logger.Info("Starting HTTP server", zap.String("addr", ":8081"))
+		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Error("HTTP server error", zap.Error(err))
 		}
@@ -235,12 +231,18 @@ func healthHandler(logger *zap.Logger) http.HandlerFunc {
 	}
 }
 
-func readyHandler(logger *zap.Logger) http.HandlerFunc {
+// readyHandler reports ready while the worker is registered with the master
+// it talks to: until it re-registers after switching masters, the leader
+// will not assign it jobs.
+func readyHandler(logger *zap.Logger, registered func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// In a full implementation, we'd check:
-		// - Worker manager status
-		// - Connection to master
-		// - Current job count
+		if !registered() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if _, err := w.Write([]byte("NOT READY")); err != nil {
+				logger.Error("Failed to write not ready response", zap.Error(err))
+			}
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write([]byte("READY")); err != nil {
 			logger.Error("Failed to write ready response", zap.Error(err))

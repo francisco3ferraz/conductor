@@ -87,6 +87,7 @@ type WorkerConfig struct {
 	ResultTimeout     time.Duration `mapstructure:"result_timeout"` // Timeout for reporting job results
 	MaxConcurrentJobs int           `mapstructure:"max_concurrent_jobs"`
 	ShutdownDelay     time.Duration `mapstructure:"shutdown_delay"` // Grace period for in-flight jobs during shutdown
+	HTTPPort          int           `mapstructure:"http_port"`      // /health and /ready
 }
 
 type SchedulerConfig struct {
@@ -249,6 +250,7 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("worker.result_timeout", "WORKER_RESULT_TIMEOUT")
 	v.BindEnv("worker.max_concurrent_jobs", "WORKER_MAX_CONCURRENT_JOBS")
 	v.BindEnv("worker.shutdown_delay", "WORKER_SHUTDOWN_DELAY")
+	v.BindEnv("worker.http_port", "WORKER_HTTP_PORT")
 
 	// Scheduler
 	v.BindEnv("scheduler.scheduling_policy", "SCHEDULER_POLICY")
@@ -334,6 +336,7 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("worker.result_timeout", "10s")
 	v.SetDefault("worker.max_concurrent_jobs", 10)
 	v.SetDefault("worker.shutdown_delay", "2s")
+	v.SetDefault("worker.http_port", 8081)
 
 	// Scheduler
 	v.SetDefault("scheduler.scheduling_policy", "least-loaded")

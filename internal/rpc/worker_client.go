@@ -246,6 +246,14 @@ func (w *WorkerClient) current() (addr string, client proto.MasterServiceClient,
 	return w.addr, proto.NewMasterServiceClient(w.conn), w.registeredAt == w.addr
 }
 
+// Registered reports whether the master the worker currently talks to has
+// accepted its registration, so it can be assigned jobs.
+func (w *WorkerClient) Registered() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.registeredAt != "" && w.registeredAt == w.addr
+}
+
 func (w *WorkerClient) markRegistered(addr string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

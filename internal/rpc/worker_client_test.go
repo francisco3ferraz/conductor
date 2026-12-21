@@ -101,6 +101,23 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
+// A worker is registered only with the master it currently talks to: after
+// moving to another master the leader there has not accepted it yet.
+func TestWorkerClientRegisteredFollowsCurrentMaster(t *testing.T) {
+	first, second := serve(t, &fakeMaster{leader: true}), serve(t, &fakeMaster{leader: true})
+	c := newTestClient(t, first, second)
+	assert.False(t, c.Registered(), "before registering")
+
+	require.NoError(t, c.Register(testCtx(t)))
+	assert.True(t, c.Registered())
+
+	require.NoError(t, c.switchMaster(first, ""))
+	assert.False(t, c.Registered(), "moved to a master it has not registered with")
+
+	require.NoError(t, c.Register(testCtx(t)))
+	assert.True(t, c.Registered())
+}
+
 func TestWorkerClientSkipsUnreachableMaster(t *testing.T) {
 	leader := &fakeMaster{leader: true}
 	c := newTestClient(t, deadAddr(t), serve(t, leader))
