@@ -617,8 +617,10 @@ func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQ
 func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
 	// Get Raft state
 	isLeader := s.raftNode.IsLeader()
-	leaderAddr := s.raftNode.Leader()
-	nodeID := s.raftNode.NodeID()
+	leaderID := s.raftNode.LeaderID()
+	// Clients act on this address, so it is the leader's gRPC address, not
+	// its Raft one.
+	leaderAddr := s.leaderGRPCAddr()
 
 	// Get job counts
 	jobs := s.fsm.ListJobs()
@@ -658,7 +660,7 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 		zap.Int("running_jobs", runningCount))
 
 	return &proto.GetClusterHealthResponse{
-		LeaderId:          nodeID,
+		LeaderId:          leaderID,
 		LeaderAddress:     leaderAddr,
 		IsLeader:          isLeader,
 		WorkerCount:       int32(workerCount),

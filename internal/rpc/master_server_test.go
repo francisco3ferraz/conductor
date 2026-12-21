@@ -47,6 +47,21 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 	return NewMasterServer(node, fsm, cfg, zap.NewNop()), fsm
 }
 
+// The leader's address must be the gRPC one clients can call, not its Raft
+// address. That a follower names the leader rather than itself is checked by
+// the TLS end-to-end test, which has followers.
+func TestClusterHealthNamesTheLeader(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	require.NoError(t, s.applier.SetLeader("node-1", "10.0.0.1:9000"))
+
+	resp, err := s.GetClusterHealth(context.Background(), &proto.GetClusterHealthRequest{})
+	require.NoError(t, err)
+
+	assert.Equal(t, "node-1", resp.LeaderId)
+	assert.Equal(t, "10.0.0.1:9000", resp.LeaderAddress)
+	assert.True(t, resp.IsLeader)
+}
+
 func TestSubmitJobDefaultsMaxRetriesToConfig(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
 

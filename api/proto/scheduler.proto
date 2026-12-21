@@ -194,7 +194,7 @@ message GetClusterHealthRequest {
 
 message GetClusterHealthResponse {
   string leader_id = 1;           // Current Raft leader node ID
-  string leader_address = 2;      // Current leader's address
+  string leader_address = 2;      // Current leader's gRPC address
   bool is_leader = 3;             // Whether this node is the leader
   int32 worker_count = 4;         // Total number of registered workers
   int32 active_worker_count = 5;  // Number of active workers

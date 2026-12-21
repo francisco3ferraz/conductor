@@ -1513,7 +1513,7 @@ func (*GetClusterHealthRequest) Descriptor() ([]byte, []int) {
 type GetClusterHealthResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	LeaderId          string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`                               // Current Raft leader node ID
-	LeaderAddress     string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"`                // Current leader's address
+	LeaderAddress     string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"`                // Current leader's gRPC address
 	IsLeader          bool                   `protobuf:"varint,3,opt,name=is_leader,json=isLeader,proto3" json:"is_leader,omitempty"`                              // Whether this node is the leader
 	WorkerCount       int32                  `protobuf:"varint,4,opt,name=worker_count,json=workerCount,proto3" json:"worker_count,omitempty"`                     // Total number of registered workers
 	ActiveWorkerCount int32                  `protobuf:"varint,5,opt,name=active_worker_count,json=activeWorkerCount,proto3" json:"active_worker_count,omitempty"` // Number of active workers
