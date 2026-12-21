@@ -27,6 +27,7 @@ const repoRoot = ".."
 type master struct {
 	nodeID   string
 	grpcAddr string
+	raftAddr string
 	cmd      *exec.Cmd
 	certs    *testCerts // nil: the cluster runs without TLS
 }
@@ -149,13 +150,14 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 	m := &master{
 		nodeID:   fmt.Sprintf("master-%d", n),
 		grpcAddr: fmt.Sprintf("localhost:%d", freePort(t)),
+		raftAddr: fmt.Sprintf("localhost:%d", freePort(t)),
 		certs:    certs,
 	}
 	data := t.TempDir()
 	_, grpcPort, _ := net.SplitHostPort(m.grpcAddr)
 	env := []string{
 		"NODE_ID=" + m.nodeID,
-		fmt.Sprintf("BIND_ADDR=localhost:%d", freePort(t)),
+		"BIND_ADDR=" + m.raftAddr,
 		"GRPC_MASTER_PORT=" + grpcPort,
 		fmt.Sprintf("HTTP_PORT=%d", freePort(t)),
 		fmt.Sprintf("METRICS_PORT=%d", freePort(t)),

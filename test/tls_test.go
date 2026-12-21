@@ -22,9 +22,10 @@ import (
 )
 
 // TestClusterWithMutualTLS runs 3 masters and a worker with mTLS on every
-// gRPC link. A job submitted to a follower is forwarded to the leader, pushed
-// to the worker and reported back, all over mTLS; a caller without a
-// certificate from the cluster CA is refused by masters and workers alike.
+// gRPC and Raft link. A job submitted to a follower is forwarded to the
+// leader, replicated, pushed to the worker and reported back, all over mTLS;
+// a caller without a certificate from the cluster CA is refused by masters,
+// workers and the Raft port alike.
 func TestClusterWithMutualTLS(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a 3-master cluster")
@@ -76,17 +77,29 @@ func TestClusterWithMutualTLS(t *testing.T) {
 	if _, err := healthWith(leader, insecure.NewCredentials()); err == nil {
 		t.Error("master answered a plaintext call")
 	}
-	// Checked at the TLS layer: through gRPC the same refusal surfaces as
-	// Unavailable or DeadlineExceeded depending on reconnect timing. In TLS
-	// 1.3 the server's refusal arrives on the first read.
-	conn, err := tls.Dial("tcp", fmt.Sprintf("localhost:%d", workerPort), certs.tlsConfig(false))
-	if err == nil {
-		_, err = conn.Read(make([]byte, 1))
-		conn.Close()
+	for name, addr := range map[string]string{
+		"worker":             fmt.Sprintf("localhost:%d", workerPort),
+		"leader's Raft port": leader.raftAddr,
+	} {
+		if err := dialWithoutCert(certs, addr); err == nil || err.Error() != "remote error: tls: certificate required" {
+			t.Errorf("%s accepted a caller without a client certificate: got %v, want remote error: tls: certificate required", name, err)
+		}
 	}
-	if err == nil || err.Error() != "remote error: tls: certificate required" {
-		t.Errorf("worker accepted a caller without a client certificate: got %v, want remote error: tls: certificate required", err)
+}
+
+// dialWithoutCert opens a TLS connection to addr that trusts the cluster CA
+// but presents no certificate, and returns how the server answered. It works
+// at the TLS layer because through gRPC the same refusal surfaces as
+// Unavailable or DeadlineExceeded depending on reconnect timing. In TLS 1.3
+// the server's refusal arrives on the first read.
+func dialWithoutCert(certs *testCerts, addr string) error {
+	conn, err := tls.Dial("tcp", addr, certs.tlsConfig(false))
+	if err != nil {
+		return err
 	}
+	defer conn.Close()
+	_, err = conn.Read(make([]byte, 1))
+	return err
 }
 
 // testCerts is a CA and one node certificate it signed, valid for localhost
@@ -177,6 +190,12 @@ func (c *testCerts) env() []string {
 		"SECURITY_TLS_CA_FILE=" + c.ca,
 		"SECURITY_TLS_CERT_FILE=" + c.cert,
 		"SECURITY_TLS_KEY_FILE=" + c.key,
+		"SECURITY_RAFT_TLS_ENABLED=true",
+		"SECURITY_RAFT_TLS_AUTO_GENERATE=false",
+		"SECURITY_RAFT_TLS_SKIP_VERIFY=false",
+		"SECURITY_RAFT_TLS_CA_FILE=" + c.ca,
+		"SECURITY_RAFT_TLS_CERT_FILE=" + c.cert,
+		"SECURITY_RAFT_TLS_KEY_FILE=" + c.key,
 	}
 }
 
