@@ -1,188 +1,64 @@
 # Conductor
 
-A distributed job scheduling system built in Go with Raft consensus, gRPC communication, and production-grade security.
+A distributed job scheduler in Go. Three masters replicate every job and worker with Raft, so the cluster keeps scheduling when the leader dies. Workers run the jobs the leader pushes to them over gRPC and report the results back. A job survives losing the leader, or the worker running it.
 
-## Features
+- **Leader failover.** Masters replicate jobs and workers through hashicorp/raft: the log is kept in BoltDB, and the state machine is in memory with snapshots on disk. Any master accepts a submit or a cancel and forwards it to the leader. A new leader catches up on the log, takes over the replicated worker list, and announces its gRPC address, so followers and workers find it.
+- **Worker failover.** Workers send a heartbeat every 3 s. The leader drops a worker it hasn't heard from in 10 s and retries that worker's jobs on another worker.
+- **A job lifecycle that holds under failure.** A job moves from pending to assigned, then running, then completed, failed or cancelled. Cancelled and finished jobs are never reopened. A result is accepted only from the job's current worker. A job retries up to `scheduler.max_retries` times, and one that runs out of retries moves to a dead-letter queue (the `ListDLQ` and `RetryFromDLQ` RPCs). A job with a timeout is failed when it overruns.
+- **Scheduling.** Pending jobs are assigned by priority, to the least-loaded worker by default (`round-robin` is the alternative). A worker's load counts the jobs it holds.
+- **Security.** With TLS on, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile, and every profile refuses to start without `JWT_SECRET_KEY`.
+- **Metrics.** Prometheus on `:9090/metrics`. Job counts and gauges are derived from the replicated state, so every master reports the same numbers.
 
-- **Distributed Consensus**: Raft-based leader election with automatic failover
-- **Job Scheduling**: Multiple policies (round-robin, least-loaded, capacity-aware)
-- **Security**: mTLS, JWT authentication, RBAC authorization
-- **Observability**: Prometheus metrics, OpenTelemetry tracing, structured audit logs
-- **Persistence**: BoltDB storage with crash recovery
-- **Job Types**: Image processing, web scraping, data analysis, custom types
+## Run it
 
-## Quick Start
+Go 1.25+ and openssl. A local cluster of 3 masters and 2 workers, with verified mTLS on every link and JWT auth with a random secret:
 
-### Prerequisites
-- Go 1.25+
-- Make
-- protoc (for proto generation)
-
-### Build
-```bash
-make build        # Build all binaries
-make proto        # Regenerate protobuf files
-make help         # Show all available targets
-```
-
-### Run Single Node (Development)
-```bash
-# Terminal 1: Start master
-make run-master
-
-# Terminal 2: Start worker
-make run-worker
-
-# Terminal 3: Submit a job
-./bin/client -addr localhost:9000 -type image_processing -payload '{"url": "example.com/image.jpg"}'
-```
-
-### Run a Local Cluster (3 Masters + 2 Workers)
-```bash
+```sh
 ./scripts/start-cluster.sh
 ```
-This script generates a local CA and node certificates in `.cluster/certs`, then starts 3 masters (gRPC 9101-9103) and 2 workers (gRPC 9201-9202) with the staging profile: verified mTLS on every gRPC and Raft link, and JWT auth with a random secret. It prints a ready-to-use client command and stops the processes on Ctrl+C.
 
-## Architecture
+It writes a CA, certificates, data and logs to `.cluster/`, and prints a client command with the certificates and a token filled in. Ctrl+C stops it. To submit a job through a follower, which forwards it to the leader:
 
-```
-┌─────────────┐     ┌─────────────┐     ┌─────────────┐
-│   Master 1  │◄───►│   Master 2  │◄───►│   Master 3  │
-│   (Leader)  │     │  (Follower) │     │  (Follower) │
-└──────┬──────┘     └─────────────┘     └─────────────┘
-       │ Raft Consensus
-       ▼
-┌─────────────┐     ┌─────────────┐
-│   Worker 1  │     │   Worker 2  │
-└─────────────┘     └─────────────┘
+```sh
+$(cat .cluster/client) -action submit -type image_processing -payload cat.jpg
+$(cat .cluster/client) -action status -job <job-id>
 ```
 
-### Components
-| Component | Description |
-|-----------|-------------|
-| **Master** | Raft leader handles job submission, scheduling, and state replication |
-| **Worker** | Executes jobs and reports results via heartbeat |
-| **Client** | CLI for job submission and status queries |
+For one master and one worker in the development profile (no TLS, tokens not checked):
 
-### Job Types
-| Type | Description |
-|------|-------------|
-| `image_processing` | Image manipulation tasks |
-| `web_scraping` | Web page scraping |
-| `data_analysis` | Data processing jobs |
-| `test_sleep` | Test job that sleeps (for testing) |
-
-## Configuration
-
-Configuration uses profile-based YAML files + environment variable overrides:
-
-| Profile | File | Use Case |
-|---------|------|----------|
-| development | `config/dev.yaml` | Local testing, relaxed security |
-| staging | `config/staging.yaml` | Pre-production with TLS |
-| production | `config/prod.yaml` | Full security, HA required |
-
-### Key Environment Variables
-```bash
-# Core
-CONDUCTOR_PROFILE=staging          # Profile: development, staging, production
-NODE_ID=master-1                   # Unique node identifier
-GRPC_MASTER_PORT=9000              # gRPC listen port
-HTTP_PORT=8080                     # HTTP API port
-
-# Security
-JWT_SECRET_KEY=<secret>            # JWT signing key (required in staging/prod)
-SECURITY_TLS_ENABLED=true          # Enable mTLS
-SECURITY_TLS_SKIP_VERIFY=true      # Skip TLS verification (dev only)
-
-# Cluster
-BOOTSTRAP=true                     # Bootstrap new Raft cluster
-JOIN_ADDR=localhost:9000           # Address of existing cluster to join
+```sh
+make build
+export JWT_SECRET_KEY=dev-secret
+make run-master    # terminal 1
+make run-worker    # terminal 2
+./bin/client -addr localhost:9000 -type image_processing -payload cat.jpg
 ```
 
-## API Endpoints
+## Test it
 
-### HTTP
-| Endpoint | Description |
-|----------|-------------|
-| `GET /health` | Health check (returns `OK`) |
-| `GET /ready` | Readiness check |
-| `GET /cluster/status` | Cluster info (leader, peers, state) |
-| `GET /failover/status` | Failover detector status |
+- `make test` runs everything with the race detector. `make test-short` skips the end-to-end tests.
+- `make check` runs gofmt, go vet and staticcheck.
+- The end-to-end tests in `test/` build the real binaries and run them as separate processes:
+  - `TestLeaderFailover` kills the leader of a 3-master cluster. The job submitted just before the kill, and new jobs submitted to either survivor, must all complete.
+  - `TestWorkerFailover` kills the worker running a job. The job must complete on the other worker.
+  - `TestClusterWithMutualTLS` runs the cluster with mTLS on gRPC and Raft. A job submitted to a follower must complete, and masters, workers and the Raft port must refuse a caller without a CA-signed certificate.
 
-### gRPC (MasterService)
-| Method | Description |
-|--------|-------------|
-| `SubmitJob` | Submit a new job |
-| `GetJobStatus` | Query job status by ID |
-| `ListJobs` | List all jobs with filtering |
-| `CancelJob` | Cancel a pending/running job |
-| `RegisterWorker` | Register a new worker |
-| `Heartbeat` | Worker heartbeat with stats |
+## Limitations
 
-## Observability
+- **The jobs are simulated.** `image_processing` and `data_analysis` sleep for a few seconds and echo their payload. `web_scraping` also fails 10% of the time at random. `test_sleep` sleeps 30 s. No job does real work yet.
+- **One shared JWT secret.** Workers mint their own tokens with the masters' secret, so any node holding it can act as any user.
+- **The masters keep all job state in memory.** Snapshots bound the log, but the jobs a cluster can hold are limited by a master's memory.
 
-### Prometheus Metrics
-```bash
-curl http://localhost:9090/metrics | grep conductor
-```
-Key metrics:
-- `conductor_jobs_total{type, status}` - Job counts
-- `conductor_scheduling_latency_seconds` - Scheduling latency
-- `conductor_raft_is_leader` - Leadership status
+## Layout
 
-### OpenTelemetry Tracing
-Trace IDs are logged for each RPC call. Configure OTLP exporter:
-```bash
-OTEL_EXPORTER_OTLP_ENDPOINT=localhost:4318
-OTEL_TRACE_ENABLED=true
-```
-
-### Audit Logs
-Structured JSON logs for security events:
-```json
-{"logger":"audit","msg":"Authentication successful","user_id":"admin","method":"/proto.MasterService/SubmitJob"}
-{"logger":"rbac-audit","msg":"Authorization successful","user_id":"admin","method":"/proto.MasterService/SubmitJob"}
-```
-
-## Scripts
-
-| Script | Description |
-|--------|-------------|
-| `scripts/start-cluster.sh` | Start a local cluster (3 masters + 2 workers) with mTLS and JWT |
-
-## Development
-
-### Make Targets
-```bash
-make build          # Build all binaries
-make test           # Run tests with coverage
-make test-short     # Run tests (skip slow)
-make check          # Run fmt + vet + staticcheck
-make clean          # Clean build artifacts
-make stop           # Stop all conductor processes
-make cluster        # Start a local cluster with mTLS (scripts/start-cluster.sh)
-```
-
-### Project Structure
-```
-conductor/
-├── cmd/                    # Entry points
-│   ├── master/            # Master node
-│   ├── worker/            # Worker node
-│   └── client/            # CLI client
-├── internal/              # Private packages
-│   ├── config/            # Configuration
-│   ├── consensus/         # Raft consensus
-│   ├── scheduler/         # Job scheduling
-│   ├── storage/           # Persistence (BoltDB)
-│   ├── security/          # TLS, JWT, RBAC
-│   └── metrics/           # Prometheus metrics
-├── api/proto/             # gRPC definitions
-├── config/                # YAML configs
-└── scripts/               # Cluster scripts
-```
-
-## License
-
-MIT
+| Folder | What |
+| --- | --- |
+| `cmd/master`, `cmd/worker` | The two node binaries, with their `/health` and `/ready` endpoints |
+| `cmd/client`, `cmd/gen_token` | The CLI client, and a tool that prints a token the masters accept |
+| `internal/consensus` | Raft node, state machine, snapshots and the commands it applies |
+| `internal/scheduler` | Assignment loop, policies, job timeouts, worker health, leadership takeover |
+| `internal/rpc` | gRPC servers, the worker's client, forwarding to the leader, interceptors |
+| `internal/worker` | Job queue, executor and heartbeats on the worker |
+| `internal/security` | TLS certificates and JWT auth |
+| `config/` | The development, staging and production profiles |
+| `test/` | End-to-end tests |
