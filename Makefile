@@ -84,6 +84,10 @@ proto: proto-deps ## Generate protobuf Go code
 
 build: $(MASTER) $(WORKER) $(CLIENT) ## Build all binaries
 
+# Make cannot see a binary's Go sources, so it would keep a stale binary
+# forever. go build always runs; its cache makes an unchanged build fast.
+.PHONY: $(MASTER) $(WORKER) $(CLIENT)
+
 $(BINARY_DIR):
 	@mkdir -p $@
 
