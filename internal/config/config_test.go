@@ -11,7 +11,7 @@ import (
 )
 
 func TestLoadDefaults(t *testing.T) {
-	// There is no ./config here, so only the defaults apply.
+	t.Chdir("../..")
 	t.Setenv("CONDUCTOR_PROFILE", "")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load("")
@@ -22,6 +22,14 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:7000", cfg.Cluster.BindAddr)
 	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
 	assert.Equal(t, "least-loaded", cfg.Scheduler.SchedulingPolicy)
+}
+
+func TestLoadRequiresDevelopmentFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("CONDUCTOR_PROFILE", "development")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	_, err := Load("")
+	assert.EqualError(t, err, "failed to read config file './config/dev.yaml': open ./config/dev.yaml: no such file or directory")
 }
 
 func TestLoadFromFile(t *testing.T) {
@@ -107,6 +115,7 @@ func TestRoleValidation(t *testing.T) {
 }
 
 func TestMasterAdvertiseHost(t *testing.T) {
+	t.Chdir("../..")
 	const refused = "configuration validation failed:\n" +
 		"  - cluster.advertise_host: must be the host other nodes use to reach this one, got %q; set ADVERTISE_HOST or bind to a specific host\n"
 	for _, tc := range []struct {
@@ -176,6 +185,7 @@ func TestWorkerAdvertiseHost(t *testing.T) {
 }
 
 func TestRaftConfigParsing(t *testing.T) {
+	t.Chdir("../..")
 	t.Setenv("CONDUCTOR_PROFILE", "development")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
@@ -245,6 +255,7 @@ func TestLoadRejectsUnknownProfile(t *testing.T) {
 }
 
 func TestLoadRejectsUnknownLogLevel(t *testing.T) {
+	t.Chdir("../..")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	t.Setenv("LOG_LEVEL", "verbose")
 	_, err := Load("")
@@ -252,6 +263,7 @@ func TestLoadRejectsUnknownLogLevel(t *testing.T) {
 }
 
 func TestJobRetention(t *testing.T) {
+	t.Chdir("../..")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load("")
 	require.NoError(t, err)
@@ -268,6 +280,7 @@ func TestJobRetention(t *testing.T) {
 }
 
 func TestRaftTimeoutsMustBePositive(t *testing.T) {
+	t.Chdir("../..")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	for env, field := range map[string]string{
 		"RAFT_APPLY_TIMEOUT":   "raft.apply_timeout",
@@ -296,6 +309,7 @@ func TestLoadRequiresJWTSecret(t *testing.T) {
 }
 
 func TestMasterAddrsFromEnv(t *testing.T) {
+	t.Chdir("../..")
 	t.Setenv("CONDUCTOR_PROFILE", "development")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
