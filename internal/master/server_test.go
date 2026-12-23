@@ -210,19 +210,19 @@ func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
 			if running {
 				require.NoError(t, s.applier.StartJob(job.AttemptID{JobID: id, Attempt: 2}, "worker-1", time.Now()))
 			}
-			before, err := fsm.GetJob(id)
+			before, err := fsm.Job(id)
 			require.NoError(t, err)
 			c := newWorkerClient(t, serve(t, s))
 
 			err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
 
 			assert.Equal(t, codes.FailedPrecondition, status.Code(err), "running %t, success %t", running, result.Success)
-			after, err := fsm.GetJob(id)
+			after, err := fsm.Job(id)
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "running %t, success %t", running, result.Success)
 
 			require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 2}, &job.Result{Success: true}))
-			after, err = fsm.GetJob(id)
+			after, err = fsm.Job(id)
 			require.NoError(t, err)
 			assert.Equal(t, job.StatusCompleted, after.Status)
 		}
@@ -247,7 +247,7 @@ func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 	assert.Error(t, reportErr)
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
 	assert.Equal(t, 0, j.RetryCount)
@@ -269,7 +269,7 @@ func TestCancelSucceedsWhenTheWorkerCannotBeReached(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 	assert.Equal(t, []string{"worker-1"}, told)
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
 }
@@ -410,7 +410,7 @@ func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
 	for _, name := range []string{"image_processing", "web_scraping", "data_analysis", "test_sleep"} {
 		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: name})
 		require.NoError(t, err, name)
-		j, err := fsm.GetJob(resp.JobId)
+		j, err := fsm.Job(resp.JobId)
 		require.NoError(t, err, name)
 		assert.Equal(t, name, j.Type.String())
 	}
@@ -435,7 +435,7 @@ func TestSubmitJobDefaultsMaxRetriesToConfig(t *testing.T) {
 		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "data_analysis", MaxRetries: tc.requested})
 		require.NoError(t, err)
 
-		j, err := fsm.GetJob(resp.JobId)
+		j, err := fsm.Job(resp.JobId)
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, j.MaxRetries, "requested %d", tc.requested)
 	}

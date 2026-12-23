@@ -24,7 +24,7 @@ import (
 type Scheduler struct {
 	raftNode *consensus.RaftNode
 	fsm      *consensus.FSM
-	applier  *consensus.ApplyCommand
+	applier  *consensus.Applier
 	logger   *zap.Logger
 	cfg      *config.Config
 
@@ -49,7 +49,7 @@ func NewScheduler(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.
 	return &Scheduler{
 		raftNode:    raftNode,
 		fsm:         fsm,
-		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		applier:     consensus.NewApplier(raftNode, cfg.Raft.ApplyTimeout),
 		logger:      logger,
 		cfg:         cfg,
 		policy:      NewLeastLoadedPolicy(),
@@ -303,7 +303,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 // followed by a newer one. An attempt newer than this master knows of is not
 // over: a deposed leader hears of attempts its successor made.
 func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
-	j, err := s.fsm.GetJob(id.JobID)
+	j, err := s.fsm.Job(id.JobID)
 	if err != nil {
 		// Deleted, or assigned by a newer leader this master has not heard from.
 		// Stopping the second would lose work; running the first only wastes some,
@@ -332,7 +332,7 @@ func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
 func (s *Scheduler) recordStarts(workerID string, running []*proto.JobAttempt, now time.Time) {
 	for _, a := range running {
 		id := job.AttemptID{JobID: a.JobId, Attempt: a.Attempt}
-		j, err := s.fsm.GetJob(id.JobID)
+		j, err := s.fsm.Job(id.JobID)
 		if err != nil || j.AttemptID() != id || j.AssignedTo != workerID || j.Status != job.StatusAssigned {
 			continue // already recorded, or no longer this worker's attempt
 		}

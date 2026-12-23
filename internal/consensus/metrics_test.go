@@ -1,10 +1,9 @@
-package consensus_test
+package consensus
 
 import (
 	"testing"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,22 +17,22 @@ import (
 func TestJobGaugesMatchJobStates(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := metrics.NewMetricsWithRegistry(reg, "test")
-	fsm := consensus.NewFSM(m, zap.NewNop())
+	fsm := NewFSM(m, zap.NewNop())
 	m.ObserveCluster(fsm.JobCounts, func() bool { return true })
 
 	assignedJob(t, fsm) // active: assigned
 
 	running := assignedJob(t, fsm) // active: running
-	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: time.Now()}))
+	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: time.Now()}))
 
 	retried := assignedJob(t, fsm) // pending: one failed attempt left it for retry
-	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: retried, Attempt: 1, WorkerID: "worker-1", Error: "boom"}))
+	require.NoError(t, apply(t, fsm, commandFailJob, failJobPayload{JobID: retried, Attempt: 1, WorkerID: "worker-1", Error: "boom"}))
 
 	cancelled := assignedJob(t, fsm) // in no gauge
-	require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: cancelled}))
+	require.NoError(t, apply(t, fsm, commandCancelJob, cancelJobPayload{JobID: cancelled}))
 
 	completed := assignedJob(t, fsm) // in no gauge
-	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult(nil, time.Second)}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult(nil, time.Second)}))
 
 	exhaust(t, fsm, assignedJob(t, fsm)) // dead-lettered
 

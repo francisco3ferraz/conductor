@@ -48,7 +48,7 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *co
 }
 
 func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, id job.AttemptID, workerID, reason string) error {
-	w, err := s.fsm.GetWorker(workerID)
+	w, err := s.fsm.Worker(workerID)
 	if err != nil {
 		return fmt.Errorf("worker %s: %w", workerID, err)
 	}

@@ -325,7 +325,7 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 			"leader": raftNode.Leader(),
 		}
 
-		config, err := raftNode.GetConfiguration()
+		config, err := raftNode.Configuration()
 		if err != nil {
 			logger.Error("Failed to get Raft configuration", zap.Error(err))
 			status["error"] = err.Error()

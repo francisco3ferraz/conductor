@@ -23,7 +23,7 @@ func TestHeartbeatRecordsRunningJobs(t *testing.T) {
 	s.RecordWorkerHeartbeat("worker-1", 1, attempts(id, 1), attempts(id, 1))
 	after := time.Now()
 
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusRunning, j.Status)
 	assert.False(t, j.StartedAt.Before(before) || j.StartedAt.After(after), "StartedAt %v outside [%v, %v]", j.StartedAt, before, after)
@@ -31,7 +31,7 @@ func TestHeartbeatRecordsRunningJobs(t *testing.T) {
 	// Later heartbeats keep listing it; the start time must not move.
 	started := j.StartedAt
 	s.RecordWorkerHeartbeat("worker-1", 1, attempts(id, 1), attempts(id, 1))
-	j, err = fsm.GetJob(id)
+	j, err = fsm.Job(id)
 	require.NoError(t, err)
 	assert.True(t, started.Equal(j.StartedAt))
 }
@@ -57,7 +57,7 @@ func TestReconcileFailsRunningJobTheWorkerLost(t *testing.T) {
 	s.reconcileAssignments("worker-1", nil, t0)
 	s.reconcileAssignments("worker-1", nil, t0.Add(11*time.Second))
 
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, j.Status)
 	assert.Equal(t, 1, j.RetryCount, "the lost run counts as a failed attempt")
@@ -85,7 +85,7 @@ func TestTimeoutIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 
 	assert.Equal(t, []job.AttemptID{{JobID: j.ID, Attempt: 1}}, cancelled)
 	assert.ErrorIs(t, reportErr, consensus.ErrRejected)
-	got, err := fsm.GetJob(j.ID)
+	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
 	assert.Equal(t, 1, got.RetryCount)
@@ -102,7 +102,7 @@ func TestRunningJobPastItsTimeoutIsFailed(t *testing.T) {
 
 	s.checkJobTimeouts(context.Background())
 
-	got, err := fsm.GetJob(j.ID)
+	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
 	assert.Equal(t, 1, got.RetryCount)

@@ -74,7 +74,7 @@ func TestFollowerForwardsDLQCalls(t *testing.T) {
 	retry, err := viaFollower.RetryFromDLQ(testCtx(t), &proto.RetryFromDLQRequest{JobId: "job-1"})
 	require.NoError(t, err)
 	assert.True(t, retry.Success)
-	j, err := leader.fsm.GetJob("job-1")
+	j, err := leader.fsm.Job("job-1")
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, j.Status)
 }

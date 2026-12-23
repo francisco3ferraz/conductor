@@ -1,4 +1,4 @@
-package consensus_test
+package consensus
 
 import (
 	"crypto/tls"
@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 	"github.com/stretchr/testify/assert"
@@ -16,13 +15,13 @@ import (
 	"go.uber.org/zap"
 )
 
-func nodeConfig(t *testing.T) *consensus.Config {
+func nodeConfig(t *testing.T) *Config {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
-	return &consensus.Config{
+	return &Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,
 		AdvertiseAddr:     addr,
@@ -36,7 +35,7 @@ func nodeConfig(t *testing.T) *consensus.Config {
 
 // writeState leaves cfg.DataDir as a node that ran before would: a
 // one-member cluster made of that node.
-func writeState(t *testing.T, cfg *consensus.Config) {
+func writeState(t *testing.T, cfg *Config) {
 	t.Helper()
 	logs, err := raftboltdb.NewBoltStore(filepath.Join(cfg.DataDir, "raft-log.db"))
 	require.NoError(t, err)
@@ -61,7 +60,7 @@ func TestNewRaftNodeRestartsFromExistingState(t *testing.T) {
 			cfg.Bootstrap = bootstrap
 			writeState(t, cfg)
 
-			node, err := consensus.NewRaftNode(cfg, newFSM(), zap.NewNop())
+			node, err := NewRaftNode(cfg, newFSM(), zap.NewNop())
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = node.Shutdown() })
 			require.NoError(t, node.WaitForLeader(5*time.Second))
@@ -84,13 +83,13 @@ func TestRaftNodeAdvertisesItsAddress(t *testing.T) {
 			cfg.Bootstrap = true
 			cfg.TLSConfig = tlsConfig
 
-			node, err := consensus.NewRaftNode(cfg, newFSM(), zap.NewNop())
+			node, err := NewRaftNode(cfg, newFSM(), zap.NewNop())
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = node.Shutdown() })
 			require.NoError(t, node.WaitForLeader(5*time.Second))
 
 			assert.Equal(t, "127.0.0.2:"+port, node.Leader())
-			members, err := node.GetConfiguration()
+			members, err := node.Configuration()
 			require.NoError(t, err)
 			assert.Equal(t, []raft.Server{{ID: "node-1", Address: raft.ServerAddress("127.0.0.2:" + port)}}, members.Servers)
 			isMember, err := node.IsMember()
@@ -101,7 +100,7 @@ func TestRaftNodeAdvertisesItsAddress(t *testing.T) {
 }
 
 func TestNewRaftNodeRefusesToWaitForever(t *testing.T) {
-	_, err := consensus.NewRaftNode(nodeConfig(t), newFSM(), zap.NewNop())
+	_, err := NewRaftNode(nodeConfig(t), newFSM(), zap.NewNop())
 	assert.EqualError(t, err, "node has no Raft state, does not bootstrap a cluster and has no join address, so it can never become part of one")
 }
 
@@ -111,6 +110,6 @@ func TestNewRaftNodeReturnsBootstrapError(t *testing.T) {
 	cfg.AdvertiseAddr = ""
 	cfg.TLSConfig = &tls.Config{} // the plain transport already refuses the address
 
-	_, err := consensus.NewRaftNode(cfg, newFSM(), zap.NewNop())
+	_, err := NewRaftNode(cfg, newFSM(), zap.NewNop())
 	assert.ErrorContains(t, err, "failed to bootstrap cluster: empty address in configuration")
 }

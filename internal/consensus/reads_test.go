@@ -1,9 +1,8 @@
-package consensus_test
+package consensus
 
 import (
 	"testing"
 
-	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,15 +15,15 @@ func TestReadJobsAreNotChangedByLaterCommands(t *testing.T) {
 	id := assignedJob(t, fsm)
 	exhaust(t, fsm, id)
 
-	got, err := fsm.GetJob(id)
+	got, err := fsm.Job(id)
 	require.NoError(t, err)
 	reads := map[string]*job.Job{
-		"GetJob":      got,
+		"Job":         got,
 		"ListJobs":    fsm.ListJobs()[0],
 		"ListDLQJobs": fsm.ListDLQJobs()[0],
 	}
 
-	require.NoError(t, apply(t, fsm, consensus.CommandRetryFromDLQ, consensus.RetryFromDLQPayload{JobID: id}))
+	require.NoError(t, apply(t, fsm, commandRetryFromDLQ, retryFromDLQPayload{JobID: id}))
 
 	for name, j := range reads {
 		assert.Equal(t, job.StatusFailed, j.Status, name)
@@ -50,15 +49,15 @@ func TestJobsCanBeReadWhileCommandsApply(t *testing.T) {
 			for _, j := range append(fsm.ListJobs(), fsm.ListDLQJobs()...) {
 				_ = j.Status.String() + j.AssignedTo
 			}
-			if j, err := fsm.GetJob(id); err == nil {
+			if j, err := fsm.Job(id); err == nil {
 				_ = j.Status.String() + j.AssignedTo
 			}
 		}
 	}()
 
 	for range 50 {
-		require.NoError(t, apply(t, fsm, consensus.CommandRetryFromDLQ, consensus.RetryFromDLQPayload{JobID: id}))
-		require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: id, WorkerID: "worker-1"}))
+		require.NoError(t, apply(t, fsm, commandRetryFromDLQ, retryFromDLQPayload{JobID: id}))
+		require.NoError(t, apply(t, fsm, commandAssignJob, assignJobPayload{JobID: id, WorkerID: "worker-1"}))
 		exhaust(t, fsm, id)
 	}
 	close(stop)

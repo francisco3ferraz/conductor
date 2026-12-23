@@ -12,19 +12,19 @@ import (
 	"go.uber.org/zap"
 )
 
-type FSMSnapshot struct {
+type fsmSnapshot struct {
 	jobs            map[string]*job.Job
 	workers         map[string]*WorkerInfo
 	deadLetterQueue map[string]*job.Job
-	leader          SetLeaderPayload
+	leader          setLeaderPayload
 }
 
-func (s *FSMSnapshot) Persist(sink raft.SnapshotSink) error {
+func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
 	err := func() error {
 		gzWriter := gzip.NewWriter(sink)
 		defer gzWriter.Close()
 
-		data := map[string]interface{}{
+		data := map[string]any{
 			"jobs":              s.jobs,
 			"workers":           s.workers,
 			"dead_letter_queue": s.deadLetterQueue,
@@ -51,11 +51,11 @@ func (s *FSMSnapshot) Persist(sink raft.SnapshotSink) error {
 	return err
 }
 
-func (s *FSMSnapshot) Release() {}
+func (s *fsmSnapshot) Release() {}
 
-// CreateSnapshot copies the state, because Raft persists the snapshot while
-// Apply goes on changing the original.
-func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
+// Snapshot copies the state, because Raft persists the snapshot while Apply
+// goes on changing the original.
+func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
@@ -69,7 +69,7 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 		dlq[k] = v.Clone()
 	}
 
-	return &FSMSnapshot{
+	return &fsmSnapshot{
 		jobs:            jobs,
 		workers:         maps.Clone(f.workers),
 		deadLetterQueue: dlq,
@@ -77,14 +77,14 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 	}, nil
 }
 
-func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
+func (f *FSM) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
 
 	var snapshot struct {
 		Jobs            map[string]*job.Job    `json:"jobs"`
 		Workers         map[string]*WorkerInfo `json:"workers"`
 		DeadLetterQueue map[string]*job.Job    `json:"dead_letter_queue"`
-		Leader          SetLeaderPayload       `json:"leader"`
+		Leader          setLeaderPayload       `json:"leader"`
 	}
 
 	gzReader, err := gzip.NewReader(rc)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"sync"
 	"time"
@@ -34,54 +33,54 @@ type FSM struct {
 	deadLetterQueue map[string]*job.Job // the same *job.Job as in jobs
 	logger          *zap.Logger
 	metrics         *metrics.Metrics
-	leader          SetLeaderPayload
+	leader          setLeaderPayload
 }
 
 const (
-	CommandSubmitJob      = "submit_job"
-	CommandAssignJob      = "assign_job"
-	CommandStartJob       = "start_job"
-	CommandUnassignJob    = "unassign_job"
-	CommandCompleteJob    = "complete_job"
-	CommandFailJob        = "fail_job"
-	CommandCancelJob      = "cancel_job"
-	CommandRetryFromDLQ   = "retry_from_dlq"
-	CommandDeleteOldJobs  = "delete_old_jobs"
-	CommandRegisterWorker = "register_worker"
-	CommandRemoveWorker   = "remove_worker"
-	CommandSetLeader      = "set_leader"
+	commandSubmitJob      = "submit_job"
+	commandAssignJob      = "assign_job"
+	commandStartJob       = "start_job"
+	commandUnassignJob    = "unassign_job"
+	commandCompleteJob    = "complete_job"
+	commandFailJob        = "fail_job"
+	commandCancelJob      = "cancel_job"
+	commandRetryFromDLQ   = "retry_from_dlq"
+	commandDeleteOldJobs  = "delete_old_jobs"
+	commandRegisterWorker = "register_worker"
+	commandRemoveWorker   = "remove_worker"
+	commandSetLeader      = "set_leader"
 )
 
-// Command is one Raft log entry. Every time in a payload is set by the leader,
+// command is one Raft log entry. Every time in a payload is set by the leader,
 // so all replicas store the same one. An Attempt in a payload, and the WorkerID
 // beside it, must match the job's current ones.
-type Command struct {
+type command struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
-type SubmitJobPayload struct {
+type submitJobPayload struct {
 	Job *job.Job `json:"job"`
 }
 
-type AssignJobPayload struct {
+type assignJobPayload struct {
 	JobID    string `json:"job_id"`
 	WorkerID string `json:"worker_id"`
 }
 
-type StartJobPayload struct {
+type startJobPayload struct {
 	JobID     string    `json:"job_id"`
 	Attempt   int64     `json:"attempt"`
 	WorkerID  string    `json:"worker_id"`
 	StartedAt time.Time `json:"started_at"`
 }
 
-type UnassignJobPayload struct {
+type unassignJobPayload struct {
 	JobID   string `json:"job_id"`
 	Attempt int64  `json:"attempt"`
 }
 
-type CompleteJobPayload struct {
+type completeJobPayload struct {
 	JobID    string      `json:"job_id"`
 	Attempt  int64       `json:"attempt"`
 	WorkerID string      `json:"worker_id"`
@@ -89,7 +88,7 @@ type CompleteJobPayload struct {
 	At       time.Time   `json:"at"`
 }
 
-type FailJobPayload struct {
+type failJobPayload struct {
 	JobID    string    `json:"job_id"`
 	Attempt  int64     `json:"attempt"`
 	WorkerID string    `json:"worker_id"`
@@ -97,31 +96,31 @@ type FailJobPayload struct {
 	At       time.Time `json:"at"`
 }
 
-type CancelJobPayload struct {
+type cancelJobPayload struct {
 	JobID string    `json:"job_id"`
 	At    time.Time `json:"at"`
 }
 
-type RetryFromDLQPayload struct {
+type retryFromDLQPayload struct {
 	JobID string `json:"job_id"`
 }
 
-type DeleteOldJobsPayload struct {
+type deleteOldJobsPayload struct {
 	EndedBy time.Time `json:"ended_by"`
 }
 
-type RegisterWorkerPayload struct {
+type registerWorkerPayload struct {
 	Worker *WorkerInfo `json:"worker"`
 }
 
-type RemoveWorkerPayload struct {
+type removeWorkerPayload struct {
 	WorkerID string    `json:"worker_id"`
 	At       time.Time `json:"at"`
 }
 
-// SetLeaderPayload records where a leader serves gRPC. Raft only knows each
+// setLeaderPayload records where a leader serves gRPC. Raft only knows each
 // node's Raft address, so followers need this to forward client requests.
-type SetLeaderPayload struct {
+type setLeaderPayload struct {
 	NodeID   string `json:"node_id"`
 	GRPCAddr string `json:"grpc_addr"`
 }
@@ -136,8 +135,8 @@ func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	}
 }
 
-func (f *FSM) Apply(log *raft.Log) interface{} {
-	var cmd Command
+func (f *FSM) Apply(log *raft.Log) any {
+	var cmd command
 	if err := json.Unmarshal(log.Data, &cmd); err != nil {
 		f.logger.Error("Failed to unmarshal command", zap.Error(err))
 		return err
@@ -147,29 +146,29 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 	defer f.mu.Unlock()
 
 	switch cmd.Type {
-	case CommandSubmitJob:
+	case commandSubmitJob:
 		return f.applySubmitJob(cmd.Payload)
-	case CommandAssignJob:
+	case commandAssignJob:
 		return f.applyAssignJob(cmd.Payload)
-	case CommandStartJob:
+	case commandStartJob:
 		return f.applyStartJob(cmd.Payload)
-	case CommandUnassignJob:
+	case commandUnassignJob:
 		return f.applyUnassignJob(cmd.Payload)
-	case CommandCompleteJob:
+	case commandCompleteJob:
 		return f.applyCompleteJob(cmd.Payload)
-	case CommandFailJob:
+	case commandFailJob:
 		return f.applyFailJob(cmd.Payload)
-	case CommandCancelJob:
+	case commandCancelJob:
 		return f.applyCancelJob(cmd.Payload)
-	case CommandRetryFromDLQ:
+	case commandRetryFromDLQ:
 		return f.applyRetryFromDLQ(cmd.Payload)
-	case CommandDeleteOldJobs:
+	case commandDeleteOldJobs:
 		return f.applyDeleteOldJobs(cmd.Payload)
-	case CommandRegisterWorker:
+	case commandRegisterWorker:
 		return f.applyRegisterWorker(cmd.Payload)
-	case CommandRemoveWorker:
+	case commandRemoveWorker:
 		return f.applyRemoveWorker(cmd.Payload)
-	case CommandSetLeader:
+	case commandSetLeader:
 		return f.applySetLeader(cmd.Payload)
 	default:
 		err := fmt.Errorf("unknown command type: %s", cmd.Type)
@@ -178,10 +177,10 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 	}
 }
 
-func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
-	var p SubmitJobPayload
+func (f *FSM) applySubmitJob(payload json.RawMessage) any {
+	var p submitJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal SubmitJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal submitJobPayload: %w", err)
 	}
 
 	f.jobs[p.Job.ID] = p.Job
@@ -207,10 +206,10 @@ func (f *FSM) jobOnAttempt(jobID string, attempt int64) (*job.Job, error) {
 
 // applyAssignJob responds with a copy of the assigned job, so the leader pushes
 // the attempt this command created even if the job has changed since.
-func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
-	var p AssignJobPayload
+func (f *FSM) applyAssignJob(payload json.RawMessage) any {
+	var p assignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal AssignJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal assignJobPayload: %w", err)
 	}
 
 	job, exists := f.jobs[p.JobID]
@@ -235,10 +234,10 @@ func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	return &assigned
 }
 
-func (f *FSM) applyStartJob(payload json.RawMessage) interface{} {
-	var p StartJobPayload
+func (f *FSM) applyStartJob(payload json.RawMessage) any {
+	var p startJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal StartJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal startJobPayload: %w", err)
 	}
 
 	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
@@ -256,10 +255,10 @@ func (f *FSM) applyStartJob(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
-	var p UnassignJobPayload
+func (f *FSM) applyUnassignJob(payload json.RawMessage) any {
+	var p unassignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal UnassignJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal unassignJobPayload: %w", err)
 	}
 
 	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
@@ -279,10 +278,10 @@ func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
-	var p CompleteJobPayload
+func (f *FSM) applyCompleteJob(payload json.RawMessage) any {
+	var p completeJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal CompleteJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal completeJobPayload: %w", err)
 	}
 
 	job, err := f.jobOnAttempt(p.JobID, p.Attempt)
@@ -310,10 +309,10 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
-	var p FailJobPayload
+func (f *FSM) applyFailJob(payload json.RawMessage) any {
+	var p failJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal FailJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal failJobPayload: %w", err)
 	}
 
 	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
@@ -358,10 +357,10 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 	return nil
 }
 
-func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
-	var p CancelJobPayload
+func (f *FSM) applyCancelJob(payload json.RawMessage) any {
+	var p cancelJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal CancelJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal cancelJobPayload: %w", err)
 	}
 
 	j, exists := f.jobs[p.JobID]
@@ -376,10 +375,10 @@ func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
-	var p RetryFromDLQPayload
+func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) any {
+	var p retryFromDLQPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal RetryFromDLQPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal retryFromDLQPayload: %w", err)
 	}
 
 	j, exists := f.deadLetterQueue[p.JobID]
@@ -400,10 +399,10 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyDeleteOldJobs(payload json.RawMessage) interface{} {
-	var p DeleteOldJobsPayload
+func (f *FSM) applyDeleteOldJobs(payload json.RawMessage) any {
+	var p deleteOldJobsPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal DeleteOldJobsPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal deleteOldJobsPayload: %w", err)
 	}
 
 	before := len(f.jobs)
@@ -412,10 +411,10 @@ func (f *FSM) applyDeleteOldJobs(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyRegisterWorker(payload json.RawMessage) interface{} {
-	var p RegisterWorkerPayload
+func (f *FSM) applyRegisterWorker(payload json.RawMessage) any {
+	var p registerWorkerPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal RegisterWorkerPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal registerWorkerPayload: %w", err)
 	}
 
 	f.workers[p.Worker.ID] = p.Worker
@@ -423,10 +422,10 @@ func (f *FSM) applyRegisterWorker(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applyRemoveWorker(payload json.RawMessage) interface{} {
-	var p RemoveWorkerPayload
+func (f *FSM) applyRemoveWorker(payload json.RawMessage) any {
+	var p removeWorkerPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal RemoveWorkerPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal removeWorkerPayload: %w", err)
 	}
 
 	delete(f.workers, p.WorkerID)
@@ -446,10 +445,10 @@ func (f *FSM) applyRemoveWorker(payload json.RawMessage) interface{} {
 	return nil
 }
 
-func (f *FSM) applySetLeader(payload json.RawMessage) interface{} {
-	var p SetLeaderPayload
+func (f *FSM) applySetLeader(payload json.RawMessage) any {
+	var p setLeaderPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal SetLeaderPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal setLeaderPayload: %w", err)
 	}
 	f.leader = p
 	return nil
@@ -467,18 +466,10 @@ func (f *FSM) LeaderGRPCAddr(leaderID string) string {
 	return f.leader.GRPCAddr
 }
 
-func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
-	return f.CreateSnapshot()
-}
-
-func (f *FSM) Restore(rc io.ReadCloser) error {
-	return f.RestoreFromSnapshot(rc)
-}
-
 // Jobs are handed out as copies, because Apply keeps changing the originals.
 // The copies share Payload and Result, which Apply replaces but never modifies.
 
-func (f *FSM) GetJob(id string) (*job.Job, error) {
+func (f *FSM) Job(id string) (*job.Job, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return copyOf(f.jobs, id)
@@ -524,7 +515,7 @@ func (f *FSM) JobCounts() (pending, active, dead int) {
 	return pending, active, len(f.deadLetterQueue)
 }
 
-func (f *FSM) GetWorker(id string) (*WorkerInfo, error) {
+func (f *FSM) Worker(id string) (*WorkerInfo, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 

@@ -76,7 +76,7 @@ func reassign(t *testing.T, s *Scheduler, id string) {
 
 func status(t *testing.T, fsm *consensus.FSM, id string) (job.Status, string) {
 	t.Helper()
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	return j.Status, j.AssignedTo
 }

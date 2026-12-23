@@ -40,7 +40,7 @@ type Server struct {
 	proto.UnimplementedMasterServiceServer
 	raftNode    *consensus.RaftNode
 	fsm         *consensus.FSM
-	applier     *consensus.ApplyCommand
+	applier     *consensus.Applier
 	scheduler   Scheduler
 	masterConns *rpc.ConnPool
 	cfg         *config.Config
@@ -52,7 +52,7 @@ func NewServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler Sched
 	return &Server{
 		raftNode:    raftNode,
 		fsm:         fsm,
-		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		applier:     consensus.NewApplier(raftNode, cfg.Raft.ApplyTimeout),
 		scheduler:   scheduler,
 		masterConns: rpc.NewConnPool(peerCreds),
 		cfg:         cfg,
@@ -146,7 +146,7 @@ func (s *Server) GetJobStatus(ctx context.Context, req *proto.GetJobStatusReques
 		return nil, err
 	}
 
-	j, err := s.fsm.GetJob(req.JobId)
+	j, err := s.fsm.Job(req.JobId)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
 	}
@@ -223,7 +223,7 @@ func (s *Server) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*p
 		return nil, applyError(err)
 	}
 
-	j, err := s.fsm.GetJob(req.JobId)
+	j, err := s.fsm.Job(req.JobId)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
 	}
@@ -313,7 +313,7 @@ func (s *Server) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*p
 
 	// An acknowledged heartbeat tells the worker it can be given jobs, so one
 	// that was removed must hear that it has to register again.
-	if _, err := s.fsm.GetWorker(req.WorkerId); err != nil {
+	if _, err := s.fsm.Worker(req.WorkerId); err != nil {
 		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
 	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)

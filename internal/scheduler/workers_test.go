@@ -99,9 +99,9 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	go client.StartHeartbeat(ctx, 10*time.Millisecond, queue)
 
 	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
-	_, err = fsm.GetWorker("worker-1")
+	_, err = fsm.Worker("worker-1")
 	assert.NoError(t, err, "registered again")
-	got, err := fsm.GetJob(j.ID)
+	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
 	assert.Equal(t, 1, got.RetryCount, "only the removal counts as a failure")

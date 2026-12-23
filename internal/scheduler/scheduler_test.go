@@ -35,7 +35,7 @@ func TestJobStaysPendingWhileEveryWorkerIsFull(t *testing.T) {
 
 	s.schedulePendingJobs(t.Context())
 
-	got, err := fsm.GetJob(j.ID)
+	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
 	assert.Equal(t, int64(0), got.Attempt)
@@ -44,17 +44,17 @@ func TestJobStaysPendingWhileEveryWorkerIsFull(t *testing.T) {
 func TestOldJobsAreDeletedAfterTheRetentionTime(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 	require.NoError(t, s.applier.CompleteJob(job.AttemptID{JobID: id, Attempt: 1}, "worker-1", &job.Result{Success: true}))
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 
 	logged := s.raftNode.Stats()["last_log_index"]
 	s.deleteOldJobs(j.CompletedAt.Add(24*time.Hour - time.Nanosecond))
-	_, err = fsm.GetJob(id)
+	_, err = fsm.Job(id)
 	assert.NoError(t, err)
 	assert.Equal(t, logged, s.raftNode.Stats()["last_log_index"], "nothing to delete, so nothing is written")
 
 	s.deleteOldJobs(j.CompletedAt.Add(24 * time.Hour))
-	_, err = fsm.GetJob(id)
+	_, err = fsm.Job(id)
 	assert.ErrorIs(t, err, consensus.ErrNotFound)
 }
 

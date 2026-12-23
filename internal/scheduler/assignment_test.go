@@ -122,7 +122,7 @@ func TestPushThatTimedOutButStartedKeepsRunning(t *testing.T) {
 	s.schedulePendingJobs(context.Background())
 	s.schedulePendingJobs(context.Background())
 
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusRunning, j.Status)
 	assert.Equal(t, "worker-2", j.AssignedTo)

@@ -1,4 +1,4 @@
-package consensus_test
+package consensus
 
 import (
 	"bytes"
@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,16 +18,16 @@ func TestSnapshotRestoresJobsAndWorkers(t *testing.T) {
 	assignedJob(t, fsm)
 	exhaust(t, fsm, assignedJob(t, fsm))
 	running := assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: at}))
+	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: at}))
 	completed := assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: at}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: at}))
 
-	snapshot, err := fsm.CreateSnapshot()
+	snapshot, err := fsm.Snapshot()
 	require.NoError(t, err)
 	sink := &mockSnapshotSink{buf: &bytes.Buffer{}}
 	require.NoError(t, snapshot.Persist(sink))
 	restored := newFSM()
-	require.NoError(t, restored.RestoreFromSnapshot(&mockReadCloser{Reader: bytes.NewReader(sink.buf.Bytes())}))
+	require.NoError(t, restored.Restore(&mockReadCloser{Reader: bytes.NewReader(sink.buf.Bytes())}))
 
 	require.Len(t, restored.ListJobs(), 4)
 	require.Len(t, restored.ListWorkers(), 2)
@@ -42,9 +41,9 @@ func TestRestoreRejectsUncompressedSnapshot(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
 
-	assert.ErrorIs(t, fsm.RestoreFromSnapshot(&mockReadCloser{Reader: bytes.NewReader([]byte(`{"jobs":{},"workers":{}}`))}), gzip.ErrHeader)
+	assert.ErrorIs(t, fsm.Restore(&mockReadCloser{Reader: bytes.NewReader([]byte(`{"jobs":{},"workers":{}}`))}), gzip.ErrHeader)
 
-	_, err := fsm.GetJob(id)
+	_, err := fsm.Job(id)
 	assert.NoError(t, err, "the state must be left as it was")
 }
 
