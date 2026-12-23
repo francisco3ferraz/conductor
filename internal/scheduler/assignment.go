@@ -19,17 +19,14 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *st
 	client := proto.NewWorkerServiceClient(conn)
 
 	pbJob := &proto.Job{
-		Id:           j.ID,
-		Type:         j.Type.String(),
-		Payload:      j.Payload,
-		Priority:     int32(j.Priority),
-		Status:       j.Status.String(),
-		AssignedTo:   j.AssignedTo,
-		CreatedAt:    timestamppb.New(j.CreatedAt),
-		RetryCount:   int32(j.RetryCount),
-		MaxRetries:   int32(j.MaxRetries),
-		ErrorMessage: j.ErrorMessage,
-		Attempt:      j.Attempt,
+		Id:         j.ID,
+		Type:       j.Type.String(),
+		Payload:    j.Payload,
+		Priority:   int32(j.Priority),
+		Status:     j.Status.String(),
+		AssignedTo: j.AssignedTo,
+		CreatedAt:  timestamppb.New(j.CreatedAt),
+		Attempt:    j.Attempt,
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)

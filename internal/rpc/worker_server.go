@@ -69,6 +69,8 @@ func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJob
 	}, nil
 }
 
+// protoToJob converts what the leader pushes: only what running the job takes.
+// The leader keeps the retries and enforces the timeout.
 func protoToJob(pj *proto.Job) (*job.Job, error) {
 	jobType, err := job.ParseType(pj.Type)
 	if err != nil {
@@ -79,29 +81,14 @@ func protoToJob(pj *proto.Job) (*job.Job, error) {
 		return nil, err
 	}
 
-	j := &job.Job{
-		ID:             pj.Id,
-		Type:           jobType,
-		Payload:        pj.Payload,
-		Priority:       int(pj.Priority),
-		Status:         jobStatus,
-		AssignedTo:     pj.AssignedTo,
-		RetryCount:     int(pj.RetryCount),
-		MaxRetries:     int(pj.MaxRetries),
-		ErrorMessage:   pj.ErrorMessage,
-		TimeoutSeconds: pj.TimeoutSeconds,
-		Attempt:        pj.Attempt,
-	}
-
-	if pj.CreatedAt != nil {
-		j.CreatedAt = pj.CreatedAt.AsTime()
-	}
-	if pj.StartedAt != nil {
-		j.StartedAt = pj.StartedAt.AsTime()
-	}
-	if pj.CompletedAt != nil {
-		j.CompletedAt = pj.CompletedAt.AsTime()
-	}
-
-	return j, nil
+	return &job.Job{
+		ID:         pj.Id,
+		Type:       jobType,
+		Payload:    pj.Payload,
+		Priority:   int(pj.Priority),
+		Status:     jobStatus,
+		AssignedTo: pj.AssignedTo,
+		CreatedAt:  pj.CreatedAt.AsTime(),
+		Attempt:    pj.Attempt,
+	}, nil
 }
