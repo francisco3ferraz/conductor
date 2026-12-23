@@ -1,6 +1,9 @@
 package scheduler
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/storage"
 )
@@ -17,12 +20,14 @@ type SchedulingPolicy interface {
 	Name() string
 }
 
+// RoundRobinPolicy takes workers in the order of their IDs. It remembers an ID
+// and not a position, because full workers are missing from the list.
 type RoundRobinPolicy struct {
-	lastWorkerIndex int
+	lastID string
 }
 
 func NewRoundRobinPolicy() *RoundRobinPolicy {
-	return &RoundRobinPolicy{lastWorkerIndex: -1}
+	return &RoundRobinPolicy{}
 }
 
 func (p *RoundRobinPolicy) Name() string {
@@ -34,8 +39,13 @@ func (p *RoundRobinPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
 		return nil
 	}
 
-	p.lastWorkerIndex = (p.lastWorkerIndex + 1) % len(workers)
-	return workers[p.lastWorkerIndex]
+	slices.SortFunc(workers, func(a, b *Worker) int { return strings.Compare(a.ID, b.ID) })
+	next := slices.IndexFunc(workers, func(w *Worker) bool { return w.ID > p.lastID })
+	if next < 0 {
+		next = 0
+	}
+	p.lastID = workers[next].ID
+	return workers[next]
 }
 
 type LeastLoadedPolicy struct{}

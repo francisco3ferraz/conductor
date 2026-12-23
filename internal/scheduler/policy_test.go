@@ -61,19 +61,27 @@ func testWorker(id string, activeJobs int) *Worker {
 
 func TestRoundRobinPolicy(t *testing.T) {
 	policy := NewRoundRobinPolicy()
-
-	workers := []*Worker{testWorker("worker-1", 0), testWorker("worker-2", 0), testWorker("worker-3", 0)}
-
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
 
-	w1 := policy.SelectWorker(j, workers)
-	w2 := policy.SelectWorker(j, workers)
-	w3 := policy.SelectWorker(j, workers)
-	w4 := policy.SelectWorker(j, workers)
-
-	assert.NotEqual(t, w1.ID, w2.ID)
-	assert.NotEqual(t, w2.ID, w3.ID)
-	assert.Equal(t, w1.ID, w4.ID, "Should wrap around to first worker")
+	// The workers come in random order, and a full one is not among them.
+	for i, call := range []struct {
+		available []string
+		want      string
+	}{
+		{[]string{"worker-2", "worker-3", "worker-1"}, "worker-1"},
+		{[]string{"worker-3", "worker-1", "worker-2"}, "worker-2"},
+		{[]string{"worker-2", "worker-1", "worker-3"}, "worker-3"},
+		{[]string{"worker-3", "worker-2", "worker-1"}, "worker-1"},
+		{[]string{"worker-3", "worker-2"}, "worker-2"},
+		{[]string{"worker-1", "worker-3", "worker-2"}, "worker-3"},
+		{[]string{"worker-3", "worker-2"}, "worker-2"},
+	} {
+		var workers []*Worker
+		for _, id := range call.available {
+			workers = append(workers, testWorker(id, 0))
+		}
+		assert.Equal(t, call.want, policy.SelectWorker(j, workers).ID, "call %d", i+1)
+	}
 }
 
 func TestLeastLoadedPolicy(t *testing.T) {
