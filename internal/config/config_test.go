@@ -168,6 +168,37 @@ func TestProductionApplyTimeout(t *testing.T) {
 	assert.Equal(t, 10*time.Second, cfg.Raft.ApplyTimeout)
 }
 
+// The IDs differ on every production node, so an unset one must stop the node
+// instead of falling back to an ID another node also has.
+func TestProductionRequiresNodeIDs(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("CONDUCTOR_PROFILE", "production")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
+	assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
+}
+
+func TestProductionJoinAddrFromEnv(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("CONDUCTOR_PROFILE", "production")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	t.Setenv("JOIN_ADDR", "master-1:9000")
+
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, "master-1:9000", cfg.Cluster.JoinAddr)
+}
+
+func TestLoadRejectsUnknownProfile(t *testing.T) {
+	t.Setenv("CONDUCTOR_PROFILE", "prod")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	_, err := Load("")
+	assert.EqualError(t, err, `unknown CONDUCTOR_PROFILE "prod": want development, staging or production`)
+}
+
 func TestRaftTimeoutsMustBePositive(t *testing.T) {
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	for env, field := range map[string]string{

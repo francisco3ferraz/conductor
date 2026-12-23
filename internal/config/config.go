@@ -136,63 +136,52 @@ type JWTConfig struct {
 	SkipExpiry bool   `mapstructure:"skip_expiry"`
 }
 
-// Load loads configuration with profile-based defaults
-// Priority order (highest to lowest):
-// 1. Environment variables (with CONDUCTOR_ prefix)
-// 2. Config file (./config/{profile}.yaml or provided path)
-// 3. Profile-specific defaults
+const devConfigFile = "./config/dev.yaml"
+
+// Load reads the configuration of the profile named by CONDUCTOR_PROFILE.
+// Environment variables override the config file, which overrides the
+// defaults. An empty configPath means the profile's own file under ./config.
 func Load(configPath string) (*Config, error) {
 	v := viper.New()
 
-	// Determine profile from environment
 	profile := Profile(os.Getenv("CONDUCTOR_PROFILE"))
 	if profile == "" {
 		profile = ProfileDevelopment
 	}
 
-	// Set profile-specific defaults first (lowest priority)
-	setProfileDefaults(v, profile)
-
-	// Auto-discover config file based on profile if not explicitly provided
+	var profileFile string
+	setCommonDefaults(v)
+	switch profile {
+	case ProfileDevelopment:
+		profileFile = devConfigFile
+		setDevDefaults(v)
+	case ProfileStaging:
+		profileFile = "./config/staging.yaml"
+		setDeployedDefaults(v)
+		setStagingDefaults(v)
+	case ProfileProduction:
+		profileFile = "./config/prod.yaml"
+		setDeployedDefaults(v)
+		setProdDefaults(v)
+	default:
+		return nil, fmt.Errorf("unknown CONDUCTOR_PROFILE %q: want development, staging or production", profile)
+	}
 	if configPath == "" {
-		// Map profile to config filename
-		configFile := "dev.yaml"
-		switch profile {
-		case ProfileDevelopment:
-			configFile = "dev.yaml"
-		case ProfileStaging:
-			configFile = "staging.yaml"
-		case ProfileProduction:
-			configFile = "prod.yaml"
-		}
-
-		configPath = fmt.Sprintf("./config/%s", configFile)
+		configPath = profileFile
 	}
 
-	// Read and expand configuration file
-	content, err := os.ReadFile(configPath)
-	if err != nil {
-		// Only ignore if it's the auto-discovered path and it doesn't exist
-		if os.IsNotExist(err) && configPath == fmt.Sprintf("./config/%s", "dev.yaml") {
-			// Fallback to defaults
-		} else {
+	v.SetConfigFile(configPath)
+	if err := v.ReadInConfig(); err != nil {
+		// Development also runs outside the repository root, on defaults alone.
+		if configPath != devConfigFile || !os.IsNotExist(err) {
 			return nil, fmt.Errorf("failed to read config file '%s': %w", configPath, err)
 		}
-	} else {
-		// Expand environment variables
-		expandedContent := os.ExpandEnv(string(content))
-		v.SetConfigType("yaml")
-		if err := v.ReadConfig(strings.NewReader(expandedContent)); err != nil {
-			return nil, fmt.Errorf("failed to parse config file '%s': %w", configPath, err)
-		}
 	}
 
-	// Environment variables override everything (highest priority)
+	// Every setting can also be set as CONDUCTOR_<SECTION>_<KEY>.
 	v.SetEnvPrefix("CONDUCTOR")
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-
-	// Bind specific environment variables for backwards compatibility
 	bindEnvVars(v)
 
 	var cfg Config
@@ -202,7 +191,6 @@ func Load(configPath string) (*Config, error) {
 
 	cfg.Profile = profile
 
-	// Validate configuration with detailed errors
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -277,141 +265,89 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("security.raft_tls.ca_file", "SECURITY_RAFT_TLS_CA_FILE")
 }
 
-// setProfileDefaults sets profile-specific defaults
-func setProfileDefaults(v *viper.Viper, profile Profile) {
-	// Common defaults
-	setCommonDefaults(v)
-
-	// Profile-specific overrides
-	switch profile {
-	case ProfileDevelopment:
-		setDevDefaults(v)
-	case ProfileStaging:
-		setStagingDefaults(v)
-	case ProfileProduction:
-		setProdDefaults(v)
-	}
-}
-
-// setCommonDefaults sets defaults common to all profiles
 func setCommonDefaults(v *viper.Viper) {
-	// Cluster
-	v.SetDefault("cluster.node_id", "node-1")
-	v.SetDefault("cluster.bind_addr", "127.0.0.1:7000")
-	v.SetDefault("cluster.bootstrap", true)
-	v.SetDefault("cluster.join_addr", "")
 	v.SetDefault("cluster.http_port", 8080)
 
-	// gRPC
 	v.SetDefault("grpc.master_port", 9000)
 	v.SetDefault("grpc.worker_port", 9001)
 
-	// Worker
-	v.SetDefault("worker.worker_id", "worker-1")
-	v.SetDefault("worker.master_addrs", []string{"localhost:9000"})
 	v.SetDefault("worker.heartbeat_interval", "3s")
 	v.SetDefault("worker.heartbeat_timeout", "10s")
-	v.SetDefault("worker.max_concurrent_jobs", 10)
 	v.SetDefault("worker.shutdown_delay", "2s")
 	v.SetDefault("worker.http_port", 8081)
 
-	// Scheduler
 	v.SetDefault("scheduler.scheduling_policy", "least-loaded")
 	v.SetDefault("scheduler.assignment_timeout", "5s")
 	v.SetDefault("scheduler.max_retries", 3)
-	v.SetDefault("scheduler.max_pending_jobs", 10000) // Backpressure limit
+	v.SetDefault("scheduler.max_pending_jobs", 10000)
 
-	// Logging
-	v.SetDefault("log.level", "info")
-
-	// Metrics
 	v.SetDefault("metrics.port", 9090)
 
-	// JWT
-	v.SetDefault("security.jwt.issuer", "conductor")
-	v.SetDefault("security.jwt.audience", "conductor")
+	v.SetDefault("security.jwt.audience", "conductor-api")
 }
 
-// setDevDefaults sets development-specific defaults
+// setDevDefaults describes a one-master, one-worker cluster on this machine.
 func setDevDefaults(v *viper.Viper) {
-	// Use /tmp for dev
+	v.SetDefault("cluster.node_id", "dev-node-1")
+	v.SetDefault("cluster.bind_addr", "127.0.0.1:7000")
+	v.SetDefault("cluster.bootstrap", true)
 	v.SetDefault("cluster.raft_dir", "/tmp/conductor/raft")
 
-	// Fast timeouts for quick iteration
 	v.SetDefault("raft.heartbeat_timeout", "500ms")
 	v.SetDefault("raft.election_timeout", "1s")
 	v.SetDefault("raft.barrier_timeout", "5s")
+	v.SetDefault("raft.apply_timeout", "5s")
 	v.SetDefault("raft.snapshot_interval", "30s")
-	v.SetDefault("raft.snapshot_threshold", uint64(100)) // Snapshot frequently
-	v.SetDefault("raft.apply_timeout", "5s")             // Faster for dev
+	v.SetDefault("raft.snapshot_threshold", 100)
 
-	// Debug logging
+	v.SetDefault("worker.worker_id", "dev-worker-1")
+	v.SetDefault("worker.master_addrs", []string{"localhost:9000"})
+	v.SetDefault("worker.max_concurrent_jobs", 5)
+
 	v.SetDefault("log.level", "debug")
 
-	// Relaxed security
-	v.SetDefault("security.tls.enabled", false)
 	v.SetDefault("security.tls.skip_verify", true)
 	v.SetDefault("security.tls.auto_generate", true)
+	v.SetDefault("security.raft_tls.skip_verify", true)
+	v.SetDefault("security.jwt.issuer", "conductor-dev")
 	v.SetDefault("security.jwt.skip_expiry", true)
-	v.SetDefault("security.raft_tls.enabled", false)
 }
 
-// setStagingDefaults sets staging-specific defaults
-func setStagingDefaults(v *viper.Viper) {
-	// Persistent storage
+// setDeployedDefaults holds what staging and production share. Settings that
+// differ per node or per deployment have no default, so forgetting one fails
+// validation.
+func setDeployedDefaults(v *viper.Viper) {
 	v.SetDefault("cluster.raft_dir", "/var/lib/conductor/raft")
 
-	// Production-like timeouts
 	v.SetDefault("raft.heartbeat_timeout", "1s")
+	v.SetDefault("raft.apply_timeout", "10s")
+
+	v.SetDefault("security.tls.enabled", true)
+	v.SetDefault("security.tls.cert_file", "/etc/conductor/certs/server.crt")
+	v.SetDefault("security.tls.key_file", "/etc/conductor/certs/server.key")
+	v.SetDefault("security.tls.ca_file", "/etc/conductor/certs/ca.crt")
+	v.SetDefault("security.raft_tls.enabled", true)
+	v.SetDefault("security.raft_tls.cert_file", "/etc/conductor/certs/raft.crt")
+	v.SetDefault("security.raft_tls.key_file", "/etc/conductor/certs/raft.key")
+	v.SetDefault("security.raft_tls.ca_file", "/etc/conductor/certs/ca.crt")
+}
+
+func setStagingDefaults(v *viper.Viper) {
 	v.SetDefault("raft.election_timeout", "3s")
 	v.SetDefault("raft.barrier_timeout", "7s")
 	v.SetDefault("raft.snapshot_interval", "120s")
-	v.SetDefault("raft.snapshot_threshold", uint64(8192))
-	v.SetDefault("raft.apply_timeout", "10s")
-	// Info logging
-	v.SetDefault("log.level", "info")
+	v.SetDefault("raft.snapshot_threshold", 8192)
 
-	// Security enabled but relaxed
-	v.SetDefault("security.tls.enabled", true)
-	v.SetDefault("security.tls.skip_verify", false)
-	v.SetDefault("security.tls.auto_generate", false)
-	v.SetDefault("security.tls.cert_file", "/etc/conductor/certs/server.crt")
-	v.SetDefault("security.tls.key_file", "/etc/conductor/certs/server.key")
-	v.SetDefault("security.tls.ca_file", "/etc/conductor/certs/ca.crt")
-	v.SetDefault("security.jwt.skip_expiry", false)
-	v.SetDefault("security.raft_tls.enabled", true)
-	v.SetDefault("security.raft_tls.cert_file", "/etc/conductor/certs/raft.crt")
-	v.SetDefault("security.raft_tls.key_file", "/etc/conductor/certs/raft.key")
-	v.SetDefault("security.raft_tls.ca_file", "/etc/conductor/certs/ca.crt")
+	v.SetDefault("log.level", "info")
 }
 
-// setProdDefaults sets production-specific defaults
 func setProdDefaults(v *viper.Viper) {
-	// Production storage paths
-	v.SetDefault("cluster.raft_dir", "/var/lib/conductor/raft")
-
-	// Conservative timeouts for stability
-	v.SetDefault("raft.heartbeat_timeout", "1s")
 	v.SetDefault("raft.election_timeout", "5s")
 	v.SetDefault("raft.barrier_timeout", "10s")
-	v.SetDefault("raft.snapshot_interval", "300s")         // 5 minutes
-	v.SetDefault("raft.snapshot_threshold", uint64(16384)) // 16K entries
-	v.SetDefault("raft.apply_timeout", "10s")
-	// Minimal logging
-	v.SetDefault("log.level", "warn")
+	v.SetDefault("raft.snapshot_interval", "300s")
+	v.SetDefault("raft.snapshot_threshold", 16384)
 
-	// Full security
-	v.SetDefault("security.tls.enabled", true)
-	v.SetDefault("security.tls.skip_verify", false)
-	v.SetDefault("security.tls.auto_generate", false)
-	v.SetDefault("security.tls.cert_file", "/etc/conductor/certs/server.crt")
-	v.SetDefault("security.tls.key_file", "/etc/conductor/certs/server.key")
-	v.SetDefault("security.tls.ca_file", "/etc/conductor/certs/ca.crt")
-	v.SetDefault("security.jwt.skip_expiry", false)
-	v.SetDefault("security.raft_tls.enabled", true)
-	v.SetDefault("security.raft_tls.cert_file", "/etc/conductor/certs/raft.crt")
-	v.SetDefault("security.raft_tls.key_file", "/etc/conductor/certs/raft.key")
-	v.SetDefault("security.raft_tls.ca_file", "/etc/conductor/certs/ca.crt")
+	v.SetDefault("log.level", "warn")
 }
 
 // ValidateMaster checks the settings only a master needs. Load cannot, because

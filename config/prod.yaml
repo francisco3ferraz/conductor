@@ -1,61 +1,26 @@
-# Production Configuration
-# Maximum stability, security, and performance
+# Production. Defaults are in internal/config/config.go.
+#
+# Set per node through the environment:
+#   every node: JWT_SECRET_KEY
+#   master:     NODE_ID, and JOIN_ADDR (the leader's gRPC address), or
+#               BOOTSTRAP=true on the first master of a new cluster
+#   worker:     WORKER_ID
 
 cluster:
-  node_id: ${NODE_ID}
   bind_addr: 0.0.0.0:7000
-  raft_dir: /var/lib/conductor/raft
-  bootstrap: false
-  join_addr: ${CLUSTER_JOIN_ADDR}
-
-raft:
-  heartbeat_timeout: 1s
-  election_timeout: 5s
-  barrier_timeout: 10s
-  snapshot_interval: 300s
-  snapshot_threshold: 16384
-
-grpc:
-  master_port: 9000
-  worker_port: 9001
 
 worker:
-  worker_id: ${WORKER_ID}
   master_addrs: [conductor-master.production.svc:9000]
-  heartbeat_interval: 3s
-  heartbeat_timeout: 10s
   max_concurrent_jobs: 50
 
 scheduler:
-  scheduling_policy: least-loaded
   assignment_timeout: 10s
   max_retries: 5
 
-log:
-  level: warn
-
-metrics:
-  port: 9090
-
 security:
   tls:
-    enabled: true
-    cert_file: /etc/conductor/certs/server.crt
-    key_file: /etc/conductor/certs/server.key
-    ca_file: /etc/conductor/certs/ca.crt
     server_name: conductor.production.svc
-    skip_verify: false
-    auto_generate: false
   jwt:
-    secret_key: ${JWT_SECRET_KEY}
     issuer: conductor-production
-    audience: conductor-api
-    skip_expiry: false
   raft_tls:
-    enabled: true
-    cert_file: /etc/conductor/certs/raft.crt
-    key_file: /etc/conductor/certs/raft.key
-    ca_file: /etc/conductor/certs/ca.crt
     server_name: conductor-raft.production.svc
-    skip_verify: false
-    auto_generate: false
