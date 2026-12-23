@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,9 +14,9 @@ import (
 )
 
 // execute runs a job on the bubble's fake clock and returns how long it took.
-func execute(ctx context.Context, jobType job.Type) (*job.Result, time.Duration) {
+func execute(ctx context.Context, exec *Executor, jobType job.Type) (*job.Result, time.Duration) {
 	start := time.Now()
-	result := NewExecutor("worker-1", zap.NewNop()).Execute(ctx, job.New(jobType, []byte("input"), 5, 3, 0, "test-node"))
+	result := exec.Execute(ctx, job.New(jobType, []byte("input"), 5, 3, 0, "test-node"))
 	return result, time.Since(start)
 }
 
@@ -31,7 +32,7 @@ func TestExecutor_RunsEachType(t *testing.T) {
 	} {
 		t.Run(tc.jobType.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				result, took := execute(t.Context(), tc.jobType)
+				result, took := execute(t.Context(), NewExecutor("worker-1", zap.NewNop()), tc.jobType)
 
 				assert.True(t, result.Success)
 				assert.Empty(t, result.Error)
@@ -45,25 +46,34 @@ func TestExecutor_RunsEachType(t *testing.T) {
 }
 
 func TestExecutor_WebScrapingSucceedsOrTimesOut(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var succeeded, failed int
-		for range 300 {
-			result, took := execute(t.Context(), job.TypeWebScraping)
+	// The two draws are neighbouring float32s, so any other success rate fails a case.
+	for _, tc := range []struct {
+		name    string
+		draw    float32
+		success bool
+		output  string
+		err     string
+	}{
+		{"succeeds just below 0.9", math.Nextafter32(0.9, 0), true, "Scraped data from: input (worker: worker-1)", ""},
+		{"times out from 0.9", 0.9, false, "", "scraping failed: timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				exec := NewExecutor("worker-1", zap.NewNop())
+				require.NotNil(t, exec.randFloat32, "NewExecutor sets the real source")
+				exec.randFloat32 = func() float32 { return tc.draw }
 
-			require.GreaterOrEqual(t, took, 2*time.Second)
-			require.Less(t, took, 4*time.Second)
-			require.Equal(t, took.Milliseconds(), result.DurationMs)
-			if result.Success {
-				succeeded++
-				require.Equal(t, "Scraped data from: input (worker: worker-1)", string(result.Output))
-			} else {
-				failed++
-				require.Equal(t, "scraping failed: timeout", result.Error)
-			}
-		}
-		assert.NotZero(t, succeeded)
-		assert.NotZero(t, failed)
-	})
+				result, took := execute(t.Context(), exec, job.TypeWebScraping)
+
+				assert.Equal(t, tc.success, result.Success)
+				assert.Equal(t, tc.output, string(result.Output))
+				assert.Equal(t, tc.err, result.Error)
+				assert.GreaterOrEqual(t, took, 2*time.Second)
+				assert.Less(t, took, 4*time.Second)
+				assert.Equal(t, took.Milliseconds(), result.DurationMs)
+			})
+		})
+	}
 }
 
 func TestExecutor_CancelStopsEveryTypeAtOnce(t *testing.T) {
@@ -73,7 +83,7 @@ func TestExecutor_CancelStopsEveryTypeAtOnce(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				time.AfterFunc(500*time.Millisecond, cancel)
 
-				result, took := execute(ctx, jobType)
+				result, took := execute(ctx, NewExecutor("worker-1", zap.NewNop()), jobType)
 
 				assert.False(t, result.Success)
 				assert.Equal(t, "context canceled", result.Error)
