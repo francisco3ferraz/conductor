@@ -47,7 +47,8 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	cfg.Raft.ApplyTimeout = time.Second
 	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
 	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
-	s := NewScheduler(context.Background(), node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s := NewScheduler(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s.takeLeadership(context.Background())
 
 	for _, id := range []string{"worker-1", "worker-2"} {
 		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))

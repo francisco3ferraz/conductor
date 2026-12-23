@@ -9,29 +9,27 @@ import (
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
-	"github.com/francisco3ferraz/conductor/internal/failover"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Scheduler interface for worker management
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
-	UpdateHeartbeat(workerID string, activeJobs int)
-	RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs, runningJobIDs []string)
-	GetFailureDetector() *failover.FailureDetector
-	GetRecoveryManager() *failover.RecoveryManager
+	RecordWorkerHeartbeat(workerID string, activeJobs int, heldJobIDs, runningJobIDs []string)
+	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
 	CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error
 	GetWorkerCount() int
-	GetAvailableWorkerCount() int
 	GetPendingJobCount() int
-	ListWorkers() []worker.WorkerInfo
 }
+
+// workerStatusActive is the only status: a worker that goes silent is removed.
+const workerStatusActive = "active"
 
 // MasterServer implements the gRPC MasterService
 type MasterServer struct {
@@ -47,11 +45,12 @@ type MasterServer struct {
 
 // NewMasterServer creates a new master gRPC server. peerCreds secure the
 // calls it forwards to the leader.
-func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
+func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler Scheduler, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
 	return &MasterServer{
 		raftNode:  raftNode,
 		fsm:       fsm,
 		applier:   consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		scheduler: scheduler,
 		forwarder: NewClientForwarder(peerCreds, logger),
 		cfg:       cfg,
 		logger:    logger,
@@ -62,11 +61,6 @@ func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *conf
 // if it has not announced one yet.
 func (s *MasterServer) leaderGRPCAddr() string {
 	return s.fsm.LeaderGRPCAddr(s.raftNode.LeaderID())
-}
-
-// SetScheduler sets the scheduler reference (to avoid circular dependency)
-func (s *MasterServer) SetScheduler(scheduler Scheduler) {
-	s.scheduler = scheduler
 }
 
 // SubmitJob handles job submission via gRPC
@@ -328,29 +322,15 @@ func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWo
 		zap.Int32("max_jobs", req.MaxConcurrentJobs),
 	)
 
-	// Register worker with scheduler (includes failover detector registration)
-	if s.scheduler != nil {
-		if err := s.scheduler.RegisterWorker(req.WorkerId, req.Address, int(req.MaxConcurrentJobs)); err != nil {
-			s.logger.Error("Failed to register worker",
-				zap.String("worker_id", req.WorkerId),
-				zap.Error(err),
-			)
-			return &proto.RegisterWorkerResponse{
-				Success: false,
-				Message: fmt.Sprintf("Failed to register worker: %v", err),
-			}, nil
-		}
-
-		// Also register directly with failure detector
-		if failureDetector := s.scheduler.GetFailureDetector(); failureDetector != nil {
-			workerInfo := &storage.WorkerInfo{
-				ID:                req.WorkerId,
-				Address:           req.Address,
-				MaxConcurrentJobs: int(req.MaxConcurrentJobs),
-				Status:            "active",
-			}
-			failureDetector.RegisterWorker(workerInfo)
-		}
+	if err := s.scheduler.RegisterWorker(req.WorkerId, req.Address, int(req.MaxConcurrentJobs)); err != nil {
+		s.logger.Error("Failed to register worker",
+			zap.String("worker_id", req.WorkerId),
+			zap.Error(err),
+		)
+		return &proto.RegisterWorkerResponse{
+			Success: false,
+			Message: fmt.Sprintf("Failed to register worker: %v", err),
+		}, nil
 	}
 
 	return &proto.RegisterWorkerResponse{
@@ -369,17 +349,12 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 		zap.Int32("active_jobs", req.Stats.ActiveJobs),
 	)
 
-	// Convert proto stats to failover stats
-	stats := &failover.WorkerStats{
-		ActiveJobs:    req.Stats.ActiveJobs,
-		CompletedJobs: req.Stats.CompletedJobs,
-		FailedJobs:    req.Stats.FailedJobs,
+	// An acknowledged heartbeat tells the worker it can be given jobs, so one
+	// that was removed must hear that it has to register again.
+	if _, err := s.fsm.GetWorker(req.WorkerId); err != nil {
+		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
-
-	// Update worker heartbeat in scheduler (includes failover system)
-	if s.scheduler != nil {
-		s.scheduler.RecordWorkerHeartbeat(req.WorkerId, stats, req.HeldJobIds, req.RunningJobIds)
-	}
+	s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.HeldJobIds, req.RunningJobIds)
 
 	return &proto.HeartbeatResponse{
 		Ack: true,
@@ -595,12 +570,7 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 	dlqJobs := s.fsm.ListDLQJobs()
 	dlqCount := len(dlqJobs)
 
-	// Get worker counts
-	var workerCount, activeWorkerCount int
-	if s.scheduler != nil {
-		workerCount = s.scheduler.GetWorkerCount()
-		activeWorkerCount = s.scheduler.GetAvailableWorkerCount()
-	}
+	workerCount := len(s.fsm.ListWorkers())
 
 	// Determine Raft state string
 	raftState := "Follower"
@@ -620,7 +590,7 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 		LeaderAddress:     leaderAddr,
 		IsLeader:          isLeader,
 		WorkerCount:       int32(workerCount),
-		ActiveWorkerCount: int32(activeWorkerCount),
+		ActiveWorkerCount: int32(workerCount), // see workerStatusActive
 		PendingJobs:       int32(pendingCount),
 		RunningJobs:       int32(runningCount),
 		DlqJobs:           int32(dlqCount),
@@ -628,36 +598,23 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 	}, nil
 }
 
-// ListWorkers returns the list of all workers
+// ListWorkers returns the registered workers. Any master can answer, but only
+// the leader fills in active_jobs and last_heartbeat.
 func (s *MasterServer) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest) (*proto.ListWorkersResponse, error) {
-	if s.scheduler == nil {
-		return &proto.ListWorkersResponse{
-			Workers: []*proto.WorkerInfo{},
-			Total:   0,
-		}, nil
-	}
-
-	workers := s.scheduler.ListWorkers()
-
-	// Filter by status if requested
-	filteredWorkers := make([]worker.WorkerInfo, 0, len(workers))
-	for _, w := range workers {
-		if req.StatusFilter == "" || w.Status == req.StatusFilter {
-			filteredWorkers = append(filteredWorkers, w)
-		}
-	}
-
-	// Convert to proto
-	protoWorkers := make([]*proto.WorkerInfo, len(filteredWorkers))
-	for i, w := range filteredWorkers {
-		protoWorkers[i] = &proto.WorkerInfo{
-			Id:                w.ID,
-			Address:           w.Address,
-			MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
-			ActiveJobs:        int32(w.ActiveJobs),
-			Status:            w.Status,
-			LastHeartbeat:     timestamppb.New(w.LastHeartbeat),
-			Capabilities:      make(map[string]string), // Empty for now
+	var protoWorkers []*proto.WorkerInfo
+	if req.StatusFilter == "" || req.StatusFilter == workerStatusActive {
+		for _, w := range s.fsm.ListWorkers() {
+			info := &proto.WorkerInfo{
+				Id:                w.ID,
+				Address:           w.Address,
+				MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
+				Status:            workerStatusActive,
+			}
+			if activeJobs, lastHeartbeat, ok := s.scheduler.WorkerLoad(w.ID); ok {
+				info.ActiveJobs = int32(activeJobs)
+				info.LastHeartbeat = timestamppb.New(lastHeartbeat)
+			}
+			protoWorkers = append(protoWorkers, info)
 		}
 	}
 

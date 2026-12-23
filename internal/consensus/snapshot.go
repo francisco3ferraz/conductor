@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/storage"
@@ -72,12 +73,6 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 		jobs[k] = v.Clone()
 	}
 
-	// Deep copy workers using Clone method
-	workers := make(map[string]*storage.WorkerInfo)
-	for k, v := range f.workers {
-		workers[k] = v.Clone()
-	}
-
 	// Deep copy DLQ using Clone method
 	dlq := make(map[string]*job.Job)
 	for k, v := range f.deadLetterQueue {
@@ -86,7 +81,7 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 
 	return &FSMSnapshot{
 		jobs:            jobs,
-		workers:         workers,
+		workers:         maps.Clone(f.workers),
 		deadLetterQueue: dlq,
 		leader:          f.leader,
 	}, nil

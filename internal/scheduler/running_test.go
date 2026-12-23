@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/internal/failover"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,12 +13,12 @@ import (
 func TestHeartbeatRecordsRunningJobs(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 
-	s.RecordWorkerHeartbeat("worker-2", &failover.WorkerStats{}, []string{id}, []string{id})
+	s.RecordWorkerHeartbeat("worker-2", 1, []string{id}, []string{id})
 	st, _ := status(t, fsm, id)
 	assert.Equal(t, job.StatusAssigned, st, "worker-2 does not own the job")
 
 	before := time.Now()
-	s.RecordWorkerHeartbeat("worker-1", &failover.WorkerStats{}, []string{id}, []string{id})
+	s.RecordWorkerHeartbeat("worker-1", 1, []string{id}, []string{id})
 	after := time.Now()
 
 	j, err := fsm.GetJob(id)
@@ -29,7 +28,7 @@ func TestHeartbeatRecordsRunningJobs(t *testing.T) {
 
 	// Later heartbeats keep listing it; the start time must not move.
 	started := j.StartedAt
-	s.RecordWorkerHeartbeat("worker-1", &failover.WorkerStats{}, []string{id}, []string{id})
+	s.RecordWorkerHeartbeat("worker-1", 1, []string{id}, []string{id})
 	j, err = fsm.GetJob(id)
 	require.NoError(t, err)
 	assert.True(t, started.Equal(j.StartedAt))

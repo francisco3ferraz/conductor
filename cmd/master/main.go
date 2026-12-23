@@ -208,19 +208,15 @@ func main() {
 		logger.Warn("gRPC TLS DISABLED - NOT FOR PRODUCTION")
 	}
 
-	// Create gRPC server with security
-	grpcServer := grpc.NewServer(grpcOpts...)
-	masterSvc := rpc.NewMasterServer(raftNode, fsm, cfg, peerCreds, logger)
-	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
-
-	// Create and start scheduler with parent context for proper lifecycle management
-	sched := scheduler.NewScheduler(ctx, raftNode, fsm, cfg, peerCreds, m, logger)
+	sched := scheduler.NewScheduler(raftNode, fsm, cfg, peerCreds, m, logger)
 
 	// Configure scheduling policy based on config
 	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
 
-	// Wire scheduler to master server
-	masterSvc.SetScheduler(sched)
+	// Create gRPC server with security
+	grpcServer := grpc.NewServer(grpcOpts...)
+	masterSvc := rpc.NewMasterServer(raftNode, fsm, sched, cfg, peerCreds, logger)
+	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
 
 	// Start Prometheus HTTP server for metrics
 	metricsAddr := fmt.Sprintf(":%d", cfg.Metrics.Port)
@@ -263,7 +259,6 @@ func main() {
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
 	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
-	mux.HandleFunc("/failover/status", failoverStatusHandler(logger, sched))
 
 	httpPort := cfg.Cluster.HTTPPort
 	if httpPort == 0 {
@@ -295,7 +290,6 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	// Stop scheduler first (stops failover components)
 	sched.Stop()
 
 	// Shutdown master service to close forwarder connections
@@ -359,49 +353,6 @@ func readyHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http.Handler
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write([]byte("READY")); err != nil {
 			logger.Error("Failed to write ready response", zap.Error(err))
-		}
-	}
-}
-
-func failoverStatusHandler(logger *zap.Logger, sched *scheduler.Scheduler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		status := map[string]interface{}{
-			"failure_detector": "unknown",
-			"recovery_manager": "unknown",
-			"active_workers":   0,
-			"failed_workers":   0,
-		}
-
-		// Check failure detector status
-		if failureDetector := sched.GetFailureDetector(); failureDetector != nil {
-			status["failure_detector"] = "active"
-
-			activeWorkers := failureDetector.ListActiveWorkers()
-			status["active_workers"] = len(activeWorkers)
-
-			// Get failed worker count (would need to add this method to registry)
-			// For now, just indicate detector is running
-		} else {
-			status["failure_detector"] = "not_initialized"
-		}
-
-		// Check recovery manager status
-		if recoveryManager := sched.GetRecoveryManager(); recoveryManager != nil {
-			if err := recoveryManager.HealthCheck(); err != nil {
-				status["recovery_manager"] = "unhealthy: " + err.Error()
-			} else {
-				status["recovery_manager"] = "healthy"
-			}
-		} else {
-			status["recovery_manager"] = "not_initialized"
-		}
-
-		// Write JSON response
-		if err := json.NewEncoder(w).Encode(status); err != nil {
-			logger.Error("Failed to encode failover status", zap.Error(err))
-			w.WriteHeader(http.StatusInternalServerError)
 		}
 	}
 }

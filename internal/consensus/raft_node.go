@@ -163,6 +163,12 @@ func (rn *RaftNode) IsLeader() bool {
 	return rn.raft.State() == raft.Leader
 }
 
+// Term returns the current Raft term. A node that loses leadership and wins it
+// back leads in a later term.
+func (rn *RaftNode) Term() uint64 {
+	return rn.raft.CurrentTerm()
+}
+
 // Leader returns the address of the current leader
 func (rn *RaftNode) Leader() string {
 	return string(rn.raft.Leader())
