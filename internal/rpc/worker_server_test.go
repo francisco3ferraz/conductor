@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -18,16 +17,16 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// reportedJobs records which jobs delivered a result, meaning they executed.
+// reportedJobs records which attempts delivered a result, meaning they executed.
 type reportedJobs struct {
 	mu  sync.Mutex
-	ids []string
+	ids []job.AttemptID
 }
 
-func (r *reportedJobs) ReportResult(_ context.Context, jobID string, _ *job.Result) error {
+func (r *reportedJobs) ReportResult(_ context.Context, id job.AttemptID, _ *job.Result) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ids = append(r.ids, jobID)
+	r.ids = append(r.ids, id)
 	return nil
 }
 
@@ -43,35 +42,51 @@ func startWorkerServer(t *testing.T) (*WorkerServer, *worker.JobQueue, *reported
 }
 
 // assignSleep pushes a job that runs for 30s unless it is cancelled.
-func assignSleep(t *testing.T, s *WorkerServer, id string) {
+func assignSleep(t *testing.T, s *WorkerServer, id string, attempt int64) {
 	t.Helper()
-	_, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: id, Type: "test_sleep", Status: "assigned"}})
+	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: id, Attempt: attempt, Type: "test_sleep", Status: "assigned"}})
 	require.NoError(t, err)
+	require.True(t, resp.Accepted)
 }
 
-func cancelOn(t *testing.T, s *WorkerServer, id string) bool {
+func cancelOn(t *testing.T, s *WorkerServer, id string, attempt int64) bool {
 	t.Helper()
-	resp, err := s.CancelJob(context.Background(), &proto.WorkerCancelJobRequest{JobId: id})
+	resp, err := s.CancelJob(context.Background(), &proto.WorkerCancelJobRequest{JobId: id, Attempt: attempt})
 	require.NoError(t, err)
 	return resp.Cancelled
 }
 
 func TestCancelledQueuedJobNeverRuns(t *testing.T) {
 	s, queue, reported := startWorkerServer(t)
-	assignSleep(t, s, "running")
-	require.Eventually(t, func() bool { return slices.Equal(queue.RunningJobIDs(), []string{"running"}) }, 5*time.Second, time.Millisecond)
-	assignSleep(t, s, "queued")
+	assignSleep(t, s, "running", 1)
+	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	assignSleep(t, s, "queued", 1)
 
-	assert.True(t, cancelOn(t, s, "queued"))
-	assert.Equal(t, []string{"running"}, queue.HeldJobIDs())
+	assert.True(t, cancelOn(t, s, "queued", 1))
+	assert.Equal(t, []*proto.JobAttempt{{JobId: "running", Attempt: 1}}, queue.Held())
 
-	assert.True(t, cancelOn(t, s, "running"))
-	require.Eventually(t, func() bool { return len(queue.HeldJobIDs()) == 0 }, 5*time.Second, time.Millisecond)
+	assert.True(t, cancelOn(t, s, "running", 1))
+	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
 	reported.mu.Lock()
 	defer reported.mu.Unlock()
-	assert.Equal(t, []string{"running"}, reported.ids)
+	assert.Equal(t, []job.AttemptID{{JobID: "running", Attempt: 1}}, reported.ids)
 
-	assert.False(t, cancelOn(t, s, "never-assigned"))
+	assert.False(t, cancelOn(t, s, "never-assigned", 1))
+}
+
+// A cancel meant for attempt 1 can arrive after attempt 2 was pushed.
+func TestCancelStopsOnlyTheNamedAttempt(t *testing.T) {
+	s, queue, _ := startWorkerServer(t)
+	assignSleep(t, s, "running", 2)
+	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	assignSleep(t, s, "queued", 2)
+
+	assert.False(t, cancelOn(t, s, "running", 1))
+	assert.False(t, cancelOn(t, s, "queued", 1))
+	assert.ElementsMatch(t, []*proto.JobAttempt{{JobId: "running", Attempt: 2}, {JobId: "queued", Attempt: 2}}, queue.Held())
+
+	assert.True(t, cancelOn(t, s, "queued", 2))
+	assert.True(t, cancelOn(t, s, "running", 2))
 }
 
 // Cancelling right after the push hits the job at every stage of being taken
@@ -80,10 +95,10 @@ func TestCancelIsNotLostWhileJobStarts(t *testing.T) {
 	s, queue, _ := startWorkerServer(t)
 	for i := range 500 {
 		id := fmt.Sprintf("job-%d", i)
-		assignSleep(t, s, id)
-		require.True(t, cancelOn(t, s, id), id)
+		assignSleep(t, s, id, 1)
+		require.True(t, cancelOn(t, s, id, 1), id)
 	}
-	require.Eventually(t, func() bool { return len(queue.HeldJobIDs()) == 0 }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
 }
 
 func TestAssignJobRefusesWhatItCannotParse(t *testing.T) {
@@ -98,10 +113,10 @@ func TestAssignJobRefusesWhatItCannotParse(t *testing.T) {
 		_, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: bad})
 		assert.Equal(t, codes.InvalidArgument, status.Code(err), bad.Id)
 	}
-	assert.Empty(t, queue.HeldJobIDs())
+	assert.Empty(t, queue.Held())
 
-	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: "good", Type: "test_sleep", Status: "assigned"}})
+	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: "good", Attempt: 1, Type: "test_sleep", Status: "assigned"}})
 	require.NoError(t, err)
 	assert.True(t, resp.Accepted)
-	assert.Equal(t, []string{"good"}, queue.HeldJobIDs())
+	assert.Equal(t, []*proto.JobAttempt{{JobId: "good", Attempt: 1}}, queue.Held())
 }

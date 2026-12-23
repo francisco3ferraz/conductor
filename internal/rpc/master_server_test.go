@@ -139,24 +139,57 @@ func TestHeartbeatFromUnregisteredWorkerIsNotFound(t *testing.T) {
 type fakeScheduler struct {
 	Scheduler
 	workers, pending int
-	onCancel         func(jobID, workerID string) error
+	onCancel         func(id job.AttemptID, workerID string) error
 }
 
 func (f *fakeScheduler) RegisterWorker(string, string, int) error { return nil }
 func (f *fakeScheduler) GetWorkerCount() int                      { return f.workers }
 func (f *fakeScheduler) GetPendingJobCount() int                  { return f.pending }
-func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, jobID, workerID, _ string) error {
-	return f.onCancel(jobID, workerID)
+func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, workerID, _ string) error {
+	return f.onCancel(id, workerID)
 }
 
-// assignJob submits a job allowing 4 attempts and assigns it to worker-1.
+// assignJob submits a job allowing 4 failures and assigns attempt 1 to worker-1.
 func assignJob(t *testing.T, s *MasterServer) string {
 	t.Helper()
 	resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "test_sleep"})
 	require.NoError(t, err)
 	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
-	require.NoError(t, s.applier.AssignJob(resp.JobId, "worker-1"))
+	_, err = s.applier.AssignJob(resp.JobId, "worker-1")
+	require.NoError(t, err)
 	return resp.JobId
+}
+
+// worker-1 was given the job, lost it and was given it again. A result it
+// delivers late from attempt 1 must not count as attempt 2's.
+func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		for _, result := range []*job.Result{{Success: true, Output: []byte("late")}, {Error: "late"}} {
+			s, fsm := newLeaderMaster(t)
+			id := assignJob(t, s)
+			require.NoError(t, s.applier.UnassignJob(job.AttemptID{JobID: id, Attempt: 1}))
+			_, err := s.applier.AssignJob(id, "worker-1")
+			require.NoError(t, err)
+			if running {
+				require.NoError(t, s.applier.StartJob(job.AttemptID{JobID: id, Attempt: 2}, "worker-1", time.Now()))
+			}
+			before, err := fsm.GetJob(id)
+			require.NoError(t, err)
+			c := newTestClient(t, serve(t, s))
+
+			err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
+
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err), "running %t, success %t", running, result.Success)
+			after, err := fsm.GetJob(id)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "running %t, success %t", running, result.Success)
+
+			require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 2}, &job.Result{Success: true}))
+			after, err = fsm.GetJob(id)
+			require.NoError(t, err)
+			assert.Equal(t, job.StatusCompleted, after.Status)
+		}
+	}
 }
 
 // A cancelled worker reports "context canceled" as a failure, and that report
@@ -164,9 +197,9 @@ func assignJob(t *testing.T, s *MasterServer) string {
 func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
 	var reportErr error
-	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(jobID, workerID string) error {
+	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(id job.AttemptID, workerID string) error {
 		_, reportErr = s.ReportResult(context.Background(), &proto.ReportResultRequest{
-			JobId: jobID, WorkerId: workerID, Result: &proto.JobResult{Error: "context canceled"},
+			JobId: id.JobID, Attempt: id.Attempt, WorkerId: workerID, Result: &proto.JobResult{Error: "context canceled"},
 		})
 		return nil
 	}}
@@ -187,7 +220,8 @@ func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 func TestCancelSucceedsWhenTheWorkerCannotBeReached(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
 	var told []string
-	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(_, workerID string) error {
+	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(id job.AttemptID, workerID string) error {
+		assert.Equal(t, int64(1), id.Attempt)
 		told = append(told, workerID)
 		return errors.New("worker is down")
 	}}
@@ -212,8 +246,9 @@ func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
 	for i := range 40 {
 		id := fmt.Sprintf("job-%02d", i)
 		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxRetries: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
-		require.NoError(t, s.applier.AssignJob(id, "worker-1"))
-		require.NoError(t, s.applier.FailJob(id, "worker-1", "boom"))
+		assigned, err := s.applier.AssignJob(id, "worker-1")
+		require.NoError(t, err)
+		require.NoError(t, s.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
 	}
 	var want []string
 	for pair := 19; pair >= 0; pair-- {
@@ -269,17 +304,18 @@ func TestErrorsCarryTheirGRPCCode(t *testing.T) {
 	sched := &fakeScheduler{workers: 1}
 	s.scheduler = sched
 	completed, failed := assignJob(t, s), assignJob(t, s)
-	require.NoError(t, s.applier.CompleteJob(completed, "worker-1", &job.Result{Success: true}))
-	for attempt := 1; attempt <= 4; attempt++ {
-		require.NoError(t, s.applier.FailJob(failed, "worker-1", "boom"))
+	require.NoError(t, s.applier.CompleteJob(job.AttemptID{JobID: completed, Attempt: 1}, "worker-1", &job.Result{Success: true}))
+	for attempt := int64(1); attempt <= 4; attempt++ {
+		require.NoError(t, s.applier.FailJob(job.AttemptID{JobID: failed, Attempt: attempt}, "worker-1", "boom"))
 		if attempt < 4 {
-			require.NoError(t, s.applier.AssignJob(failed, "worker-1"))
+			_, err := s.applier.AssignJob(failed, "worker-1")
+			require.NoError(t, err)
 		}
 	}
 
 	code := func(_ any, err error) codes.Code { return status.Code(err) }
 	report := func(jobID string, success bool) codes.Code {
-		return code(s.ReportResult(ctx, &proto.ReportResultRequest{JobId: jobID, WorkerId: "worker-1", Result: &proto.JobResult{Success: success}}))
+		return code(s.ReportResult(ctx, &proto.ReportResultRequest{JobId: jobID, Attempt: 1, WorkerId: "worker-1", Result: &proto.JobResult{Success: success}}))
 	}
 	assert.Equal(t, codes.NotFound, code(s.GetJobStatus(ctx, &proto.GetJobStatusRequest{JobId: "nope"})))
 	assert.Equal(t, codes.NotFound, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: "nope"})))
@@ -314,7 +350,7 @@ func TestWorkerStopsReportingAResultTheMasterRefuses(t *testing.T) {
 	other := &fakeMaster{leader: true}
 	c := newTestClient(t, serve(t, s), serve(t, other))
 
-	err := c.ReportResult(testCtx(t), id, &job.Result{Error: "context canceled"})
+	err := c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, &job.Result{Error: "context canceled"})
 
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	registered, _ := other.calls()

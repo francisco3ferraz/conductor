@@ -24,16 +24,16 @@ func TestJobGaugesMatchJobStates(t *testing.T) {
 	assignedJob(t, fsm) // active: assigned
 
 	running := assignedJob(t, fsm) // active: running
-	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: running, WorkerID: "worker-1", StartedAt: time.Now()}))
+	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: time.Now()}))
 
 	retried := assignedJob(t, fsm) // pending: one failed attempt left it for retry
-	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: retried, WorkerID: "worker-1", Error: "boom"}))
+	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: retried, Attempt: 1, WorkerID: "worker-1", Error: "boom"}))
 
 	cancelled := assignedJob(t, fsm) // in no gauge
 	require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: cancelled}))
 
 	completed := assignedJob(t, fsm) // in no gauge
-	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: completed, WorkerID: "worker-1", Result: job.NewResult(nil, time.Second)}))
+	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult(nil, time.Second)}))
 
 	exhaust(t, fsm, assignedJob(t, fsm)) // dead-lettered
 

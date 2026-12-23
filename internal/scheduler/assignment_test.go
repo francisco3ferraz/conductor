@@ -42,6 +42,7 @@ func TestPushedJobIsAssignedToTheWorker(t *testing.T) {
 
 	pushed := <-w.jobs
 	assert.Equal(t, j.ID, pushed.Id)
+	assert.Equal(t, int64(1), pushed.Attempt)
 	assert.Equal(t, "assigned", pushed.Status)
 	assert.Equal(t, "worker-2", pushed.AssignedTo)
 }

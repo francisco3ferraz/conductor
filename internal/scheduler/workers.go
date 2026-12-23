@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 )
@@ -25,9 +27,9 @@ type workerLoad struct {
 	// lastHeartbeat starts as the time this leader began waiting for one.
 	lastHeartbeat time.Time
 	activeJobs    int
-	// missingSince records when each job Raft assigns to the worker was first
-	// missing from its heartbeat.
-	missingSince map[string]time.Time
+	// missingSince records when each attempt Raft assigns to the worker was
+	// first missing from its heartbeat.
+	missingSince map[job.AttemptID]time.Time
 }
 
 // RegisterWorker registers a new worker with validation
@@ -59,7 +61,7 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 
 // RecordWorkerHeartbeat records a registered worker's load and the state of
 // its jobs.
-func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, heldJobIDs, runningJobIDs []string) {
+func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) {
 	if !s.leading() {
 		return // takeLeadership is about to discard all loads
 	}
@@ -72,8 +74,8 @@ func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, heldJ
 	s.loads[workerID] = load
 	s.loadsMu.Unlock()
 
-	s.recordStarts(workerID, runningJobIDs, now)
-	s.reconcileAssignments(workerID, heldJobIDs, now)
+	s.recordStarts(workerID, running, now)
+	s.reconcileAssignments(workerID, held, now)
 }
 
 // WorkerLoad returns what a worker last reported. ok is false on a master that

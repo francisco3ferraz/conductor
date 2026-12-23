@@ -164,18 +164,18 @@ func (rn *RaftNode) IsMember() (bool, error) {
 // sending it again is refused again. Any other Apply error is Raft's own.
 var ErrRejected = errors.New("command rejected by state machine")
 
-// Apply applies a command to the Raft log
-func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) error {
+// Apply applies a command to the Raft log and returns the FSM's response
+func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) (any, error) {
 	future := rn.raft.Apply(cmd, timeout)
 	if err := future.Error(); err != nil {
-		return fmt.Errorf("failed to apply command: %w", err)
+		return nil, fmt.Errorf("failed to apply command: %w", err)
 	}
 	// Raft committed the entry; the FSM reports a refused command (unknown
 	// job, invalid state change) through its response.
 	if err, ok := future.Response().(error); ok {
-		return fmt.Errorf("%w: %w", ErrRejected, err)
+		return nil, fmt.Errorf("%w: %w", ErrRejected, err)
 	}
-	return nil
+	return future.Response(), nil
 }
 
 // IsLeader returns true if this node is the leader

@@ -18,7 +18,8 @@ func TestSilentWorkerJobsAreAllFreedTogether(t *testing.T) {
 	for range 3 {
 		j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 		require.NoError(t, s.applier.SubmitJob(j))
-		require.NoError(t, s.applier.AssignJob(j.ID, "worker-1"))
+		_, err := s.applier.AssignJob(j.ID, "worker-1")
+		require.NoError(t, err)
 		ids = append(ids, j.ID)
 	}
 

@@ -109,24 +109,26 @@ func (w *WorkerClient) Register(ctx context.Context) error {
 }
 
 // StartHeartbeat sends a heartbeat to the leader every interval until ctx
-// ends. Each one lists the jobs heldJobs returns, so the leader can re-queue
-// jobs it assigned here that never arrived, and the ones runningJobs returns,
-// so it can record them as running.
-func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, heldJobs, runningJobs func() []string) {
-	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, heldJobs, runningJobs, w.logger).Start(ctx)
+// ends. Each one lists the attempts jobs holds, so the leader can re-queue jobs
+// it assigned here that never arrived, and the ones it is running, so the
+// leader can record them as running.
+func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, jobs *worker.JobQueue) {
+	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, jobs.Held, jobs.Running, w.logger).Start(ctx)
 }
 
 // ReportResult delivers a job's result to the leader. It keeps trying across
 // leader changes until ctx ends, because a result that is not delivered
 // leaves the job assigned to this worker for good.
-func (w *WorkerClient) ReportResult(ctx context.Context, jobID string, result *job.Result) error {
+func (w *WorkerClient) ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error {
 	w.logger.Info("Reporting job result",
-		zap.String("job_id", jobID),
+		zap.String("job_id", id.JobID),
+		zap.Int64("attempt", id.Attempt),
 		zap.Bool("success", result.Success),
 		zap.Int64("duration_ms", result.DurationMs),
 	)
 	req := &proto.ReportResultRequest{
-		JobId:    jobID,
+		JobId:    id.JobID,
+		Attempt:  id.Attempt,
 		WorkerId: w.workerID,
 		Result: &proto.JobResult{
 			Success:    result.Success,
@@ -144,7 +146,7 @@ func (w *WorkerClient) ReportResult(ctx context.Context, jobID string, result *j
 			return reply{notLeader: true, leaderAddr: resp.LeaderAddr}, nil
 		}
 		if !resp.Success {
-			return reply{}, fmt.Errorf("result for job %s rejected: %s", jobID, resp.Message)
+			return reply{}, fmt.Errorf("result for job %s rejected: %s", id.JobID, resp.Message)
 		}
 		return reply{}, nil
 	})

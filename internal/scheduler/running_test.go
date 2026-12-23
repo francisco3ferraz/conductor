@@ -13,12 +13,12 @@ import (
 func TestHeartbeatRecordsRunningJobs(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 
-	s.RecordWorkerHeartbeat("worker-2", 1, []string{id}, []string{id})
+	s.RecordWorkerHeartbeat("worker-2", 1, attempts(id, 1), attempts(id, 1))
 	st, _ := status(t, fsm, id)
 	assert.Equal(t, job.StatusAssigned, st, "worker-2 does not own the job")
 
 	before := time.Now()
-	s.RecordWorkerHeartbeat("worker-1", 1, []string{id}, []string{id})
+	s.RecordWorkerHeartbeat("worker-1", 1, attempts(id, 1), attempts(id, 1))
 	after := time.Now()
 
 	j, err := fsm.GetJob(id)
@@ -28,16 +28,29 @@ func TestHeartbeatRecordsRunningJobs(t *testing.T) {
 
 	// Later heartbeats keep listing it; the start time must not move.
 	started := j.StartedAt
-	s.RecordWorkerHeartbeat("worker-1", 1, []string{id}, []string{id})
+	s.RecordWorkerHeartbeat("worker-1", 1, attempts(id, 1), attempts(id, 1))
 	j, err = fsm.GetJob(id)
 	require.NoError(t, err)
 	assert.True(t, started.Equal(j.StartedAt))
 }
 
+func TestRunningAnEarlierAttemptDoesNotStartTheCurrentOne(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	reassign(t, s, id)
+
+	s.RecordWorkerHeartbeat("worker-1", 1, attempts(id, 1), attempts(id, 1))
+	st, _ := status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st)
+
+	s.RecordWorkerHeartbeat("worker-1", 1, attempts(id, 2), attempts(id, 2))
+	st, _ = status(t, fsm, id)
+	assert.Equal(t, job.StatusRunning, st)
+}
+
 func TestReconcileFailsRunningJobTheWorkerLost(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 	t0 := time.Now()
-	require.NoError(t, s.applier.StartJob(id, "worker-1", t0))
+	require.NoError(t, s.applier.StartJob(job.AttemptID{JobID: id, Attempt: 1}, "worker-1", t0))
 
 	s.reconcileAssignments("worker-1", nil, t0)
 	s.reconcileAssignments("worker-1", nil, t0.Add(11*time.Second))
@@ -52,8 +65,9 @@ func TestRunningJobPastItsTimeoutIsFailed(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 1, "node-1") // 1s timeout
 	require.NoError(t, s.applier.SubmitJob(j))
-	require.NoError(t, s.applier.AssignJob(j.ID, "worker-1"))
-	require.NoError(t, s.applier.StartJob(j.ID, "worker-1", time.Now().Add(-2*time.Second)))
+	assigned, err := s.applier.AssignJob(j.ID, "worker-1")
+	require.NoError(t, err)
+	require.NoError(t, s.applier.StartJob(assigned.AttemptID(), "worker-1", time.Now().Add(-2*time.Second)))
 
 	s.checkJobTimeouts(context.Background())
 
