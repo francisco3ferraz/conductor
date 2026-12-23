@@ -28,7 +28,7 @@ type Config struct {
 	AdvertiseAddr string // host:port other nodes reach this one at
 	DataDir       string
 	Bootstrap     bool
-	JoinAddr      string
+	WillJoin      bool
 
 	HeartbeatTimeout time.Duration
 	ElectionTimeout  time.Duration
@@ -109,7 +109,7 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 		if err != nil && !errors.Is(err, raft.ErrCantBootstrap) {
 			return nil, fmt.Errorf("failed to bootstrap cluster: %w", err)
 		}
-	} else if cfg.JoinAddr == "" {
+	} else if !cfg.WillJoin {
 		hasState, err := raft.HasExistingState(logStore, stableStore, snapshotStore)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check for existing Raft state: %w", err)
