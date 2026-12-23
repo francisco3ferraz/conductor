@@ -6,13 +6,12 @@ option go_package = "github.com/francisco3ferraz/conductor/api/proto";
 
 import "api/proto/scheduler.proto";
 
-// WorkerService handles job assignment from master to worker
+// The leader calls this service on each worker.
 service WorkerService {
   rpc AssignJob(AssignJobRequest) returns (AssignJobResponse);
   rpc CancelJob(WorkerCancelJobRequest) returns (WorkerCancelJobResponse);
 }
 
-// Job assignment from master to worker
 message AssignJobRequest {
   string worker_id = 1;
   Job job = 2;
@@ -23,11 +22,11 @@ message AssignJobResponse {
   string message = 2;
 }
 
-// Job cancellation from master to worker
 message WorkerCancelJobRequest {
   string worker_id = 1;
   string job_id = 2;
-  string reason = 3; // e.g., "timeout", "user_cancelled"
+  string reason = 3; // only logged
+  int64 attempt = 4;
 }
 
 message WorkerCancelJobResponse {

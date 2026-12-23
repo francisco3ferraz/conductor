@@ -1,72 +1,25 @@
-# Production Configuration
-# Maximum stability, security, and performance
+# Production. Defaults are in internal/config/config.go.
+#
+# Set per node through the environment:
+#   every node: JWT_SECRET_KEY
+#   master:     NODE_ID, ADVERTISE_HOST, and JOIN_ADDR (the leader's gRPC
+#               address) or, on the first master of a new cluster,
+#               BOOTSTRAP=true
+#   worker:     WORKER_ID, WORKER_ADVERTISE_HOST
 
 cluster:
-  node_id: ${NODE_ID}
   bind_addr: 0.0.0.0:7000
-  raft_dir: /var/lib/conductor/raft
-  data_dir: /var/lib/conductor/data
-  bootstrap: false
-  join_addr: ${CLUSTER_JOIN_ADDR}
-
-raft:
-  heartbeat_timeout: 1s
-  election_timeout: 5s
-  barrier_timeout: 10s
-  snapshot_interval: 300s
-  snapshot_threshold: 16384
-
-grpc:
-  master_port: 9000
-  worker_port: 9001
-  max_msg_size: 4194304
-  dial_timeout: 5s
-  connection_wait: 5s
 
 worker:
-  worker_id: ${WORKER_ID}
   master_addrs: [conductor-master.production.svc:9000]
-  heartbeat_interval: 3s
-  heartbeat_timeout: 10s
-  result_timeout: 30s
   max_concurrent_jobs: 50
 
 scheduler:
-  scheduling_policy: least-loaded
-  job_timeout: 10m
   assignment_timeout: 10s
   max_retries: 5
-  retry_delay: 60s
-  rebalance_interval: 5m
 
-log:
-  level: warn
-  format: json
-  output: /var/log/conductor/master.log
-metrics:
-  enabled: true
-  port: 9090
-  path: /metrics
-  collect_interval: 30s
 security:
   tls:
-    enabled: true
-    cert_file: /etc/conductor/certs/server.crt
-    key_file: /etc/conductor/certs/server.key
-    ca_file: /etc/conductor/certs/ca.crt
     server_name: conductor.production.svc
-    skip_verify: false
-    auto_generate: false
   jwt:
-    secret_key: ${JWT_SECRET_KEY}
     issuer: conductor-production
-    audience: conductor-api
-    skip_expiry: false
-  raft_tls:
-    enabled: true
-    cert_file: /etc/conductor/certs/raft.crt
-    key_file: /etc/conductor/certs/raft.key
-    ca_file: /etc/conductor/certs/ca.crt
-    server_name: conductor-raft.production.svc
-    skip_verify: false
-    auto_generate: false

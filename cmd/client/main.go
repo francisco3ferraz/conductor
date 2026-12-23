@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// MaxPayloadSize is the maximum allowed job payload size (4MB)
+	// MaxPayloadSize is gRPC's default limit on a received message.
 	MaxPayloadSize = 4 * 1024 * 1024
 )
 
@@ -23,7 +23,6 @@ func main() {
 	payload := flag.String("payload", "test data", "Job payload")
 	timeoutSeconds := flag.Int64("timeout", 0, "Job timeout in seconds (0 = no timeout)")
 
-	// Security flags
 	caCert := flag.String("ca-cert", "", "Path to CA certificate")
 	certFile := flag.String("cert", "", "Path to client certificate")
 	keyFile := flag.String("key", "", "Path to client key")
@@ -33,7 +32,6 @@ func main() {
 
 	flag.Parse()
 
-	// Create client options
 	var opts []client.ClientOption
 	if *caCert != "" || *certFile != "" || *keyFile != "" || *insecureSkipVerify {
 		opts = append(opts, client.WithTLS(*caCert, *certFile, *keyFile, *insecureSkipVerify))
@@ -42,7 +40,6 @@ func main() {
 		opts = append(opts, client.WithToken(*token))
 	}
 
-	// Create client
 	c, err := client.NewClient(*addr, opts...)
 	if err != nil {
 		log.Fatalf("Failed to connect: %v", err)
@@ -54,7 +51,6 @@ func main() {
 
 	switch *action {
 	case "submit":
-		// Validate payload size
 		payloadBytes := []byte(*payload)
 		if len(payloadBytes) > MaxPayloadSize {
 			log.Fatalf("Payload exceeds maximum size of %d bytes (4MB). Got %d bytes", MaxPayloadSize, len(payloadBytes))

@@ -1,60 +1,61 @@
 package rpc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 	"time"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
-	"github.com/francisco3ferraz/conductor/internal/failover"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// Scheduler interface for worker management
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
-	UpdateHeartbeat(workerID string, activeJobs int)
-	RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs, runningJobIDs []string)
-	GetFailureDetector() *failover.FailureDetector
-	GetRecoveryManager() *failover.RecoveryManager
-	CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error
+	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
+	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
+	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
 	GetWorkerCount() int
-	GetAvailableWorkerCount() int
 	GetPendingJobCount() int
-	ListWorkers() []worker.WorkerInfo
 }
 
-// MasterServer implements the gRPC MasterService
+// workerStatusActive is the only status: a worker that goes silent is removed.
+const workerStatusActive = "active"
+
 type MasterServer struct {
 	proto.UnimplementedMasterServiceServer
-	raftNode  *consensus.RaftNode
-	fsm       *consensus.FSM
-	applier   *consensus.ApplyCommand
-	scheduler Scheduler
-	forwarder *ClientForwarder
-	cfg       *config.Config
-	logger    *zap.Logger
+	raftNode    *consensus.RaftNode
+	fsm         *consensus.FSM
+	applier     *consensus.ApplyCommand
+	scheduler   Scheduler
+	masterConns *ConnPool
+	cfg         *config.Config
+	logger      *zap.Logger
 }
 
-// NewMasterServer creates a new master gRPC server. peerCreds secure the
-// calls it forwards to the leader.
-func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
+// NewMasterServer uses peerCreds for the calls it forwards to the leader.
+func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler Scheduler, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
 	return &MasterServer{
-		raftNode:  raftNode,
-		fsm:       fsm,
-		applier:   consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
-		forwarder: NewClientForwarder(peerCreds, logger),
-		cfg:       cfg,
-		logger:    logger,
+		raftNode:    raftNode,
+		fsm:         fsm,
+		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		scheduler:   scheduler,
+		masterConns: NewConnPool(peerCreds),
+		cfg:         cfg,
+		logger:      logger,
 	}
 }
 
@@ -64,70 +65,29 @@ func (s *MasterServer) leaderGRPCAddr() string {
 	return s.fsm.LeaderGRPCAddr(s.raftNode.LeaderID())
 }
 
-// SetScheduler sets the scheduler reference (to avoid circular dependency)
-func (s *MasterServer) SetScheduler(scheduler Scheduler) {
-	s.scheduler = scheduler
-}
-
-// SubmitJob handles job submission via gRPC
 func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.leaderGRPCAddr()
-		if leader == "" {
-			return &proto.SubmitJobResponse{
-				JobId:   "",
-				Status:  "error",
-				Message: "no leader available",
-			}, fmt.Errorf("no leader available")
-		}
-
-		// Forward request to leader
-		s.logger.Info("Forwarding SubmitJob to leader", zap.String("leader", leader))
-		return s.forwarder.ForwardSubmitJob(ctx, leader, req)
+		return forward(ctx, s, req, proto.MasterServiceClient.SubmitJob)
 	}
 
-	// BACKPRESSURE CHECK 1: Check if any workers are available
-	if s.scheduler != nil {
-		workerCount := s.scheduler.GetWorkerCount()
-		if workerCount == 0 {
-			err := fmt.Errorf("system degraded: no workers available")
-			s.logger.Warn("Rejecting job submission - no workers available")
-			return &proto.SubmitJobResponse{
-				JobId:   "",
-				Status:  "unavailable",
-				Message: "Service temporarily unavailable: no workers online. Please try again later.",
-			}, err
-		}
+	jobType, err := job.ParseType(req.Type)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	// BACKPRESSURE CHECK 2: Check pending jobs limit
-	if s.scheduler != nil && s.cfg != nil {
-		pendingCount := s.scheduler.GetPendingJobCount()
-		maxPending := s.cfg.Scheduler.MaxPendingJobs
-		if maxPending > 0 && pendingCount >= maxPending {
-			err := fmt.Errorf("system overloaded: pending jobs limit reached (%d/%d)", pendingCount, maxPending)
-			s.logger.Warn("Rejecting job submission - pending jobs limit reached",
-				zap.Int("pending", pendingCount),
-				zap.Int("max", maxPending),
-			)
-			return &proto.SubmitJobResponse{
-				JobId:   "",
-				Status:  "overloaded",
-				Message: fmt.Sprintf("System overloaded: %d pending jobs (max: %d). Please try again later.", pendingCount, maxPending),
-			}, err
-		}
+	if s.scheduler.GetWorkerCount() == 0 {
+		return nil, status.Error(codes.Unavailable, "no workers available")
 	}
-
-	// Parse job type
-	jobType := parseJobType(req.Type)
+	pending, limit := s.scheduler.GetPendingJobCount(), s.cfg.Scheduler.MaxPendingJobs
+	if limit > 0 && pending >= limit {
+		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit reached (%d/%d)", pending, limit)
+	}
 
 	maxRetries := int(req.MaxRetries)
 	if maxRetries == 0 {
 		maxRetries = s.cfg.Scheduler.MaxRetries
 	}
 
-	// Create job with node ID for distributed uniqueness
 	j := job.New(jobType, req.Payload, int(req.Priority), maxRetries, req.GetTimeoutSeconds(), s.raftNode.NodeID())
 
 	s.logger.Info("Submitting job via gRPC",
@@ -136,14 +96,8 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 		zap.Int32("priority", req.Priority),
 	)
 
-	// Apply to Raft cluster
 	if err := s.applier.SubmitJob(j); err != nil {
-		s.logger.Error("Failed to submit job", zap.Error(err))
-		return &proto.SubmitJobResponse{
-			JobId:   "",
-			Status:  "error",
-			Message: fmt.Sprintf("failed to submit: %v", err),
-		}, err
+		return nil, applyError(err)
 	}
 
 	return &proto.SubmitJobResponse{
@@ -153,46 +107,51 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 	}, nil
 }
 
-// GetJobStatus retrieves job status via gRPC
+// applyError gives a failed Raft command its gRPC code. A command Raft did not
+// commit is Unavailable, which tells clients and workers to try again.
+func applyError(err error) error {
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, consensus.ErrRejected):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	default:
+		return status.Error(codes.Unavailable, err.Error())
+	}
+}
+
+// catchUp waits until the FSM has applied every write made before this call, so
+// a client that reads after writing sees its write. It fails on a leader that
+// has lost its majority, whose state may be out of date.
+func (s *MasterServer) catchUp(ctx context.Context) error {
+	timeout := s.cfg.Raft.BarrierTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline))
+	}
+	if timeout <= 0 { // Raft would take this as no timeout at all
+		return status.Error(codes.DeadlineExceeded, "no time left to read from Raft")
+	}
+	if err := s.raftNode.Barrier(timeout); err != nil {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	return nil
+}
+
 func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
-	// Ensure read-your-writes consistency: wait for all pending writes to apply
-	// This guarantees clients see their own writes
-	if err := s.raftNode.Barrier(5 * time.Second); err != nil {
-		s.logger.Warn("barrier timeout during GetJobStatus, proceeding with potentially stale read",
-			zap.Error(err))
-		// Proceed anyway - stale reads are better than no reads
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.GetJobStatus)
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
 	}
 
-	// Read from local FSM (no Raft needed for reads)
 	j, err := s.fsm.GetJob(req.JobId)
 	if err != nil {
-		return nil, fmt.Errorf("job not found: %w", err)
+		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
 	}
 
-	// Convert to proto Job
-	pbJob := &proto.Job{
-		Id:             j.ID,
-		Type:           j.Type.String(),
-		Payload:        j.Payload,
-		Priority:       int32(j.Priority),
-		Status:         j.Status.String(),
-		AssignedTo:     j.AssignedTo,
-		CreatedAt:      timestamppb.New(j.CreatedAt),
-		RetryCount:     int32(j.RetryCount),
-		MaxRetries:     int32(j.MaxRetries),
-		ErrorMessage:   j.ErrorMessage,
-		TimeoutSeconds: j.TimeoutSeconds,
-	}
-
-	// Add timestamps if set
-	if !j.StartedAt.IsZero() {
-		pbJob.StartedAt = timestamppb.New(j.StartedAt)
-	}
-	if !j.CompletedAt.IsZero() {
-		pbJob.CompletedAt = timestamppb.New(j.CompletedAt)
-	}
-
-	// Add result if completed
+	pbJob := jobToProto(j)
+	pbJob.TimeoutSeconds = j.TimeoutSeconds
 	if j.Result != nil {
 		pbJob.Result = &proto.JobResult{
 			Success:    j.Result.Success,
@@ -207,112 +166,75 @@ func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatus
 	}, nil
 }
 
-// ListJobs lists jobs with optional filtering
 func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
-	// Ensure read-your-writes consistency
-	if err := s.raftNode.Barrier(5 * time.Second); err != nil {
-		s.logger.Warn("barrier timeout during ListJobs, proceeding with potentially stale read",
-			zap.Error(err))
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.ListJobs)
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
 	}
 
-	// Read all jobs from FSM
 	jobs := s.fsm.ListJobs()
-
-	// Convert to protobuf format with filtering
-	pbJobs := make([]*proto.Job, 0)
-	for _, j := range jobs {
-		// Apply status filter if specified
-		if req.StatusFilter != "" && j.Status.String() != req.StatusFilter {
-			continue
-		}
-
-		pbJob := &proto.Job{
-			Id:           j.ID,
-			Type:         j.Type.String(),
-			Payload:      j.Payload,
-			Priority:     int32(j.Priority),
-			Status:       j.Status.String(),
-			AssignedTo:   j.AssignedTo,
-			CreatedAt:    timestamppb.New(j.CreatedAt),
-			RetryCount:   int32(j.RetryCount),
-			MaxRetries:   int32(j.MaxRetries),
-			ErrorMessage: j.ErrorMessage,
-		}
-
-		if !j.StartedAt.IsZero() {
-			pbJob.StartedAt = timestamppb.New(j.StartedAt)
-		}
-		if !j.CompletedAt.IsZero() {
-			pbJob.CompletedAt = timestamppb.New(j.CompletedAt)
-		}
-
-		pbJobs = append(pbJobs, pbJob)
+	if req.StatusFilter != "" {
+		jobs = slices.DeleteFunc(jobs, func(j *job.Job) bool { return j.Status.String() != req.StatusFilter })
 	}
 
-	// Simple pagination
-	start := int(req.Offset)
-	end := start + int(req.Limit)
-	if req.Limit == 0 || end > len(pbJobs) {
-		end = len(pbJobs)
+	limit := req.Limit
+	if limit == 0 {
+		limit = math.MaxInt32
 	}
-	if start > len(pbJobs) {
-		start = len(pbJobs)
+	page, err := jobPage(jobs, limit, req.Offset)
+	if err != nil {
+		return nil, err
 	}
-
-	return &proto.ListJobsResponse{
-		Jobs:  pbJobs[start:end],
-		Total: int32(len(pbJobs)),
-	}, nil
+	return &proto.ListJobsResponse{Jobs: page, Total: int32(len(jobs))}, nil
 }
 
-// CancelJob cancels a running or pending job
-func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
-	// Check if we're the leader
-	if !s.raftNode.IsLeader() {
-		leader := s.leaderGRPCAddr()
-		if leader == "" {
-			return &proto.CancelJobResponse{
-				Success: false,
-				Message: "no leader available",
-			}, fmt.Errorf("no leader available")
-		}
-
-		// Forward request to leader
-		s.logger.Info("Forwarding CancelJob to leader",
-			zap.String("leader", leader),
-			zap.String("job_id", req.JobId),
-		)
-		return s.forwarder.ForwardCancelJob(ctx, leader, req)
+// jobPage sorts jobs oldest first, because the FSM lists them in random order
+// and pages must not overlap, and returns one page of them.
+func jobPage(jobs []*job.Job, limit, offset int32) ([]*proto.Job, error) {
+	if limit < 0 || offset < 0 {
+		return nil, status.Errorf(codes.InvalidArgument, "limit (%d) and offset (%d) must not be negative", limit, offset)
 	}
+	slices.SortFunc(jobs, func(a, b *job.Job) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
 
-	// Verify job exists
-	j, err := s.fsm.GetJob(req.JobId)
-	if err != nil {
-		return &proto.CancelJobResponse{
-			Success: false,
-			Message: "job not found",
-		}, err
+	start := min(int(offset), len(jobs))
+	end := min(start+int(limit), len(jobs))
+	page := make([]*proto.Job, 0, end-start)
+	for _, j := range jobs[start:end] {
+		page = append(page, jobToProto(j))
+	}
+	return page, nil
+}
+
+func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.CancelJob)
 	}
 
 	s.logger.Info("Cancelling job via gRPC", zap.String("job_id", req.JobId))
 
-	// Cancel job on worker if it's assigned
-	if j.AssignedTo != "" && (j.Status == job.StatusAssigned || j.Status == job.StatusRunning) {
-		if err := s.scheduler.CancelJobOnWorker(ctx, j.ID, j.AssignedTo, "user_cancelled"); err != nil {
-			s.logger.Warn("Failed to cancel job on worker (will still mark as cancelled)",
+	// Recorded before the worker is told: once told, the worker reports the
+	// job as failed, which would retry a job not yet marked cancelled.
+	if err := s.applier.CancelJob(req.JobId); err != nil {
+		return nil, applyError(err)
+	}
+
+	j, err := s.fsm.GetJob(req.JobId)
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
+	}
+	if j.AssignedTo != "" {
+		if err := s.scheduler.CancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "user_cancelled"); err != nil {
+			// Still cancelled: the worker stops the job at its next heartbeat.
+			s.logger.Warn("Failed to cancel job on worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", j.AssignedTo),
 				zap.Error(err),
 			)
-			// Continue anyway - we'll mark it as cancelled in Raft
 		}
-	}
-
-	if err := s.applier.CancelJob(j.ID); err != nil {
-		return &proto.CancelJobResponse{
-			Success: false,
-			Message: fmt.Sprintf("failed to cancel: %v", err),
-		}, err
 	}
 
 	return &proto.CancelJobResponse{
@@ -321,9 +243,7 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 	}, nil
 }
 
-// JoinCluster handles cluster membership requests
 func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRequest) (*proto.JoinClusterResponse, error) {
-	// Only leader can handle join requests
 	if !s.raftNode.IsLeader() {
 		leader := s.raftNode.Leader()
 		return &proto.JoinClusterResponse{
@@ -338,17 +258,8 @@ func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRe
 		zap.String("address", req.Address),
 	)
 
-	// Add node as voter
 	if err := s.raftNode.AddVoter(req.NodeId, req.Address, 0, 10*time.Second); err != nil {
-		s.logger.Error("Failed to add voter",
-			zap.String("node_id", req.NodeId),
-			zap.Error(err),
-		)
-		return &proto.JoinClusterResponse{
-			Success: false,
-			Message: fmt.Sprintf("failed to add node: %v", err),
-			Leader:  s.raftNode.Leader(),
-		}, err
+		return nil, status.Errorf(codes.Unavailable, "failed to add node %s: %v", req.NodeId, err)
 	}
 
 	s.logger.Info("Node added to cluster",
@@ -363,7 +274,6 @@ func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRe
 	}, nil
 }
 
-// RegisterWorker handles worker registration
 func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.RegisterWorkerResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
@@ -374,29 +284,15 @@ func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWo
 		zap.Int32("max_jobs", req.MaxConcurrentJobs),
 	)
 
-	// Register worker with scheduler (includes failover detector registration)
-	if s.scheduler != nil {
-		if err := s.scheduler.RegisterWorker(req.WorkerId, req.Address, int(req.MaxConcurrentJobs)); err != nil {
-			s.logger.Error("Failed to register worker",
-				zap.String("worker_id", req.WorkerId),
-				zap.Error(err),
-			)
-			return &proto.RegisterWorkerResponse{
-				Success: false,
-				Message: fmt.Sprintf("Failed to register worker: %v", err),
-			}, nil
-		}
-
-		// Also register directly with failure detector
-		if failureDetector := s.scheduler.GetFailureDetector(); failureDetector != nil {
-			workerInfo := &storage.WorkerInfo{
-				ID:                req.WorkerId,
-				Address:           req.Address,
-				MaxConcurrentJobs: int(req.MaxConcurrentJobs),
-				Status:            "active",
-			}
-			failureDetector.RegisterWorker(workerInfo)
-		}
+	if err := s.scheduler.RegisterWorker(req.WorkerId, req.Address, int(req.MaxConcurrentJobs)); err != nil {
+		s.logger.Error("Failed to register worker",
+			zap.String("worker_id", req.WorkerId),
+			zap.Error(err),
+		)
+		return &proto.RegisterWorkerResponse{
+			Success: false,
+			Message: fmt.Sprintf("Failed to register worker: %v", err),
+		}, nil
 	}
 
 	return &proto.RegisterWorkerResponse{
@@ -405,7 +301,6 @@ func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWo
 	}, nil
 }
 
-// Heartbeat handles worker heartbeat messages
 func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.HeartbeatResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
@@ -415,37 +310,31 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 		zap.Int32("active_jobs", req.Stats.ActiveJobs),
 	)
 
-	// Convert proto stats to failover stats
-	stats := &failover.WorkerStats{
-		ActiveJobs:    req.Stats.ActiveJobs,
-		CompletedJobs: req.Stats.CompletedJobs,
-		FailedJobs:    req.Stats.FailedJobs,
+	// An acknowledged heartbeat tells the worker it can be given jobs, so one
+	// that was removed must hear that it has to register again.
+	if _, err := s.fsm.GetWorker(req.WorkerId); err != nil {
+		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
-
-	// Update worker heartbeat in scheduler (includes failover system)
-	if s.scheduler != nil {
-		s.scheduler.RecordWorkerHeartbeat(req.WorkerId, stats, req.HeldJobIds, req.RunningJobIds)
-	}
+	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)
 
 	return &proto.HeartbeatResponse{
-		Ack: true,
+		Ack:   true,
+		Ended: ended,
 	}, nil
 }
 
-// ReportResult handles job result reporting from workers
 func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
 		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
 
 	s.logger.Info("Job result reported",
 		zap.String("job_id", req.JobId),
+		zap.Int64("attempt", req.Attempt),
 		zap.String("worker_id", req.WorkerId),
 		zap.Bool("success", req.Result.Success),
 	)
 
-	// Convert proto result to internal result
 	result := &job.Result{
 		Success:    req.Result.Success,
 		Output:     req.Result.Output,
@@ -453,12 +342,12 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 		DurationMs: req.Result.DurationMs,
 	}
 
-	// Apply result to Raft cluster
+	id := job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}
 	var err error
 	if result.Success {
-		err = s.applier.CompleteJob(req.JobId, req.WorkerId, result)
+		err = s.applier.CompleteJob(id, req.WorkerId, result)
 	} else {
-		err = s.applier.FailJob(req.JobId, req.WorkerId, result.Error)
+		err = s.applier.FailJob(id, req.WorkerId, result.Error)
 	}
 
 	if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
@@ -466,11 +355,7 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
 	if err != nil {
-		s.logger.Error("Failed to apply job result", zap.Error(err))
-		return &proto.ReportResultResponse{
-			Success: false,
-			Message: fmt.Sprintf("failed to apply result: %v", err),
-		}, err
+		return nil, applyError(err)
 	}
 
 	return &proto.ReportResultResponse{
@@ -479,27 +364,13 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 	}, nil
 }
 
-// Helper to parse job type string to enum
-func parseJobType(typeStr string) job.Type {
-	switch typeStr {
-	case "image_processing":
-		return job.TypeImageProcessing
-	case "web_scraping":
-		return job.TypeWebScraping
-	case "data_analysis":
-		return job.TypeDataAnalysis
-	default:
-		return job.TypeImageProcessing
-	}
-}
-
-// Shutdown gracefully shuts down the master server and cleans up resources
+// Shutdown closes the connections to other masters. It does not stop the gRPC
+// server this service is registered on.
 func (s *MasterServer) Shutdown() error {
 	s.logger.Info("Shutting down master server")
 
-	// Close forwarder connections
-	if err := s.forwarder.Close(); err != nil {
-		s.logger.Error("Failed to close forwarder connections", zap.Error(err))
+	if err := s.masterConns.Close(); err != nil {
+		s.logger.Error("Failed to close connections to other masters", zap.Error(err))
 		return err
 	}
 
@@ -507,8 +378,8 @@ func (s *MasterServer) Shutdown() error {
 	return nil
 }
 
-// jobToProto converts a job.Job to proto.Job
-func (s *MasterServer) jobToProto(j *job.Job) *proto.Job {
+// jobToProto leaves out the timeout and result: only GetJobStatus returns those.
+func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
 		Id:           j.ID,
 		Type:         j.Type.String(),
@@ -520,6 +391,7 @@ func (s *MasterServer) jobToProto(j *job.Job) *proto.Job {
 		RetryCount:   int32(j.RetryCount),
 		MaxRetries:   int32(j.MaxRetries),
 		ErrorMessage: j.ErrorMessage,
+		Attempt:      j.Attempt,
 	}
 
 	if !j.StartedAt.IsZero() {
@@ -532,81 +404,36 @@ func (s *MasterServer) jobToProto(j *job.Job) *proto.Job {
 	return pbJob
 }
 
-// ListDLQ returns all jobs in the dead letter queue
 func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
-	s.logger.Info("Listing dead letter queue jobs",
-		zap.Int32("limit", req.Limit),
-		zap.Int32("offset", req.Offset))
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.ListDLQ)
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
+	}
 
-	// Read from FSM (no Raft consensus needed for reads)
-	dlqJobs := s.fsm.ListDLQJobs()
+	jobs := s.fsm.ListDLQJobs()
 
-	// Apply pagination
-	offset := int(req.GetOffset())
-	limit := int(req.GetLimit())
+	limit := req.Limit
 	if limit == 0 {
-		limit = 100 // Default limit
+		limit = 100
 	}
-
-	total := len(dlqJobs)
-	start := offset
-	if start >= total {
-		return &proto.ListDLQResponse{
-			Jobs:  []*proto.Job{},
-			Total: int32(total),
-		}, nil
+	page, err := jobPage(jobs, limit, req.Offset)
+	if err != nil {
+		return nil, err
 	}
-
-	end := start + limit
-	if end > total {
-		end = total
-	}
-
-	// Convert jobs to proto format
-	protoJobs := make([]*proto.Job, 0, end-start)
-	for i := start; i < end; i++ {
-		protoJobs = append(protoJobs, s.jobToProto(dlqJobs[i]))
-	}
-
-	return &proto.ListDLQResponse{
-		Jobs:  protoJobs,
-		Total: int32(total),
-	}, nil
+	return &proto.ListDLQResponse{Jobs: page, Total: int32(len(jobs))}, nil
 }
 
-// RetryFromDLQ retries a job from the dead letter queue
 func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQRequest) (*proto.RetryFromDLQResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.raftNode.Leader()
-		s.logger.Warn("Not leader, cannot retry DLQ job",
-			zap.String("job_id", req.JobId),
-			zap.String("leader", leader))
-		return &proto.RetryFromDLQResponse{
-			Success: false,
-			Message: fmt.Sprintf("Not leader. Current leader: %s", leader),
-		}, nil
+		return forward(ctx, s, req, proto.MasterServiceClient.RetryFromDLQ)
 	}
 
 	s.logger.Info("Retrying job from dead letter queue", zap.String("job_id", req.JobId))
 
-	// Verify job exists in DLQ
-	if _, err := s.fsm.GetDLQJob(req.JobId); err != nil {
-		return &proto.RetryFromDLQResponse{
-			Success: false,
-			Message: fmt.Sprintf("Job not found in DLQ: %v", err),
-		}, nil
-	}
-
-	// Retry via Raft command
 	if err := s.applier.RetryFromDLQ(req.JobId); err != nil {
-		s.logger.Error("Failed to retry job from DLQ",
-			zap.String("job_id", req.JobId),
-			zap.Error(err))
-		return &proto.RetryFromDLQResponse{
-			Success: false,
-			Message: fmt.Sprintf("Failed to retry: %v", err),
-		}, nil
+		return nil, applyError(err)
 	}
 
 	return &proto.RetryFromDLQResponse{
@@ -615,16 +442,13 @@ func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQ
 	}, nil
 }
 
-// GetClusterHealth returns cluster health status
+// GetClusterHealth is not forwarded: each master describes the cluster as it
+// sees it.
 func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
-	// Get Raft state
 	isLeader := s.raftNode.IsLeader()
 	leaderID := s.raftNode.LeaderID()
-	// Clients act on this address, so it is the leader's gRPC address, not
-	// its Raft one.
 	leaderAddr := s.leaderGRPCAddr()
 
-	// Get job counts
 	jobs := s.fsm.ListJobs()
 	pendingCount := 0
 	runningCount := 0
@@ -637,18 +461,11 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 		}
 	}
 
-	// Get DLQ count
 	dlqJobs := s.fsm.ListDLQJobs()
 	dlqCount := len(dlqJobs)
 
-	// Get worker counts
-	var workerCount, activeWorkerCount int
-	if s.scheduler != nil {
-		workerCount = s.scheduler.GetWorkerCount()
-		activeWorkerCount = s.scheduler.GetAvailableWorkerCount()
-	}
+	workerCount := len(s.fsm.ListWorkers())
 
-	// Determine Raft state string
 	raftState := "Follower"
 	if isLeader {
 		raftState = "Leader"
@@ -666,7 +483,7 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 		LeaderAddress:     leaderAddr,
 		IsLeader:          isLeader,
 		WorkerCount:       int32(workerCount),
-		ActiveWorkerCount: int32(activeWorkerCount),
+		ActiveWorkerCount: int32(workerCount), // see workerStatusActive
 		PendingJobs:       int32(pendingCount),
 		RunningJobs:       int32(runningCount),
 		DlqJobs:           int32(dlqCount),
@@ -674,36 +491,23 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 	}, nil
 }
 
-// ListWorkers returns the list of all workers
+// ListWorkers returns the registered workers. Any master can answer, but only
+// the leader fills in active_jobs and last_heartbeat.
 func (s *MasterServer) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest) (*proto.ListWorkersResponse, error) {
-	if s.scheduler == nil {
-		return &proto.ListWorkersResponse{
-			Workers: []*proto.WorkerInfo{},
-			Total:   0,
-		}, nil
-	}
-
-	workers := s.scheduler.ListWorkers()
-
-	// Filter by status if requested
-	filteredWorkers := make([]worker.WorkerInfo, 0, len(workers))
-	for _, w := range workers {
-		if req.StatusFilter == "" || w.Status == req.StatusFilter {
-			filteredWorkers = append(filteredWorkers, w)
-		}
-	}
-
-	// Convert to proto
-	protoWorkers := make([]*proto.WorkerInfo, len(filteredWorkers))
-	for i, w := range filteredWorkers {
-		protoWorkers[i] = &proto.WorkerInfo{
-			Id:                w.ID,
-			Address:           w.Address,
-			MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
-			ActiveJobs:        int32(w.ActiveJobs),
-			Status:            w.Status,
-			LastHeartbeat:     timestamppb.New(w.LastHeartbeat),
-			Capabilities:      make(map[string]string), // Empty for now
+	var protoWorkers []*proto.WorkerInfo
+	if req.StatusFilter == "" || req.StatusFilter == workerStatusActive {
+		for _, w := range s.fsm.ListWorkers() {
+			info := &proto.WorkerInfo{
+				Id:                w.ID,
+				Address:           w.Address,
+				MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
+				Status:            workerStatusActive,
+			}
+			if activeJobs, lastHeartbeat, ok := s.scheduler.WorkerLoad(w.ID); ok {
+				info.ActiveJobs = int32(activeJobs)
+				info.LastHeartbeat = timestamppb.New(lastHeartbeat)
+			}
+			protoWorkers = append(protoWorkers, info)
 		}
 	}
 

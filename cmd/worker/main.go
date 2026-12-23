@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -19,19 +20,19 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 func main() {
-	// Load configuration
 	cfg, err := config.Load("")
+	if err == nil {
+		err = cfg.ValidateWorker()
+	}
 	if err != nil {
-		fmt.Printf("Failed to load config: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Initialize logger
-	logger, err := initLogger(cfg.Log.Level)
+	logger, err := cfg.Log.NewLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
@@ -46,14 +47,12 @@ func main() {
 		zap.Int("max_jobs", cfg.Worker.MaxConcurrentJobs),
 	)
 
-	// Load TLS credentials for connecting to master (if TLS is enabled), and
-	// for serving the leader: with mTLS, only a node holding a certificate
+	// This server checks no token: with mTLS, only a node holding a certificate
 	// from the cluster CA can push or cancel jobs here.
 	var tlsCreds credentials.TransportCredentials
 	var serverOpts []grpc.ServerOption
 	if cfg.Security.TLS.Enabled {
 		tlsConfig := &security.TLSConfig{
-			Enabled:      cfg.Security.TLS.Enabled,
 			CertFile:     cfg.Security.TLS.CertFile,
 			KeyFile:      cfg.Security.TLS.KeyFile,
 			CAFile:       cfg.Security.TLS.CAFile,
@@ -77,79 +76,47 @@ func main() {
 		)
 	}
 
-	// Workers share the masters' signing secret and issue their own token.
+	// Workers share the masters' signing secret and issue their own tokens.
 	authManager := security.NewAuthManager(&security.JWTConfig{
 		SecretKey: cfg.Security.JWT.SecretKey,
 		Issuer:    cfg.Security.JWT.Issuer,
 		Audience:  cfg.Security.JWT.Audience,
 	}, logger)
-	jwtToken, err := authManager.GenerateToken(cfg.Worker.WorkerID, 24*time.Hour)
-	if err != nil {
-		logger.Fatal("Failed to generate JWT token", zap.Error(err))
-	}
 
-	// Create job executor
 	exec := worker.NewExecutor(cfg.Worker.WorkerID, logger)
 
-	// Determine worker's gRPC address to advertise (use WORKER_ADDR env var or default)
-	advertiseAddr := fmt.Sprintf("localhost:%d", cfg.GRPC.WorkerPort)
-
-	// Create worker client with TLS and JWT credentials
 	workerClient, err := rpc.NewWorkerClient(
 		cfg.Worker.WorkerID,
 		cfg.Worker.MasterAddrs,
-		advertiseAddr,
+		net.JoinHostPort(cfg.Worker.AdvertiseHost, strconv.Itoa(cfg.GRPC.WorkerPort)),
 		int32(cfg.Worker.MaxConcurrentJobs),
 		logger,
-		tlsCreds, // nil for insecure, or valid credentials for TLS
-		jwtToken,
+		tlsCreds,
+		func() (string, error) { return authManager.NodeToken(cfg.Worker.WorkerID) },
 	)
 	if err != nil {
 		logger.Fatal("Failed to create worker client", zap.Error(err))
 	}
 	defer workerClient.Close()
 
-	// Create worker manager
-	mgr := worker.NewManager(
-		cfg.Worker.WorkerID,
-		exec,
-		nil, // heartbeat is managed by workerClient
-		logger,
-	)
-
-	// Register with the leader, waiting long enough for an election to finish
+	// Long enough for an election to finish.
 	regCtx, regCancel := context.WithTimeout(ctx, 30*time.Second)
 	if err := workerClient.Register(regCtx); err != nil {
 		logger.Fatal("Failed to register with master", zap.Error(err))
 	}
 	regCancel()
 
-	// Create priority job queue
 	jobQueue := worker.NewJobQueue(exec, workerClient, cfg.Worker.MaxConcurrentJobs, logger)
 	jobQueue.Start()
 	defer jobQueue.Stop()
 
-	// Start heartbeat goroutine
 	heartbeatCtx, heartbeatCancel := context.WithCancel(ctx)
 	defer heartbeatCancel()
 
-	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue.HeldJobIDs, jobQueue.RunningJobIDs)
+	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue)
 
-	// Start worker manager
-	if err := mgr.Start(heartbeatCtx); err != nil {
-		logger.Fatal("Failed to start worker manager", zap.Error(err))
-	}
-	defer mgr.Stop()
-
-	// Create gRPC server with interceptors
-	interceptors := []grpc.UnaryServerInterceptor{
-		rpc.LoggingInterceptor(logger),
-		rpc.RecoveryInterceptor(logger),
-	}
-	grpcServer := grpc.NewServer(append(serverOpts,
-		grpc.UnaryInterceptor(rpc.ChainInterceptors(interceptors...)),
-	)...)
-	workerSvc := rpc.NewWorkerServer(cfg.Worker.WorkerID, exec, jobQueue, workerClient, cfg, logger)
+	grpcServer := grpc.NewServer(append(serverOpts, rpc.GetServerInterceptors(logger)...)...)
+	workerSvc := rpc.NewWorkerServer(jobQueue, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 
 	workerAddr := fmt.Sprintf(":%d", cfg.GRPC.WorkerPort)
@@ -165,7 +132,6 @@ func main() {
 		}
 	}()
 
-	// Create HTTP server for health checks
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, workerClient.Registered))
@@ -175,7 +141,6 @@ func main() {
 		Handler: mux,
 	}
 
-	// Start HTTP server
 	go func() {
 		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -185,43 +150,30 @@ func main() {
 
 	logger.Info("Worker node is running. Press Ctrl+C to stop.")
 
-	// Wait for interrupt signal
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 
-	// Graceful shutdown
 	logger.Info("Shutting down worker node...")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Stop accepting new jobs by stopping heartbeat first
 	heartbeatCancel()
 	logger.Info("Stopped heartbeat - no new jobs will be assigned")
 
-	// Give some time for current jobs to complete
-	shutdownDelay := 2 * time.Second
-	if cfg.Worker.ShutdownDelay > 0 {
-		shutdownDelay = cfg.Worker.ShutdownDelay
-	}
-	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", shutdownDelay))
-	time.Sleep(shutdownDelay)
+	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", cfg.Worker.ShutdownDelay))
+	time.Sleep(cfg.Worker.ShutdownDelay)
 
-	// Stop worker manager (will finish current jobs gracefully)
-	mgr.Stop()
-	logger.Info("Worker manager stopped")
-
-	// Stop HTTP server
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown error", zap.Error(err))
 	}
 
-	// Stop gRPC server
 	grpcServer.GracefulStop()
 	logger.Info("gRPC server stopped")
 
-	// Close worker client (will deregister from master)
+	// The worker does not deregister: the leader removes it once it has been
+	// silent for the heartbeat timeout.
 	workerClient.Close()
 	logger.Info("Shutdown complete")
 }
@@ -251,26 +203,5 @@ func readyHandler(logger *zap.Logger, registered func() bool) http.HandlerFunc {
 		if _, err := w.Write([]byte("READY")); err != nil {
 			logger.Error("Failed to write ready response", zap.Error(err))
 		}
-	}
-}
-
-func initLogger(level string) (*zap.Logger, error) {
-	cfg := zap.NewProductionConfig()
-	cfg.Level.SetLevel(parseLogLevel(level))
-	return cfg.Build()
-}
-
-func parseLogLevel(level string) zapcore.Level {
-	switch level {
-	case "debug":
-		return zapcore.DebugLevel
-	case "info":
-		return zapcore.InfoLevel
-	case "warn":
-		return zapcore.WarnLevel
-	case "error":
-		return zapcore.ErrorLevel
-	default:
-		return zapcore.InfoLevel
 	}
 }

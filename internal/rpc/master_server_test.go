@@ -2,36 +2,50 @@ package rpc
 
 import (
 	"context"
-	"net"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
+	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/francisco3ferraz/conductor/internal/storage"
+	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	protobuf "google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // newLeaderMaster returns a master on a single-node Raft cluster it leads,
 // configured to give jobs 4 attempts by default.
 func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
+	s := newMaster(t, "node-1", deadAddr(t), true)
+	require.NoError(t, s.raftNode.WaitForLeader(5*time.Second))
+	return s, s.fsm
+}
 
+// newMaster returns a master that bootstraps a cluster of its own, or else
+// waits to be added to one.
+func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *MasterServer {
+	t.Helper()
 	fsm := consensus.NewFSM(metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test"), zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
-		NodeID:            "node-1",
-		BindAddr:          addr,
+		NodeID:            nodeID,
+		BindAddr:          raftAddr,
+		AdvertiseAddr:     raftAddr,
 		DataDir:           t.TempDir(),
-		Bootstrap:         true,
+		Bootstrap:         bootstrap,
+		JoinAddr:          "added by the test",
 		HeartbeatTimeout:  500 * time.Millisecond,
 		ElectionTimeout:   time.Second,
 		SnapshotInterval:  time.Hour,
@@ -39,13 +53,63 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 	}, fsm, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Shutdown() })
-	require.NoError(t, node.WaitForLeader(5*time.Second))
 
 	cfg := &config.Config{
-		Raft:      config.RaftConfig{ApplyTimeout: time.Second},
+		Raft:      config.RaftConfig{ApplyTimeout: time.Second, BarrierTimeout: time.Second},
 		Scheduler: config.SchedulerConfig{MaxRetries: 4},
 	}
-	return NewMasterServer(node, fsm, cfg, insecure.NewCredentials(), zap.NewNop()), fsm
+	return NewMasterServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
+}
+
+// fakeLoads is a scheduler that knows the loads in the map, as the leader's
+// does, or none, as a follower's.
+type fakeLoads struct {
+	Scheduler
+	activeJobs map[string]int
+	heartbeat  time.Time
+}
+
+func (f fakeLoads) WorkerLoad(id string) (int, time.Time, bool) {
+	active, ok := f.activeJobs[id]
+	return active, f.heartbeat, ok
+}
+
+func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4}))
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name      string
+		scheduler fakeLoads
+		want      *proto.WorkerInfo
+	}{
+		{"leader", fakeLoads{activeJobs: map[string]int{"worker-1": 3}, heartbeat: at},
+			&proto.WorkerInfo{Id: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4, Status: "active", ActiveJobs: 3, LastHeartbeat: timestamppb.New(at)}},
+		{"follower", fakeLoads{},
+			&proto.WorkerInfo{Id: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4, Status: "active"}},
+	} {
+		s.scheduler = tc.scheduler
+		resp, err := s.ListWorkers(context.Background(), &proto.ListWorkersRequest{})
+		require.NoError(t, err)
+		require.Len(t, resp.Workers, 1, tc.name)
+		assert.Equal(t, int32(1), resp.Total, tc.name)
+		assert.True(t, protobuf.Equal(tc.want, resp.Workers[0]), "%s: got %v, want %v", tc.name, resp.Workers[0], tc.want)
+	}
+}
+
+func TestClusterHealthCountsRegisteredWorkers(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	for _, id := range []string{"worker-1", "worker-2", "worker-3"} {
+		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, MaxConcurrentJobs: 4}))
+	}
+	require.NoError(t, s.applier.RemoveWorker("worker-3"))
+
+	resp, err := s.GetClusterHealth(context.Background(), &proto.GetClusterHealthRequest{})
+	require.NoError(t, err)
+
+	assert.Equal(t, int32(2), resp.WorkerCount)
+	assert.Equal(t, int32(2), resp.ActiveWorkerCount)
 }
 
 // The leader's address must be the gRPC one clients can call, not its Raft
@@ -61,6 +125,257 @@ func TestClusterHealthNamesTheLeader(t *testing.T) {
 	assert.Equal(t, "node-1", resp.LeaderId)
 	assert.Equal(t, "10.0.0.1:9000", resp.LeaderAddress)
 	assert.True(t, resp.IsLeader)
+}
+
+func TestHeartbeatFromUnregisteredWorkerIsNotFound(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+
+	_, err := s.Heartbeat(context.Background(), &proto.HeartbeatRequest{WorkerId: "worker-1", Stats: &proto.WorkerStats{}})
+
+	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
+// fakeScheduler stands in for the workers.
+type fakeScheduler struct {
+	Scheduler
+	workers, pending int
+	onCancel         func(id job.AttemptID, workerID string) error
+}
+
+func (f *fakeScheduler) RegisterWorker(string, string, int) error { return nil }
+func (f *fakeScheduler) GetWorkerCount() int                      { return f.workers }
+func (f *fakeScheduler) GetPendingJobCount() int                  { return f.pending }
+func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, workerID, _ string) error {
+	return f.onCancel(id, workerID)
+}
+
+// assignJob submits a job allowing 4 failures and assigns attempt 1 to worker-1.
+func assignJob(t *testing.T, s *MasterServer) string {
+	t.Helper()
+	resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "test_sleep"})
+	require.NoError(t, err)
+	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	_, err = s.applier.AssignJob(resp.JobId, "worker-1")
+	require.NoError(t, err)
+	return resp.JobId
+}
+
+// worker-1 was given the job, lost it and was given it again. A result it
+// delivers late from attempt 1 must not count as attempt 2's.
+func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		for _, result := range []*job.Result{{Success: true, Output: []byte("late")}, {Error: "late"}} {
+			s, fsm := newLeaderMaster(t)
+			id := assignJob(t, s)
+			require.NoError(t, s.applier.UnassignJob(job.AttemptID{JobID: id, Attempt: 1}))
+			_, err := s.applier.AssignJob(id, "worker-1")
+			require.NoError(t, err)
+			if running {
+				require.NoError(t, s.applier.StartJob(job.AttemptID{JobID: id, Attempt: 2}, "worker-1", time.Now()))
+			}
+			before, err := fsm.GetJob(id)
+			require.NoError(t, err)
+			c := newTestClient(t, serve(t, s))
+
+			err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
+
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err), "running %t, success %t", running, result.Success)
+			after, err := fsm.GetJob(id)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "running %t, success %t", running, result.Success)
+
+			require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 2}, &job.Result{Success: true}))
+			after, err = fsm.GetJob(id)
+			require.NoError(t, err)
+			assert.Equal(t, job.StatusCompleted, after.Status)
+		}
+	}
+}
+
+// A cancelled worker reports "context canceled" as a failure, and that report
+// can reach the master before the worker has even answered the cancel.
+func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+	var reportErr error
+	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(id job.AttemptID, workerID string) error {
+		_, reportErr = s.ReportResult(context.Background(), &proto.ReportResultRequest{
+			JobId: id.JobID, Attempt: id.Attempt, WorkerId: workerID, Result: &proto.JobResult{Error: "context canceled"},
+		})
+		return nil
+	}}
+	id := assignJob(t, s)
+
+	resp, err := s.CancelJob(context.Background(), &proto.CancelJobRequest{JobId: id})
+
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Error(t, reportErr)
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusCancelled, j.Status)
+	assert.Equal(t, 0, j.RetryCount)
+	assert.Empty(t, j.ErrorMessage)
+}
+
+func TestCancelSucceedsWhenTheWorkerCannotBeReached(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+	var told []string
+	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(id job.AttemptID, workerID string) error {
+		assert.Equal(t, int64(1), id.Attempt)
+		told = append(told, workerID)
+		return errors.New("worker is down")
+	}}
+	id := assignJob(t, s)
+
+	resp, err := s.CancelJob(context.Background(), &proto.CancelJobRequest{JobId: id})
+
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, []string{"worker-1"}, told)
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusCancelled, j.Status)
+}
+
+func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	// job-00 and job-01 are the newest, job-38 and job-39 the oldest; each
+	// pair shares a creation time. All 40 exhaust their one attempt.
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	for i := range 40 {
+		id := fmt.Sprintf("job-%02d", i)
+		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxRetries: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
+		assigned, err := s.applier.AssignJob(id, "worker-1")
+		require.NoError(t, err)
+		require.NoError(t, s.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
+	}
+	var want []string
+	for pair := 19; pair >= 0; pair-- {
+		want = append(want, fmt.Sprintf("job-%02d", 2*pair), fmt.Sprintf("job-%02d", 2*pair+1))
+	}
+
+	lists := map[string]func(limit, offset int32) ([]*proto.Job, int32, error){
+		"ListJobs": func(limit, offset int32) ([]*proto.Job, int32, error) {
+			resp, err := s.ListJobs(context.Background(), &proto.ListJobsRequest{Limit: limit, Offset: offset})
+			return resp.GetJobs(), resp.GetTotal(), err
+		},
+		"ListDLQ": func(limit, offset int32) ([]*proto.Job, int32, error) {
+			resp, err := s.ListDLQ(context.Background(), &proto.ListDLQRequest{Limit: limit, Offset: offset})
+			return resp.GetJobs(), resp.GetTotal(), err
+		},
+	}
+	for name, list := range lists {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for offset := int32(0); offset < 40; offset += 10 {
+				page, total, err := list(10, offset)
+				require.NoError(t, err)
+				assert.Equal(t, int32(40), total)
+				assert.Len(t, page, 10)
+				for _, j := range page {
+					got = append(got, j.Id)
+				}
+			}
+			assert.Equal(t, want, got)
+
+			page, _, err := list(10, 35)
+			require.NoError(t, err)
+			assert.Len(t, page, 5, "last, partial page")
+			page, _, err = list(10, 41)
+			require.NoError(t, err)
+			assert.Empty(t, page, "past the end")
+			page, _, err = list(0, 0)
+			require.NoError(t, err)
+			assert.Len(t, page, 40, "no limit given")
+
+			_, _, err = list(-1, 0)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "negative limit")
+			assert.NotPanics(t, func() { _, _, err = list(10, -1) })
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "negative offset")
+		})
+	}
+}
+
+func TestErrorsCarryTheirGRPCCode(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newLeaderMaster(t)
+	s.cfg.Scheduler.MaxPendingJobs = 10
+	sched := &fakeScheduler{workers: 1}
+	s.scheduler = sched
+	completed, failed := assignJob(t, s), assignJob(t, s)
+	require.NoError(t, s.applier.CompleteJob(job.AttemptID{JobID: completed, Attempt: 1}, "worker-1", &job.Result{Success: true}))
+	for attempt := int64(1); attempt <= 4; attempt++ {
+		require.NoError(t, s.applier.FailJob(job.AttemptID{JobID: failed, Attempt: attempt}, "worker-1", "boom"))
+		if attempt < 4 {
+			_, err := s.applier.AssignJob(failed, "worker-1")
+			require.NoError(t, err)
+		}
+	}
+
+	code := func(_ any, err error) codes.Code { return status.Code(err) }
+	report := func(jobID string, success bool) codes.Code {
+		return code(s.ReportResult(ctx, &proto.ReportResultRequest{JobId: jobID, Attempt: 1, WorkerId: "worker-1", Result: &proto.JobResult{Success: success}}))
+	}
+	assert.Equal(t, codes.NotFound, code(s.GetJobStatus(ctx, &proto.GetJobStatusRequest{JobId: "nope"})))
+	assert.Equal(t, codes.NotFound, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: "nope"})))
+	assert.Equal(t, codes.FailedPrecondition, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: completed})))
+	assert.Equal(t, codes.FailedPrecondition, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: failed})))
+	assert.Equal(t, codes.NotFound, code(s.RetryFromDLQ(ctx, &proto.RetryFromDLQRequest{JobId: completed})))
+	assert.Equal(t, codes.OK, code(s.RetryFromDLQ(ctx, &proto.RetryFromDLQRequest{JobId: failed})))
+	assert.Equal(t, codes.NotFound, report("nope", true))
+	assert.Equal(t, codes.NotFound, report("nope", false))
+	assert.Equal(t, codes.FailedPrecondition, report(completed, true))
+	assert.Equal(t, codes.FailedPrecondition, report(completed, false))
+
+	submit := &proto.SubmitJobRequest{Type: "test_sleep"}
+	sched.pending = 10
+	assert.Equal(t, codes.ResourceExhausted, code(s.SubmitJob(ctx, submit)))
+	sched.pending, sched.workers = 0, 0
+	assert.Equal(t, codes.Unavailable, code(s.SubmitJob(ctx, submit)))
+}
+
+// Raft failing to commit says nothing about the command, so the caller should
+// retry: a worker told anything else would drop its result.
+func TestUncommittedCommandsAreUnavailable(t *testing.T) {
+	for _, err := range []error{raft.ErrEnqueueTimeout, raft.ErrLeadershipLost, raft.ErrRaftShutdown} {
+		assert.Equal(t, codes.Unavailable, status.Code(applyError(fmt.Errorf("failed to apply command: %w", err))), err.Error())
+	}
+}
+
+func TestWorkerStopsReportingAResultTheMasterRefuses(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	id := assignJob(t, s)
+	require.NoError(t, s.applier.CancelJob(id))
+	other := &fakeMaster{leader: true}
+	c := newTestClient(t, serve(t, s), serve(t, other))
+
+	err := c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, &job.Result{Error: "context canceled"})
+
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	registered, _ := other.calls()
+	assert.Empty(t, registered, "a refused result must not send the worker to another master")
+}
+
+func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+
+	for _, name := range []string{"image_processing", "web_scraping", "data_analysis", "test_sleep"} {
+		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: name})
+		require.NoError(t, err, name)
+		j, err := fsm.GetJob(resp.JobId)
+		require.NoError(t, err, name)
+		assert.Equal(t, name, j.Type.String())
+	}
+}
+
+func TestSubmitJobRejectsUnknownType(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+
+	_, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "mine_bitcoin"})
+
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Empty(t, fsm.ListJobs())
 }
 
 func TestSubmitJobDefaultsMaxRetriesToConfig(t *testing.T) {

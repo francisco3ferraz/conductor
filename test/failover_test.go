@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -122,14 +123,72 @@ func TestWorkerFailover(t *testing.T) {
 	first := waitForAssignment(t, m, id, 10*time.Second)
 	stop(t, workers[first])
 
-	// Failure detection takes up to 3 heartbeat timeouts (30s in dev), then the retry delay.
-	j := waitForTerminal(t, m, id, 60*time.Second)
+	// The worker is removed 10-11s after its last heartbeat (dev timeout), and
+	// the retry may then wait 2s for a scheduling pass and run for 5s.
+	j := waitForTerminal(t, m, id, 30*time.Second)
 	if j.Status != "completed" {
 		t.Fatalf("job %s ended %q, want \"completed\"", id, j.Status)
 	}
 	if j.AssignedTo == first {
 		t.Errorf("job %s completed on %s, the worker that was killed", id, first)
 	}
+}
+
+// TestPausedWorkerGetsWorkAgain suspends the only worker until the leader
+// removes it, then resumes it: it must register again by itself and run a job.
+func TestPausedWorkerGetsWorkAgain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and a worker")
+	}
+	t.Setenv("WORKER_HEARTBEAT_INTERVAL", "500ms")
+	t.Setenv("WORKER_HEARTBEAT_TIMEOUT", "2s")
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	m := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{m}, 15*time.Second)
+	worker := startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil)
+	waitForWorkers(t, m, 1, 15*time.Second)
+
+	if err := worker.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkers(t, m, 0, 15*time.Second)
+	if err := worker.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkers(t, m, 1, 10*time.Second)
+
+	id := submit(t, m, "image_processing")
+	if got := waitForTerminal(t, m, id, 20*time.Second); got.Status != "completed" {
+		t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
+	}
+}
+
+// TestClusterRestart kills a whole cluster and restarts it with the same
+// settings, the joined node first: its join address is down, but it is already
+// a member, so it must come up and wait for the other one.
+func TestClusterRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a 2-master cluster twice")
+	}
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	first := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{first}, 15*time.Second)
+	second := startMaster(t, bin, logDir, 2, first.grpcAddr, nil)
+	masters := []*master{first, second}
+	waitForJoined(t, masters, 15*time.Second)
+
+	stop(t, first.cmd)
+	stop(t, second.cmd)
+	for _, m := range []*master{second, first} {
+		m.cmd = start(t, m.cmd.Path, filepath.Join(logDir, m.nodeID+"-restarted.log"), m.cmd.Env)
+	}
+
+	waitForLeader(t, masters, 15*time.Second)
+	waitForJoined(t, masters, 15*time.Second)
 }
 
 func buildBinaries(t *testing.T) string {
@@ -145,7 +204,8 @@ func buildBinaries(t *testing.T) string {
 	return dir
 }
 
-func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts) *master {
+// startMaster starts a master on localhost; extraEnv overrides its settings.
+func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts, extraEnv ...string) *master {
 	t.Helper()
 	m := &master{
 		nodeID:   fmt.Sprintf("master-%d", n),
@@ -153,7 +213,6 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		raftAddr: fmt.Sprintf("localhost:%d", freePort(t)),
 		certs:    certs,
 	}
-	data := t.TempDir()
 	_, grpcPort, _ := net.SplitHostPort(m.grpcAddr)
 	env := []string{
 		"NODE_ID=" + m.nodeID,
@@ -161,17 +220,17 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		"GRPC_MASTER_PORT=" + grpcPort,
 		fmt.Sprintf("HTTP_PORT=%d", freePort(t)),
 		fmt.Sprintf("METRICS_PORT=%d", freePort(t)),
-		"RAFT_DIR=" + filepath.Join(data, "raft"),
-		"DATA_DIR=" + filepath.Join(data, "data"),
+		"RAFT_DIR=" + t.TempDir(),
 		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
 		"JOIN_ADDR=" + joinAddr,
 	}
-	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), append(env, certs.env()...))
+	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), slices.Concat(env, certs.env(), extraEnv))
 	return m
 }
 
-// startWorker starts a worker whose gRPC server listens on grpcPort.
-func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts) *exec.Cmd {
+// startWorker starts a worker whose gRPC server listens on grpcPort; extraEnv
+// overrides its settings.
+func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts, extraEnv ...string) *exec.Cmd {
 	t.Helper()
 	env := []string{
 		"WORKER_ID=" + id,
@@ -179,7 +238,7 @@ func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int
 		fmt.Sprintf("GRPC_WORKER_PORT=%d", grpcPort),
 		fmt.Sprintf("WORKER_HTTP_PORT=%d", freePort(t)),
 	}
-	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), append(env, certs.env()...))
+	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), slices.Concat(env, certs.env(), extraEnv))
 }
 
 func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
@@ -193,7 +252,6 @@ func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
 	cmd.Env = append(os.Environ(),
 		"CONDUCTOR_PROFILE=development",
 		"JWT_SECRET_KEY=failover-test-secret",
-		"LOG_OUTPUT=stdout",
 	)
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout = logFile

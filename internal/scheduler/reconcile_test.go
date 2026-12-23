@@ -6,9 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +32,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,
+		AdvertiseAddr:     addr,
 		DataDir:           t.TempDir(),
 		Bootstrap:         true,
 		HeartbeatTimeout:  500 * time.Millisecond,
@@ -42,15 +45,34 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	require.NoError(t, node.WaitForLeader(5*time.Second))
 
 	cfg := testConfig()
+	cfg.Cluster.BindAddr = addr
 	cfg.Raft.ApplyTimeout = time.Second
 	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
 	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
-	s := NewScheduler(context.Background(), node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s := NewScheduler(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s.takeLeadership(context.Background())
 
+	for _, id := range []string{"worker-1", "worker-2"} {
+		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
+	}
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, s.applier.SubmitJob(j))
-	require.NoError(t, s.applier.AssignJob(j.ID, "worker-1"))
+	_, err = s.applier.AssignJob(j.ID, "worker-1")
+	require.NoError(t, err)
 	return s, fsm, j.ID
+}
+
+// attempts lists one attempt of a job, as a heartbeat does.
+func attempts(id string, attempt int64) []*proto.JobAttempt {
+	return []*proto.JobAttempt{{JobId: id, Attempt: attempt}}
+}
+
+// reassign takes attempt 1 of a job back and gives worker-1 the job again.
+func reassign(t *testing.T, s *Scheduler, id string) {
+	t.Helper()
+	require.NoError(t, s.applier.UnassignJob(job.AttemptID{JobID: id, Attempt: 1}))
+	_, err := s.applier.AssignJob(id, "worker-1")
+	require.NoError(t, err)
 }
 
 func status(t *testing.T, fsm *consensus.FSM, id string) (job.Status, string) {
@@ -80,8 +102,8 @@ func TestReconcileKeepsJobTheWorkerHolds(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 	t0 := time.Now()
 
-	s.reconcileAssignments("worker-1", []string{id}, t0)
-	s.reconcileAssignments("worker-1", []string{id}, t0.Add(time.Hour))
+	s.reconcileAssignments("worker-1", attempts(id, 1), t0)
+	s.reconcileAssignments("worker-1", attempts(id, 1), t0.Add(time.Hour))
 
 	st, worker := status(t, fsm, id)
 	assert.Equal(t, job.StatusAssigned, st)
@@ -95,12 +117,30 @@ func TestReconcileRestartsClockWhenJobShowsUp(t *testing.T) {
 	t0 := time.Now()
 
 	s.reconcileAssignments("worker-1", nil, t0)
-	s.reconcileAssignments("worker-1", []string{id}, t0.Add(3*time.Second))
+	s.reconcileAssignments("worker-1", attempts(id, 1), t0.Add(3*time.Second))
 	s.reconcileAssignments("worker-1", nil, t0.Add(6*time.Second))
 	s.reconcileAssignments("worker-1", nil, t0.Add(12*time.Second))
 
 	st, _ := status(t, fsm, id)
 	assert.Equal(t, job.StatusAssigned, st, "missing only since 6s, under the 11s grace period")
+}
+
+// The worker still holds attempt 1 but never received attempt 2, so attempt 2
+// is lost. Its clock starts when it was first missing, not when attempt 1 was.
+func TestHoldingAnEarlierAttemptIsNotHoldingTheCurrentOne(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	t0 := time.Now()
+	s.reconcileAssignments("worker-1", nil, t0)
+	reassign(t, s, id)
+
+	s.reconcileAssignments("worker-1", attempts(id, 1), t0.Add(10*time.Second))
+	s.reconcileAssignments("worker-1", attempts(id, 1), t0.Add(21*time.Second-time.Millisecond))
+	st, _ := status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st, "attempt 2 is still inside the 11s grace period")
+
+	s.reconcileAssignments("worker-1", attempts(id, 1), t0.Add(21*time.Second))
+	st, _ = status(t, fsm, id)
+	assert.Equal(t, job.StatusPending, st)
 }
 
 func TestReconcileIgnoresOtherWorkersJobs(t *testing.T) {

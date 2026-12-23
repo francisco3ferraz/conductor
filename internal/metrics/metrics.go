@@ -5,14 +5,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Metrics holds all Prometheus metrics for the system
 type Metrics struct {
-	// Job metrics
 	JobsTotal    *prometheus.CounterVec
 	JobDuration  *prometheus.HistogramVec
 	DLQMovements prometheus.Counter
 
-	// Scheduler metrics
 	SchedulingAttempts *prometheus.CounterVec
 	SchedulingLatency  prometheus.Histogram
 	AssignmentFailures *prometheus.CounterVec
@@ -21,17 +18,14 @@ type Metrics struct {
 	namespace string
 }
 
-// NewMetrics creates and registers all Prometheus metrics with the default registerer
 func NewMetrics(namespace string) *Metrics {
 	return NewMetricsWithRegistry(prometheus.DefaultRegisterer, namespace)
 }
 
-// NewMetricsWithRegistry creates and registers all Prometheus metrics with a specific registerer
 func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metrics {
 	factory := promauto.With(reg)
 
 	m := &Metrics{
-		// Job metrics
 		JobsTotal: factory.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: namespace,
@@ -57,7 +51,6 @@ func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metric
 			},
 		),
 
-		// Scheduler metrics
 		SchedulingAttempts: factory.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: namespace,
@@ -70,7 +63,7 @@ func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metric
 			prometheus.HistogramOpts{
 				Namespace: namespace,
 				Name:      "scheduling_latency_seconds",
-				Help:      "Time taken to schedule a job",
+				Help:      "Time from picking a worker for a job until the worker accepted it",
 				Buckets:   []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1},
 			},
 		),
@@ -91,9 +84,7 @@ func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metric
 }
 
 // ObserveCluster registers gauges that read the node's state when Prometheus
-// scrapes, so they always match the replicated job map instead of drifting
-// with every transition a hand-kept counter could miss. jobCounts returns
-// the pending, assigned-or-running and dead-lettered job counts.
+// scrapes. A hand-kept gauge would drift with every transition it missed.
 func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), isLeader func() bool) {
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,
@@ -122,16 +113,9 @@ func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), i
 	})
 }
 
-// UpdateJobMetrics updates job-related metrics
 func (m *Metrics) UpdateJobMetrics(jobType, status string, duration float64) {
 	m.JobsTotal.WithLabelValues(jobType, status).Inc()
 	if duration > 0 {
 		m.JobDuration.WithLabelValues(jobType, status).Observe(duration)
 	}
-}
-
-// RecordSchedulingAttempt records a scheduling attempt
-func (m *Metrics) RecordSchedulingAttempt(policy, result string, latency float64) {
-	m.SchedulingAttempts.WithLabelValues(policy, result).Inc()
-	m.SchedulingLatency.Observe(latency)
 }

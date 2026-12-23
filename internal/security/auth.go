@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
@@ -21,29 +22,54 @@ type AuthManager struct {
 	logger *zap.Logger
 }
 
-// JWTConfig holds JWT configuration
 type JWTConfig struct {
 	SecretKey       string
 	Issuer          string
 	Audience        string
 	SkipExpiry      bool
-	DevelopmentMode bool // Accept requests with a missing or invalid token
+	DevelopmentMode bool // Accept requests without a valid token of the right role
 }
 
-// NewAuthManager creates a new authentication manager
+// Role says which calls a token allows.
+type Role string
+
+const (
+	RoleClient Role = "client"
+	RoleNode   Role = "node" // a master or worker of the cluster
+)
+
+type Claims struct {
+	jwt.RegisteredClaims
+	Role Role `json:"role"`
+}
+
+func requiredRole(method string) Role {
+	switch method {
+	case proto.MasterService_JoinCluster_FullMethodName,
+		proto.MasterService_RegisterWorker_FullMethodName,
+		proto.MasterService_Heartbeat_FullMethodName,
+		proto.MasterService_ReportResult_FullMethodName:
+		return RoleNode
+	default:
+		return RoleClient
+	}
+}
+
 func NewAuthManager(config *JWTConfig, logger *zap.Logger) *AuthManager {
 	return &AuthManager{config: config, logger: logger}
 }
 
-// GenerateToken signs a token identifying userID, valid for expiry.
-func (am *AuthManager) GenerateToken(userID string, expiry time.Duration) (string, error) {
+func (am *AuthManager) GenerateToken(userID string, role Role, expiry time.Duration) (string, error) {
 	now := time.Now()
-	claims := jwt.RegisteredClaims{
-		Subject:   userID,
-		Issuer:    am.config.Issuer,
-		Audience:  jwt.ClaimStrings{am.config.Audience},
-		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(now.Add(expiry)),
+	claims := Claims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   userID,
+			Issuer:    am.config.Issuer,
+			Audience:  jwt.ClaimStrings{am.config.Audience},
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(expiry)),
+		},
+		Role: role,
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(am.config.SecretKey))
 	if err != nil {
@@ -52,11 +78,17 @@ func (am *AuthManager) GenerateToken(userID string, expiry time.Duration) (strin
 	return token, nil
 }
 
-// ValidateToken checks a token's signature, expiry, issuer and audience.
-func (am *AuthManager) ValidateToken(tokenString string) (*jwt.RegisteredClaims, error) {
+// NodeToken signs a token for one call from a master or worker. Nodes sign a new
+// one for each call, so it only has to outlast the call and the difference
+// between two nodes' clocks.
+func (am *AuthManager) NodeToken(nodeID string) (string, error) {
+	return am.GenerateToken(nodeID, RoleNode, 5*time.Minute)
+}
+
+func (am *AuthManager) ValidateToken(tokenString string) (*Claims, error) {
 	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
 
-	token, err := jwt.ParseWithClaims(tokenString, &jwt.RegisteredClaims{}, func(token *jwt.Token) (interface{}, error) {
+	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
@@ -66,7 +98,7 @@ func (am *AuthManager) ValidateToken(tokenString string) (*jwt.RegisteredClaims,
 		return nil, fmt.Errorf("failed to parse token: %w", err)
 	}
 
-	claims, ok := token.Claims.(*jwt.RegisteredClaims)
+	claims, ok := token.Claims.(*Claims)
 	if !ok || !token.Valid {
 		return nil, fmt.Errorf("invalid token")
 	}
@@ -86,31 +118,31 @@ func (am *AuthManager) parserOptions() []jwt.ParserOption {
 	return nil
 }
 
-// AuthInterceptor rejects gRPC calls that do not carry a valid token, except
-// in development mode, where it only logs them.
+// AuthInterceptor rejects gRPC calls that do not carry a valid token with the
+// role the method needs, except in development mode, where it only logs them.
 func (am *AuthManager) AuthInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
-		if info.FullMethod == "/grpc.health.v1.Health/Check" {
-			return handler(ctx, req)
-		}
-
 		md, _ := metadata.FromIncomingContext(ctx)
 		tokens := md.Get("authorization")
 		if len(tokens) == 0 {
-			return am.reject(ctx, req, info, handler, "missing authorization token", nil)
+			return am.reject(ctx, req, info, handler, codes.Unauthenticated, "missing authorization token", nil)
 		}
-		if _, err := am.ValidateToken(tokens[0]); err != nil {
-			return am.reject(ctx, req, info, handler, "invalid token", err)
+		claims, err := am.ValidateToken(tokens[0])
+		if err != nil {
+			return am.reject(ctx, req, info, handler, codes.Unauthenticated, "invalid token", err)
+		}
+		if required := requiredRole(info.FullMethod); claims.Role != required {
+			return am.reject(ctx, req, info, handler, codes.PermissionDenied, fmt.Sprintf("needs a token with role %q, got %q", required, claims.Role), nil)
 		}
 		return handler(ctx, req)
 	}
 }
 
-func (am *AuthManager) reject(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler, reason string, err error) (interface{}, error) {
+func (am *AuthManager) reject(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler, code codes.Code, reason string, err error) (interface{}, error) {
 	if am.config.DevelopmentMode {
-		am.logger.Debug("DEV MODE: allowing unauthenticated request", zap.String("method", info.FullMethod), zap.String("reason", reason), zap.Error(err))
+		am.logger.Debug("DEV MODE: allowing unauthorized request", zap.String("method", info.FullMethod), zap.String("reason", reason), zap.Error(err))
 		return handler(ctx, req)
 	}
-	am.logger.Warn("Rejected unauthenticated request", zap.String("method", info.FullMethod), zap.String("reason", reason), zap.Error(err))
-	return nil, status.Error(codes.Unauthenticated, reason)
+	am.logger.Warn("Rejected request", zap.String("method", info.FullMethod), zap.String("reason", reason), zap.Error(err))
+	return nil, status.Error(code, reason)
 }

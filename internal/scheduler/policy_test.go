@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -13,17 +13,14 @@ import (
 func TestJobQueue_PriorityOrdering(t *testing.T) {
 	queue := NewJobQueue()
 
-	// Create jobs with different priorities
 	lowPriorityJob := job.New(job.TypeImageProcessing, []byte("low"), 1, 3, 0, "test-node")
 	mediumPriorityJob := job.New(job.TypeWebScraping, []byte("medium"), 5, 3, 0, "test-node")
 	highPriorityJob := job.New(job.TypeDataAnalysis, []byte("high"), 10, 3, 0, "test-node")
 
-	// Enqueue in random order
 	queue.Enqueue(mediumPriorityJob)
 	queue.Enqueue(lowPriorityJob)
 	queue.Enqueue(highPriorityJob)
 
-	// Dequeue should return highest priority first
 	j1 := queue.Dequeue()
 	require.NotNil(t, j1)
 	assert.Equal(t, 10, j1.Priority, "Should dequeue highest priority first")
@@ -40,7 +37,6 @@ func TestJobQueue_PriorityOrdering(t *testing.T) {
 func TestJobQueue_SamePriority_FIFO(t *testing.T) {
 	queue := NewJobQueue()
 
-	// Create jobs with same priority but different creation times
 	time.Sleep(1 * time.Millisecond)
 	job1 := job.New(job.TypeImageProcessing, []byte("first"), 5, 3, 0, "test-node")
 
@@ -50,51 +46,51 @@ func TestJobQueue_SamePriority_FIFO(t *testing.T) {
 	time.Sleep(1 * time.Millisecond)
 	job3 := job.New(job.TypeImageProcessing, []byte("third"), 5, 3, 0, "test-node")
 
-	// Enqueue in order
 	queue.Enqueue(job1)
 	queue.Enqueue(job2)
 	queue.Enqueue(job3)
 
-	// Should dequeue in FIFO order when priority is same
 	assert.Equal(t, job1.ID, queue.Dequeue().ID)
 	assert.Equal(t, job2.ID, queue.Dequeue().ID)
 	assert.Equal(t, job3.ID, queue.Dequeue().ID)
 }
 
+func testWorker(id string, activeJobs int) *Worker {
+	return &Worker{WorkerInfo: &storage.WorkerInfo{ID: id, MaxConcurrentJobs: 10}, ActiveJobs: activeJobs}
+}
+
 func TestRoundRobinPolicy(t *testing.T) {
 	policy := NewRoundRobinPolicy()
-
-	workers := []*worker.WorkerInfo{
-		{ID: "worker-1", Status: "active", ActiveJobs: 0, MaxConcurrentJobs: 10},
-		{ID: "worker-2", Status: "active", ActiveJobs: 0, MaxConcurrentJobs: 10},
-		{ID: "worker-3", Status: "active", ActiveJobs: 0, MaxConcurrentJobs: 10},
-	}
-
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
 
-	// Should cycle through workers
-	w1 := policy.SelectWorker(j, workers)
-	w2 := policy.SelectWorker(j, workers)
-	w3 := policy.SelectWorker(j, workers)
-	w4 := policy.SelectWorker(j, workers) // Should wrap around
-
-	assert.NotEqual(t, w1.ID, w2.ID)
-	assert.NotEqual(t, w2.ID, w3.ID)
-	assert.Equal(t, w1.ID, w4.ID, "Should wrap around to first worker")
+	// The workers come in random order, and a full one is not among them.
+	for i, call := range []struct {
+		available []string
+		want      string
+	}{
+		{[]string{"worker-2", "worker-3", "worker-1"}, "worker-1"},
+		{[]string{"worker-3", "worker-1", "worker-2"}, "worker-2"},
+		{[]string{"worker-2", "worker-1", "worker-3"}, "worker-3"},
+		{[]string{"worker-3", "worker-2", "worker-1"}, "worker-1"},
+		{[]string{"worker-3", "worker-2"}, "worker-2"},
+		{[]string{"worker-1", "worker-3", "worker-2"}, "worker-3"},
+		{[]string{"worker-3", "worker-2"}, "worker-2"},
+	} {
+		var workers []*Worker
+		for _, id := range call.available {
+			workers = append(workers, testWorker(id, 0))
+		}
+		assert.Equal(t, call.want, policy.SelectWorker(j, workers).ID, "call %d", i+1)
+	}
 }
 
 func TestLeastLoadedPolicy(t *testing.T) {
 	policy := NewLeastLoadedPolicy()
 
-	workers := []*worker.WorkerInfo{
-		{ID: "worker-1", Status: "active", ActiveJobs: 5, MaxConcurrentJobs: 10},
-		{ID: "worker-2", Status: "active", ActiveJobs: 2, MaxConcurrentJobs: 10},
-		{ID: "worker-3", Status: "active", ActiveJobs: 8, MaxConcurrentJobs: 10},
-	}
+	workers := []*Worker{testWorker("worker-1", 5), testWorker("worker-2", 2), testWorker("worker-3", 8)}
 
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
 
-	// Should select worker with fewest active jobs
 	selected := policy.SelectWorker(j, workers)
 	assert.Equal(t, "worker-2", selected.ID, "Should select least loaded worker")
 }
@@ -106,7 +102,7 @@ func TestSchedulingPolicy_EmptyWorkers(t *testing.T) {
 	}
 
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
-	emptyWorkers := []*worker.WorkerInfo{}
+	emptyWorkers := []*Worker{}
 
 	for _, policy := range policies {
 		selected := policy.SelectWorker(j, emptyWorkers)

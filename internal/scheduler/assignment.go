@@ -6,37 +6,29 @@ import (
 
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// sendJobToWorker sends a job assignment to a worker via gRPC
-func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *worker.WorkerInfo) error {
-	// Get pooled connection to worker instead of creating a new one each time
-	conn, err := s.getWorkerConnection(w.Address)
+func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *storage.WorkerInfo) error {
+	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker %s at %s: %w", w.ID, w.Address, err)
 	}
-	// Don't close the connection - it's managed by the connection pool
-
 	client := proto.NewWorkerServiceClient(conn)
 
-	// Convert job to proto
 	pbJob := &proto.Job{
-		Id:           j.ID,
-		Type:         j.Type.String(),
-		Payload:      j.Payload,
-		Priority:     int32(j.Priority),
-		Status:       j.Status.String(),
-		AssignedTo:   j.AssignedTo,
-		CreatedAt:    timestamppb.New(j.CreatedAt),
-		RetryCount:   int32(j.RetryCount),
-		MaxRetries:   int32(j.MaxRetries),
-		ErrorMessage: j.ErrorMessage,
+		Id:         j.ID,
+		Type:       j.Type.String(),
+		Payload:    j.Payload,
+		Priority:   int32(j.Priority),
+		Status:     j.Status.String(),
+		AssignedTo: j.AssignedTo,
+		CreatedAt:  timestamppb.New(j.CreatedAt),
+		Attempt:    j.Attempt,
 	}
 
-	// Send job to worker with timeout, derived from parent context for proper cancellation
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
 
@@ -55,30 +47,25 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *wo
 	return nil
 }
 
-// cancelJobOnWorker sends a cancellation request to a worker via gRPC
-func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID, reason string) error {
-	// Get worker info from registry
-	w, exists := s.registry.Get(workerID)
-	if !exists {
-		return fmt.Errorf("worker %s not found in registry", workerID)
+func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, id job.AttemptID, workerID, reason string) error {
+	w, err := s.fsm.GetWorker(workerID)
+	if err != nil {
+		return fmt.Errorf("worker %s: %w", workerID, err)
 	}
 
-	// Get pooled connection to worker
-	conn, err := s.getWorkerConnection(w.Address)
+	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker: %w", err)
 	}
-	// Don't close the connection - it's managed by the connection pool
-
 	client := proto.NewWorkerServiceClient(conn)
 
-	// Send cancellation request with timeout
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
 
 	resp, err := client.CancelJob(ctx, &proto.WorkerCancelJobRequest{
 		WorkerId: workerID,
-		JobId:    jobID,
+		JobId:    id.JobID,
+		Attempt:  id.Attempt,
 		Reason:   reason,
 	})
 	if err != nil {
@@ -90,7 +77,8 @@ func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID
 	}
 
 	s.logger.Info("Job cancelled on worker",
-		zap.String("job_id", jobID),
+		zap.String("job_id", id.JobID),
+		zap.Int64("attempt", id.Attempt),
 		zap.String("worker_id", workerID),
 		zap.String("reason", reason),
 	)

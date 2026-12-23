@@ -1,74 +1,25 @@
-# Staging Configuration
-# Production-like settings with some debugging capabilities
+# Staging. Defaults are in internal/config/config.go.
+#
+# Set per node through the environment:
+#   every node: JWT_SECRET_KEY
+#   master:     NODE_ID, ADVERTISE_HOST, and JOIN_ADDR if the leader is not at
+#               join_addr below or, on the first master of a new cluster,
+#               BOOTSTRAP=true
+#   worker:     WORKER_ID, WORKER_ADVERTISE_HOST
 
 cluster:
-  node_id: staging-node-1
   bind_addr: 0.0.0.0:7000
-  raft_dir: /var/lib/conductor/raft
-  data_dir: /var/lib/conductor/data
-  bootstrap: false
-  join_addr: staging-master-1.conductor.svc:7000
-
-raft:
-  heartbeat_timeout: 1s
-  election_timeout: 3s
-  barrier_timeout: 7s
-  snapshot_interval: 120s
-  snapshot_threshold: 8192
-
-grpc:
-  master_port: 9000
-  worker_port: 9001
-  max_msg_size: 4194304
-  dial_timeout: 3s
-  connection_wait: 3s
+  join_addr: staging-master-1.conductor.svc:9000
 
 worker:
-  worker_id: staging-worker-1
   master_addrs: [staging-master.conductor.svc:9000]
-  heartbeat_interval: 3s
-  heartbeat_timeout: 10s
-  result_timeout: 15s
   max_concurrent_jobs: 20
 
 scheduler:
-  scheduling_policy: least-loaded
-  job_timeout: 5m
   assignment_timeout: 7s
-  max_retries: 3
-  retry_delay: 30s
-  rebalance_interval: 2m
-
-log:
-  level: info
-  format: json
-  output: /var/log/conductor/master.log
-
-metrics:
-  enabled: true
-  port: 9090
-  path: /metrics
-  collect_interval: 20s
 
 security:
   tls:
-    enabled: true
-    cert_file: /etc/conductor/certs/server.crt
-    key_file: /etc/conductor/certs/server.key
-    ca_file: /etc/conductor/certs/ca.crt
     server_name: conductor-staging.svc
-    skip_verify: false
-    auto_generate: false
   jwt:
-    secret_key: ${JWT_SECRET_KEY}
     issuer: conductor-staging
-    audience: conductor-api
-    skip_expiry: false
-  raft_tls:
-    enabled: true
-    cert_file: /etc/conductor/certs/raft.crt
-    key_file: /etc/conductor/certs/raft.key
-    ca_file: /etc/conductor/certs/ca.crt
-    server_name: conductor-raft-staging.svc
-    skip_verify: false
-    auto_generate: false
