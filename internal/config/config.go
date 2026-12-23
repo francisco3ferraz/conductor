@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -189,6 +190,11 @@ func Load(configPath string) (*Config, error) {
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	bindEnvVars(v)
+
+	v.BindEnv("scheduler.max_retries", "SCHEDULER_MAX_RETRIES")
+	if v.IsSet("scheduler.max_retries") {
+		return nil, errors.New("scheduler.max_retries is now scheduler.max_attempts, and SCHEDULER_MAX_RETRIES is SCHEDULER_MAX_ATTEMPTS: rename the setting")
+	}
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {

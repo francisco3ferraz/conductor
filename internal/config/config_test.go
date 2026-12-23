@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -242,6 +243,30 @@ func TestLoadRejectsUnknownProfile(t *testing.T) {
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	_, err := Load("")
 	assert.EqualError(t, err, `unknown CONDUCTOR_PROFILE "prod": want development, staging or production`)
+}
+
+func TestLoadRejectsMaxRetries(t *testing.T) {
+	const refused = "scheduler.max_retries is now scheduler.max_attempts, and SCHEDULER_MAX_RETRIES is SCHEDULER_MAX_ATTEMPTS: rename the setting"
+	load := func(t *testing.T, content string) error {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		t.Setenv("JWT_SECRET_KEY", "test-secret")
+		_, err := Load(path)
+		return err
+	}
+
+	t.Run("in the file", func(t *testing.T) {
+		assert.EqualError(t, load(t, "scheduler:\n  max_retries: 7\n"), refused)
+	})
+	for _, name := range []string{"SCHEDULER_MAX_RETRIES", "CONDUCTOR_SCHEDULER_MAX_RETRIES"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "7")
+			assert.EqualError(t, load(t, "scheduler:\n  max_attempts: 7\n"), refused)
+		})
+	}
+	t.Run("new name only", func(t *testing.T) {
+		assert.NoError(t, load(t, "scheduler:\n  max_attempts: 7\n"))
+	})
 }
 
 func TestLoadRejectsUnknownLogLevel(t *testing.T) {
