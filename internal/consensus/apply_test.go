@@ -25,6 +25,7 @@ func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,
+		AdvertiseAddr:     addr,
 		DataDir:           t.TempDir(),
 		Bootstrap:         true,
 		HeartbeatTimeout:  500 * time.Millisecond,

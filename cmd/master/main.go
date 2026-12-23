@@ -25,19 +25,19 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 func main() {
-	// Load configuration
 	cfg, err := config.Load("")
+	if err == nil {
+		err = cfg.ValidateMaster()
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Initialize logger
-	logger, err := initLogger(cfg.Log.Level)
+	logger, err := cfg.Log.NewLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
@@ -85,10 +85,14 @@ func main() {
 		}
 	}
 
-	// Initialize Raft node with TLS
+	_, raftPort, err := net.SplitHostPort(cfg.Cluster.BindAddr)
+	if err != nil {
+		logger.Fatal("Invalid Raft bind address", zap.Error(err))
+	}
 	raftConfig := &consensus.Config{
 		NodeID:            cfg.Cluster.NodeID,
 		BindAddr:          cfg.Cluster.BindAddr,
+		AdvertiseAddr:     net.JoinHostPort(cfg.Cluster.AdvertiseHost, raftPort),
 		DataDir:           cfg.Cluster.RaftDir,
 		Bootstrap:         cfg.Cluster.Bootstrap,
 		JoinAddr:          cfg.Cluster.JoinAddr,
@@ -140,11 +144,17 @@ func main() {
 	logger.Info("Raft node initialized",
 		zap.String("node_id", raftConfig.NodeID),
 		zap.String("bind_addr", raftConfig.BindAddr),
+		zap.String("advertise_addr", raftConfig.AdvertiseAddr),
 		zap.Bool("bootstrap", raftConfig.Bootstrap),
 	)
 
-	// If joining existing cluster, send join request
-	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" {
+	isMember, err := raftNode.IsMember()
+	if err != nil {
+		logger.Fatal("Failed to read cluster membership", zap.Error(err))
+	}
+	// A restarted member must not join again: the node at the join address may
+	// be down or no longer the leader, and the join would fail.
+	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" && !isMember {
 		logger.Info("Joining existing cluster",
 			zap.String("join_addr", cfg.Cluster.JoinAddr),
 		)
@@ -168,7 +178,7 @@ func main() {
 
 		resp, err := client.JoinCluster(authCtx, &proto.JoinClusterRequest{
 			NodeId:  cfg.Cluster.NodeID,
-			Address: cfg.Cluster.BindAddr,
+			Address: raftConfig.AdvertiseAddr,
 		})
 		if err != nil {
 			logger.Fatal("Failed to join cluster", zap.Error(err))
@@ -260,12 +270,8 @@ func main() {
 	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
 	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
 
-	httpPort := cfg.Cluster.HTTPPort
-	if httpPort == 0 {
-		httpPort = 8080
-	}
 	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", httpPort),
+		Addr:    fmt.Sprintf(":%d", cfg.Cluster.HTTPPort),
 		Handler: mux,
 	}
 
@@ -306,27 +312,6 @@ func main() {
 	}
 
 	logger.Info("Master node stopped")
-}
-
-func initLogger(level string) (*zap.Logger, error) {
-	cfg := zap.NewProductionConfig()
-	cfg.Level.SetLevel(parseLogLevel(level))
-	return cfg.Build()
-}
-
-func parseLogLevel(level string) zapcore.Level {
-	switch level {
-	case "debug":
-		return zapcore.DebugLevel
-	case "info":
-		return zapcore.InfoLevel
-	case "warn":
-		return zapcore.WarnLevel
-	case "error":
-		return zapcore.ErrorLevel
-	default:
-		return zapcore.InfoLevel
-	}
 }
 
 func healthHandler(logger *zap.Logger) http.HandlerFunc {

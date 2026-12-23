@@ -129,12 +129,7 @@ func (s *Scheduler) leading() bool {
 // its gRPC address so followers start forwarding to it. It retries until it
 // succeeds or leadership is lost, because until then nothing can be scheduled.
 func (s *Scheduler) takeLeadership(ctx context.Context) {
-	host, _, err := net.SplitHostPort(s.cfg.Cluster.BindAddr)
-	if err != nil {
-		s.logger.Error("Cannot take leadership: invalid bind address", zap.String("bind_addr", s.cfg.Cluster.BindAddr), zap.Error(err))
-		return
-	}
-	grpcAddr := net.JoinHostPort(host, strconv.Itoa(s.cfg.GRPC.MasterPort))
+	grpcAddr := net.JoinHostPort(s.cfg.Cluster.AdvertiseHost, strconv.Itoa(s.cfg.GRPC.MasterPort))
 
 	for s.raftNode.IsLeader() {
 		term := s.raftNode.Term()

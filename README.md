@@ -34,6 +34,21 @@ make run-worker    # terminal 2
 ./bin/client -addr localhost:9000 -type image_processing -payload cat.jpg
 ```
 
+## Configure it
+
+`CONDUCTOR_PROFILE` picks `development` (the default), `staging` or `production`. Environment variables override `config/<profile>.yaml`, which overrides the defaults in `internal/config/config.go`. A node refuses to start when a setting it needs is missing.
+
+To run across machines, set on each node:
+
+| Node | Variables |
+| --- | --- |
+| Every node | `JWT_SECRET_KEY`, the same everywhere |
+| Master | `NODE_ID`, `ADVERTISE_HOST` and `JOIN_ADDR` |
+| Worker | `WORKER_ID`, `WORKER_ADVERTISE_HOST` and `MASTER_ADDRS` (every master, comma-separated) |
+
+- `ADVERTISE_HOST` and `WORKER_ADVERTISE_HOST` are the host other nodes reach this one at; the ports come from the existing port settings. A master can leave it out if `BIND_ADDR` names a specific host. With Raft TLS on, the master's Raft certificate must be valid for this host.
+- `JOIN_ADDR` is the gRPC address (port 9000) of the current leader. The first master of a new cluster sets `BOOTSTRAP=true` instead. A master that has already joined ignores it on restart.
+
 ## Test it
 
 - `make test` runs everything with the race detector. `make test-short` skips the end-to-end tests.
@@ -42,6 +57,8 @@ make run-worker    # terminal 2
   - `TestLeaderFailover` kills the leader of a 3-master cluster. The job submitted just before the kill, and new jobs submitted to either survivor, must all complete.
   - `TestWorkerFailover` kills the worker running a job. The job must complete on the other worker.
   - `TestPausedWorkerGetsWorkAgain` suspends the only worker until the leader drops it. Once resumed, it must register again by itself and complete a new job.
+  - `TestClusterRestart` kills every master and restarts them. A master that had joined must come back even though the node it joined through is down.
+  - `TestClusterAcrossHosts` gives every node its own loopback address and has it listen on all interfaces. Jobs submitted to a follower must complete before and after the leader is killed.
   - `TestClusterWithMutualTLS` runs the cluster with mTLS on gRPC and Raft. A job submitted to a follower must complete, and masters, workers and the Raft port must refuse a caller without a CA-signed certificate.
 
 ## Limitations

@@ -2,10 +2,12 @@ package consensus
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -23,11 +25,12 @@ type RaftNode struct {
 
 // Config holds Raft node configuration
 type Config struct {
-	NodeID    string
-	BindAddr  string
-	DataDir   string
-	Bootstrap bool
-	JoinAddr  string // Address of existing node to join
+	NodeID        string
+	BindAddr      string
+	AdvertiseAddr string // host:port other nodes reach this one at
+	DataDir       string
+	Bootstrap     bool
+	JoinAddr      string // The caller sends the join; here it only tells that one will come
 
 	// Raft timeouts
 	HeartbeatTimeout time.Duration
@@ -84,9 +87,9 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 	}
 
 	// Set up transport with TLS support
-	addr, err := net.ResolveTCPAddr("tcp", cfg.BindAddr)
+	advertise, err := net.ResolveTCPAddr("tcp", cfg.AdvertiseAddr)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve bind address: %w", err)
+		return nil, fmt.Errorf("failed to resolve advertised address: %w", err)
 	}
 
 	var transport *raft.NetworkTransport
@@ -94,7 +97,7 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 		logger.Info("Raft: TLS encryption configured for cluster communication")
 
 		// Create TLS stream layer
-		streamLayer, err := newTLSStreamLayer(cfg.BindAddr, cfg.TLSConfig)
+		streamLayer, err := newTLSStreamLayer(cfg.BindAddr, advertise, cfg.TLSConfig)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create TLS stream layer: %w", err)
 		}
@@ -105,43 +108,56 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 		logger.Warn("Raft: TLS encryption DISABLED - NOT FOR PRODUCTION")
 
 		// Create standard TCP transport
-		transport, err = raft.NewTCPTransport(cfg.BindAddr, addr, 3, 10*time.Second, os.Stderr)
+		transport, err = raft.NewTCPTransport(cfg.BindAddr, advertise, 3, 10*time.Second, os.Stderr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create transport: %w", err)
 		}
 	}
 	rn.transport = transport
 
-	// Create the Raft instance
+	if cfg.Bootstrap {
+		configuration := raft.Configuration{
+			Servers: []raft.Server{
+				{
+					ID:      raft.ServerID(cfg.NodeID),
+					Address: raft.ServerAddress(cfg.AdvertiseAddr),
+				},
+			},
+		}
+		err := raft.BootstrapCluster(raftConfig, logStore, stableStore, snapshotStore, transport, configuration)
+		// A restarted node keeps the bootstrap setting but already has its state.
+		if err != nil && !errors.Is(err, raft.ErrCantBootstrap) {
+			return nil, fmt.Errorf("failed to bootstrap cluster: %w", err)
+		}
+	} else if cfg.JoinAddr == "" {
+		hasState, err := raft.HasExistingState(logStore, stableStore, snapshotStore)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check for existing Raft state: %w", err)
+		}
+		if !hasState {
+			return nil, errors.New("node has no Raft state, does not bootstrap a cluster and has no join address, so it can never become part of one")
+		}
+	}
+
 	ra, err := raft.NewRaft(raftConfig, fsm, logStore, stableStore, snapshotStore, transport)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create raft: %w", err)
 	}
 	rn.raft = ra
 
-	// Bootstrap cluster if this is the first node
-	if cfg.Bootstrap {
-		configuration := raft.Configuration{
-			Servers: []raft.Server{
-				{
-					ID:      raft.ServerID(cfg.NodeID),
-					Address: raft.ServerAddress(cfg.BindAddr),
-				},
-			},
-		}
-		rn.raft.BootstrapCluster(configuration)
-		logger.Info("Bootstrapped Raft cluster", zap.String("node_id", cfg.NodeID))
-	} else if cfg.JoinAddr != "" {
-		// Join existing cluster
-		logger.Info("Attempting to join existing cluster",
-			zap.String("node_id", cfg.NodeID),
-			zap.String("join_addr", cfg.JoinAddr),
-		)
-		// The actual join happens via RPC call to the existing cluster
-		// This is handled externally after node creation
-	}
-
 	return rn, nil
+}
+
+// IsMember reports whether the cluster membership this node last stored lists
+// it at its advertised address. If so, it needs no join after a restart.
+func (rn *RaftNode) IsMember() (bool, error) {
+	configuration, err := rn.GetConfiguration()
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(configuration.Servers, func(s raft.Server) bool {
+		return s.ID == raft.ServerID(rn.config.NodeID) && s.Address == raft.ServerAddress(rn.config.AdvertiseAddr)
+	}), nil
 }
 
 // Apply applies a command to the Raft log
@@ -271,11 +287,12 @@ func (rn *RaftNode) Barrier(timeout time.Duration) error {
 // tlsStreamLayer implements raft.StreamLayer with TLS support
 type tlsStreamLayer struct {
 	listener  net.Listener
+	advertise net.Addr
 	tlsConfig *tls.Config
 }
 
 // newTLSStreamLayer creates a new TLS-enabled stream layer
-func newTLSStreamLayer(bindAddr string, tlsConfig *tls.Config) (*tlsStreamLayer, error) {
+func newTLSStreamLayer(bindAddr string, advertise net.Addr, tlsConfig *tls.Config) (*tlsStreamLayer, error) {
 	listener, err := net.Listen("tcp", bindAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create listener: %w", err)
@@ -286,6 +303,7 @@ func newTLSStreamLayer(bindAddr string, tlsConfig *tls.Config) (*tlsStreamLayer,
 
 	return &tlsStreamLayer{
 		listener:  tlsListener,
+		advertise: advertise,
 		tlsConfig: tlsConfig,
 	}, nil
 }
@@ -300,9 +318,9 @@ func (t *tlsStreamLayer) Close() error {
 	return t.listener.Close()
 }
 
-// Addr returns the listener's network address
+// Addr returns the address Raft gives other nodes as this node's own.
 func (t *tlsStreamLayer) Addr() net.Addr {
-	return t.listener.Addr()
+	return t.advertise
 }
 
 // Dial creates an outgoing TLS connection

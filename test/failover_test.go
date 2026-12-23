@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -164,6 +165,32 @@ func TestPausedWorkerGetsWorkAgain(t *testing.T) {
 	}
 }
 
+// TestClusterRestart kills a whole cluster and restarts it with the same
+// settings, the joined node first: its join address is down, but it is already
+// a member, so it must come up and wait for the other one.
+func TestClusterRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a 2-master cluster twice")
+	}
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	first := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{first}, 15*time.Second)
+	second := startMaster(t, bin, logDir, 2, first.grpcAddr, nil)
+	masters := []*master{first, second}
+	waitForJoined(t, masters, 15*time.Second)
+
+	stop(t, first.cmd)
+	stop(t, second.cmd)
+	for _, m := range []*master{second, first} {
+		m.cmd = start(t, m.cmd.Path, filepath.Join(logDir, m.nodeID+"-restarted.log"), m.cmd.Env)
+	}
+
+	waitForLeader(t, masters, 15*time.Second)
+	waitForJoined(t, masters, 15*time.Second)
+}
+
 func buildBinaries(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -177,7 +204,8 @@ func buildBinaries(t *testing.T) string {
 	return dir
 }
 
-func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts) *master {
+// startMaster starts a master on localhost; extraEnv overrides its settings.
+func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts, extraEnv ...string) *master {
 	t.Helper()
 	m := &master{
 		nodeID:   fmt.Sprintf("master-%d", n),
@@ -196,12 +224,13 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
 		"JOIN_ADDR=" + joinAddr,
 	}
-	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), append(env, certs.env()...))
+	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), slices.Concat(env, certs.env(), extraEnv))
 	return m
 }
 
-// startWorker starts a worker whose gRPC server listens on grpcPort.
-func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts) *exec.Cmd {
+// startWorker starts a worker whose gRPC server listens on grpcPort; extraEnv
+// overrides its settings.
+func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts, extraEnv ...string) *exec.Cmd {
 	t.Helper()
 	env := []string{
 		"WORKER_ID=" + id,
@@ -209,7 +238,7 @@ func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int
 		fmt.Sprintf("GRPC_WORKER_PORT=%d", grpcPort),
 		fmt.Sprintf("WORKER_HTTP_PORT=%d", freePort(t)),
 	}
-	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), append(env, certs.env()...))
+	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), slices.Concat(env, certs.env(), extraEnv))
 }
 
 func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {

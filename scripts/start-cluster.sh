@@ -99,7 +99,7 @@ for i in 1 2; do
     log "Starting $name"
     (
         use_cert "$name"
-        export WORKER_ID=$name MASTER_ADDRS=$MASTERS GRPC_WORKER_PORT=920$i WORKER_HTTP_PORT=820$i
+        export WORKER_ID=$name WORKER_ADVERTISE_HOST=localhost MASTER_ADDRS=$MASTERS GRPC_WORKER_PORT=920$i WORKER_HTTP_PORT=820$i
         exec "$BIN/worker"
     ) >"$STATE/logs/$name.log" 2>&1 &
     PIDS+=($!)
