@@ -62,27 +62,6 @@ func RecoveryInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-// ChainInterceptors combines multiple interceptors into one
-func ChainInterceptors(interceptors ...grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
-	return func(
-		ctx context.Context,
-		req interface{},
-		info *grpc.UnaryServerInfo,
-		handler grpc.UnaryHandler,
-	) (interface{}, error) {
-		// Build the handler chain in reverse order
-		chained := handler
-		for i := len(interceptors) - 1; i >= 0; i-- {
-			interceptor := interceptors[i]
-			next := chained
-			chained = func(ctx context.Context, req interface{}) (interface{}, error) {
-				return interceptor(ctx, req, info, next)
-			}
-		}
-		return chained(ctx, req)
-	}
-}
-
 // GetServerInterceptors returns the standard gRPC server options: request
 // logging and panic recovery.
 func GetServerInterceptors(logger *zap.Logger) []grpc.ServerOption {

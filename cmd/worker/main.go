@@ -128,13 +128,7 @@ func main() {
 	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue.HeldJobIDs, jobQueue.RunningJobIDs)
 
 	// Create gRPC server with interceptors
-	interceptors := []grpc.UnaryServerInterceptor{
-		rpc.LoggingInterceptor(logger),
-		rpc.RecoveryInterceptor(logger),
-	}
-	grpcServer := grpc.NewServer(append(serverOpts,
-		grpc.UnaryInterceptor(rpc.ChainInterceptors(interceptors...)),
-	)...)
+	grpcServer := grpc.NewServer(append(serverOpts, rpc.GetServerInterceptors(logger)...)...)
 	workerSvc := rpc.NewWorkerServer(exec, jobQueue, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 
