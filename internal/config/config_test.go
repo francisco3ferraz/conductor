@@ -89,6 +89,8 @@ func TestValidation(t *testing.T) {
 				Raft: RaftConfig{
 					HeartbeatTimeout: 1 * time.Second,
 					ElectionTimeout:  3 * time.Second,
+					BarrierTimeout:   7 * time.Second,
+					ApplyTimeout:     10 * time.Second,
 				},
 				Security: SecurityConfig{
 					JWT: JWTConfig{SecretKey: "test-secret"},
@@ -148,6 +150,30 @@ func TestRaftConfigParsing(t *testing.T) {
 	assert.Equal(t, 1*time.Second, cfg.Raft.ElectionTimeout)
 	assert.Equal(t, 30*time.Second, cfg.Raft.SnapshotInterval)
 	assert.Equal(t, uint64(100), cfg.Raft.SnapshotThreshold)
+}
+
+func TestProductionApplyTimeout(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("CONDUCTOR_PROFILE", "production")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Second, cfg.Raft.ApplyTimeout)
+}
+
+func TestRaftTimeoutsMustBePositive(t *testing.T) {
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	for env, field := range map[string]string{
+		"RAFT_APPLY_TIMEOUT":   "raft.apply_timeout",
+		"RAFT_BARRIER_TIMEOUT": "raft.barrier_timeout",
+	} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, "0s")
+			_, err := Load("")
+			assert.EqualError(t, err, "configuration validation failed:\n  - "+field+": must be positive duration\n")
+		})
+	}
 }
 
 // Without a secret, tokens would be signed and checked with an empty key, so

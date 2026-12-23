@@ -388,7 +388,8 @@ func setProdDefaults(v *viper.Viper) {
 	v.SetDefault("raft.election_timeout", "5s")
 	v.SetDefault("raft.barrier_timeout", "10s")
 	v.SetDefault("raft.snapshot_interval", "300s")         // 5 minutes
-	v.SetDefault("raft.snapshot_threshold", uint64(16384)) // 16K entries\tv.SetDefault("raft.apply_timeout", "10s")
+	v.SetDefault("raft.snapshot_threshold", uint64(16384)) // 16K entries
+	v.SetDefault("raft.apply_timeout", "10s")
 	// Minimal logging
 	v.SetDefault("log.level", "warn")
 
@@ -455,6 +456,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Raft.ElectionTimeout <= c.Raft.HeartbeatTimeout {
 		errors = append(errors, ValidationError{"raft.election_timeout", "must be greater than heartbeat_timeout"})
+	}
+	if c.Raft.BarrierTimeout <= 0 {
+		errors = append(errors, ValidationError{"raft.barrier_timeout", "must be positive duration"})
+	}
+	if c.Raft.ApplyTimeout <= 0 {
+		errors = append(errors, ValidationError{"raft.apply_timeout", "must be positive duration"})
 	}
 
 	// Security validation for production
