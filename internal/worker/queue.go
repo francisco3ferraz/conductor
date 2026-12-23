@@ -251,7 +251,6 @@ func (jq *JobQueue) release(id job.AttemptID) {
 	delete(jq.running, id)
 }
 
-// Running returns the held attempts that have started executing.
 func (jq *JobQueue) Running() []*proto.JobAttempt {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()

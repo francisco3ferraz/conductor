@@ -94,7 +94,6 @@ func (s *Scheduler) WorkerLoad(workerID string) (activeJobs int, lastHeartbeat t
 	return load.activeJobs, load.lastHeartbeat, ok
 }
 
-// availableWorkers returns the registered workers with a free slot.
 func (s *Scheduler) availableWorkers() []*candidate {
 	workers := s.fsm.ListWorkers()
 

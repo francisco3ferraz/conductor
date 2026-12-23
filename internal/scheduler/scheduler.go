@@ -1,3 +1,5 @@
+// Package scheduler assigns pending jobs to workers, and takes jobs back from
+// workers that go silent. Only the leading master's scheduler acts.
 package scheduler
 
 import (

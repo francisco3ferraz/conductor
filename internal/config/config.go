@@ -1,3 +1,4 @@
+// Package config loads and checks the settings of the masters and workers.
 package config
 
 import (
