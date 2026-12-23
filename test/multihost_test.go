@@ -96,6 +96,15 @@ func submitThroughFollower(t *testing.T, masters []*master, leader *master) {
 // workerAddr returns the address of the only worker m knows.
 func workerAddr(t *testing.T, m *master) string {
 	t.Helper()
+	workers := listWorkers(t, m)
+	if len(workers) != 1 {
+		t.Fatalf("%s knows %d workers, want 1", m.nodeID, len(workers))
+	}
+	return workers[0].Address
+}
+
+func listWorkers(t *testing.T, m *master) []*proto.WorkerInfo {
+	t.Helper()
 	conn, err := dial(m, insecure.NewCredentials())
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +116,5 @@ func workerAddr(t *testing.T, m *master) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Workers) != 1 {
-		t.Fatalf("%s knows %d workers, want 1", m.nodeID, len(resp.Workers))
-	}
-	return resp.Workers[0].Address
+	return resp.Workers
 }
