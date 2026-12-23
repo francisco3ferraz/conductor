@@ -98,6 +98,7 @@ type SchedulerConfig struct {
 	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
 	MaxRetries        int           `mapstructure:"max_retries"`
 	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Submissions beyond this are refused; 0 = no limit
+	JobRetention      time.Duration `mapstructure:"job_retention"`    // How long completed and cancelled jobs are kept
 }
 
 type LogConfig struct {
@@ -241,6 +242,7 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("scheduler.assignment_timeout", "SCHEDULER_ASSIGNMENT_TIMEOUT")
 	v.BindEnv("scheduler.max_retries", "SCHEDULER_MAX_RETRIES")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
+	v.BindEnv("scheduler.job_retention", "SCHEDULER_JOB_RETENTION")
 
 	v.BindEnv("log.level", "LOG_LEVEL")
 
@@ -282,6 +284,7 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("scheduler.assignment_timeout", "5s")
 	v.SetDefault("scheduler.max_retries", 3)
 	v.SetDefault("scheduler.max_pending_jobs", 10000)
+	v.SetDefault("scheduler.job_retention", "24h")
 
 	v.SetDefault("metrics.port", 9090)
 
@@ -411,6 +414,9 @@ func (c *Config) Validate() error {
 
 	if c.Scheduler.MaxRetries < 0 {
 		errors = append(errors, ValidationError{"scheduler.max_retries", fmt.Sprintf("must be non-negative, got %d", c.Scheduler.MaxRetries)})
+	}
+	if c.Scheduler.JobRetention <= 0 {
+		errors = append(errors, ValidationError{"scheduler.job_retention", "must be positive duration"})
 	}
 	validPolicies := map[string]bool{"round-robin": true, "least-loaded": true}
 	if !validPolicies[c.Scheduler.SchedulingPolicy] {

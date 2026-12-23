@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"sync"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 	CommandFailJob        = "fail_job"
 	CommandCancelJob      = "cancel_job"
 	CommandRetryFromDLQ   = "retry_from_dlq"
+	CommandDeleteOldJobs  = "delete_old_jobs"
 	CommandRegisterWorker = "register_worker"
 	CommandRemoveWorker   = "remove_worker"
 	CommandSetLeader      = "set_leader"
@@ -93,6 +95,10 @@ type RetryFromDLQPayload struct {
 	JobID string `json:"job_id"`
 }
 
+type DeleteOldJobsPayload struct {
+	EndedBy time.Time `json:"ended_by"`
+}
+
 type RegisterWorkerPayload struct {
 	Worker *storage.WorkerInfo `json:"worker"`
 }
@@ -146,6 +152,8 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 		return f.applyCancelJob(cmd.Payload)
 	case CommandRetryFromDLQ:
 		return f.applyRetryFromDLQ(cmd.Payload)
+	case CommandDeleteOldJobs:
+		return f.applyDeleteOldJobs(cmd.Payload)
 	case CommandRegisterWorker:
 		return f.applyRegisterWorker(cmd.Payload)
 	case CommandRemoveWorker:
@@ -378,6 +386,18 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 
 	f.logger.Info("Job removed from DLQ and reset for retry",
 		zap.String("job_id", p.JobID))
+	return nil
+}
+
+func (f *FSM) applyDeleteOldJobs(payload json.RawMessage) interface{} {
+	var p DeleteOldJobsPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal DeleteOldJobsPayload: %w", err)
+	}
+
+	before := len(f.jobs)
+	maps.DeleteFunc(f.jobs, func(_ string, j *job.Job) bool { return j.EndedForGoodBy(p.EndedBy) })
+	f.logger.Debug("Old jobs deleted", zap.Int("count", before-len(f.jobs)))
 	return nil
 }
 

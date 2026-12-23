@@ -166,6 +166,12 @@ func (j *Job) Cancel(at time.Time) error {
 	return nil
 }
 
+// EndedForGoodBy is false for a failed job, which can still be retried from the
+// dead letter queue.
+func (j *Job) EndedForGoodBy(at time.Time) bool {
+	return (j.Status == StatusCompleted || j.Status == StatusCancelled) && !j.CompletedAt.After(at)
+}
+
 func (j *Job) IsTimeout() bool {
 	if j.TimeoutSeconds == 0 {
 		return false
