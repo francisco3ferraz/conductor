@@ -80,21 +80,11 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.logger.Info("Scheduler stopped")
 			return
 		case <-ticker.C:
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						s.logger.Error("Panic in scheduler loop",
-							zap.Any("panic", r),
-							zap.Stack("stack"))
-					}
-				}()
-
-				if s.leading() {
-					s.schedulePendingJobs(ctx)
-					s.checkJobTimeouts(ctx)
-					s.deleteOldJobs(time.Now())
-				}
-			}()
+			if s.leading() {
+				s.schedulePendingJobs(ctx)
+				s.checkJobTimeouts(ctx)
+				s.deleteOldJobs(time.Now())
+			}
 		}
 	}
 }

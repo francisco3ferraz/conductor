@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -57,6 +58,20 @@ func TestOldJobsAreDeletedAfterTheRetentionTime(t *testing.T) {
 	s.deleteOldJobs(j.CompletedAt.Add(24 * time.Hour))
 	_, err = fsm.Job(id)
 	assert.ErrorIs(t, err, consensus.ErrNotFound)
+}
+
+type panickingPolicy struct{ leastLoaded }
+
+func (panickingPolicy) selectWorker(*job.Job, []*candidate) *candidate { panic("bad job") }
+
+func TestPanicInTheSchedulingLoopIsNotRecovered(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t)
+	s.policy = panickingPolicy{}
+	require.NoError(t, s.applier.SubmitJob(job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	assert.PanicsWithValue(t, "bad job", func() { s.Start(ctx) })
 }
 
 func TestStopEndsTheSchedulingLoop(t *testing.T) {
