@@ -15,14 +15,12 @@ import (
 // WorkerServer implements the gRPC WorkerService
 type WorkerServer struct {
 	proto.UnimplementedWorkerServiceServer
-	executor *worker.Executor
 	jobQueue *worker.JobQueue
 	logger   *zap.Logger
 }
 
-func NewWorkerServer(exec *worker.Executor, jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServer {
+func NewWorkerServer(jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServer {
 	return &WorkerServer{
-		executor: exec,
 		jobQueue: jobQueue,
 		logger:   logger,
 	}
@@ -50,16 +48,14 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 	}, nil
 }
 
-// CancelJob cancels a running job on this worker
+// CancelJob cancels a job this worker has queued or is running
 func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJobRequest) (*proto.WorkerCancelJobResponse, error) {
 	w.logger.Info("Received job cancellation request",
 		zap.String("job_id", req.JobId),
 		zap.String("reason", req.Reason),
 	)
 
-	cancelled := w.executor.Cancel(req.JobId)
-
-	if cancelled {
+	if w.jobQueue.Cancel(req.JobId) {
 		return &proto.WorkerCancelJobResponse{
 			Cancelled: true,
 			Message:   fmt.Sprintf("Job %s cancelled: %s", req.JobId, req.Reason),
