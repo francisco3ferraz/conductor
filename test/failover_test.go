@@ -162,7 +162,7 @@ func TestStoppingWorkerDeliversItsResult(t *testing.T) {
 	if err := workers[stopping].Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	waitForStopping(t, m, stopping, 3*time.Second)
 	during := submit(t, m, "image_processing")
 
 	j := waitForTerminal(t, m, id, 30*time.Second)
@@ -436,6 +436,22 @@ func waitForWorkers(t *testing.T, m *master, want int32, timeout time.Duration) 
 		time.Sleep(200 * time.Millisecond)
 	}
 	t.Fatalf("%s did not see %d active workers after %v", m.nodeID, want, timeout)
+}
+
+// waitForStopping waits until the leader has heard that a worker is stopping,
+// which the worker announces by reporting every slot as taken.
+func waitForStopping(t *testing.T, leader *master, workerID string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, w := range listWorkers(t, leader) {
+			if w.Id == workerID && w.ActiveJobs == w.MaxConcurrentJobs {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("%s did not hear that %s is stopping after %v", leader.nodeID, workerID, timeout)
 }
 
 func submit(t *testing.T, m *master, jobType string) string {
