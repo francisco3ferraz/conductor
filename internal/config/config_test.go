@@ -11,15 +11,13 @@ import (
 )
 
 func TestLoadDefaults(t *testing.T) {
-	// Tests run from internal/config/, so config files won't be found
-	// This is fine - we test that defaults are set correctly
+	// There is no ./config here, so only the defaults apply.
 	os.Unsetenv("CONDUCTOR_PROFILE")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load("")
 	require.NoError(t, err)
 	assert.NotNil(t, cfg)
 
-	// Check defaults are properly set
 	assert.Equal(t, ProfileDevelopment, cfg.Profile)
 	assert.NotEmpty(t, cfg.Cluster.NodeID)
 	assert.NotEmpty(t, cfg.Cluster.BindAddr)
@@ -28,7 +26,6 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadFromFile(t *testing.T) {
-	// Create a temporary config file
 	configContent := `
 cluster:
   node_id: "test-node"
@@ -215,7 +212,6 @@ func TestWorkerAdvertiseHost(t *testing.T) {
 }
 
 func TestRaftConfigParsing(t *testing.T) {
-	// Set development profile and test defaults are applied
 	os.Setenv("CONDUCTOR_PROFILE", "development")
 	defer os.Unsetenv("CONDUCTOR_PROFILE")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
@@ -223,7 +219,6 @@ func TestRaftConfigParsing(t *testing.T) {
 	cfg, err := Load("")
 	require.NoError(t, err)
 
-	// Dev profile has faster timeouts for quick iteration
 	assert.Equal(t, 500*time.Millisecond, cfg.Raft.HeartbeatTimeout)
 	assert.Equal(t, 1*time.Second, cfg.Raft.ElectionTimeout)
 	assert.Equal(t, 30*time.Second, cfg.Raft.SnapshotInterval)

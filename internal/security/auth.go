@@ -21,7 +21,6 @@ type AuthManager struct {
 	logger *zap.Logger
 }
 
-// JWTConfig holds JWT configuration
 type JWTConfig struct {
 	SecretKey       string
 	Issuer          string
@@ -30,12 +29,10 @@ type JWTConfig struct {
 	DevelopmentMode bool // Accept requests with a missing or invalid token
 }
 
-// NewAuthManager creates a new authentication manager
 func NewAuthManager(config *JWTConfig, logger *zap.Logger) *AuthManager {
 	return &AuthManager{config: config, logger: logger}
 }
 
-// GenerateToken signs a token identifying userID, valid for expiry.
 func (am *AuthManager) GenerateToken(userID string, expiry time.Duration) (string, error) {
 	now := time.Now()
 	claims := jwt.RegisteredClaims{
@@ -52,7 +49,6 @@ func (am *AuthManager) GenerateToken(userID string, expiry time.Duration) (strin
 	return token, nil
 }
 
-// ValidateToken checks a token's signature, expiry, issuer and audience.
 func (am *AuthManager) ValidateToken(tokenString string) (*jwt.RegisteredClaims, error) {
 	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
 

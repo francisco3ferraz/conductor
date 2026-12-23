@@ -6,44 +6,40 @@ option go_package = "github.com/francisco3ferraz/conductor/api/proto";
 
 import "google/protobuf/timestamp.proto";
 
-// MasterService handles job submission, status queries, and worker communication
 service MasterService {
+  // Client calls. A follower forwards them to the leader.
   rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
   rpc GetJobStatus(GetJobStatusRequest) returns (GetJobStatusResponse);
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
   rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
-  rpc JoinCluster(JoinClusterRequest) returns (JoinClusterResponse);
-  
-  // Worker communication (worker → master)
-  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
-  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
-  rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
-
-  // Dead Letter Queue operations
   rpc ListDLQ(ListDLQRequest) returns (ListDLQResponse);
   rpc RetryFromDLQ(RetryFromDLQRequest) returns (RetryFromDLQResponse);
 
-  // Cluster state and health
+  // Any master answers these from its own state.
   rpc GetClusterHealth(GetClusterHealthRequest) returns (GetClusterHealthResponse);
   rpc ListWorkers(ListWorkersRequest) returns (ListWorkersResponse);
+
+  // Calls from a master that joins and from workers. A follower refuses them.
+  rpc JoinCluster(JoinClusterRequest) returns (JoinClusterResponse);
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
 }
 
-// Job submission request
 message SubmitJobRequest {
-  string type = 1;           // Job type: "image_processing", "web_scraping", "data_analysis"
-  bytes payload = 2;         // Job payload
-  int32 priority = 3;        // Job priority (higher = more important)
+  string type = 1;           // "image_processing", "web_scraping", "data_analysis" or "test_sleep"
+  bytes payload = 2;
+  int32 priority = 3;        // Higher runs first
   int32 max_retries = 4;     // Total attempts allowed; 0 = the cluster's scheduler.max_retries
-  int64 timeout_seconds = 5; // Job timeout in seconds
+  int64 timeout_seconds = 5; // 0 = no timeout
 }
 
 message SubmitJobResponse {
   string job_id = 1;
-  string status = 2;
+  string status = 2;  // Always "success": a refused job is a gRPC error
   string message = 3;
 }
 
-// Job status query
 message GetJobStatusRequest {
   string job_id = 1;
 }
@@ -52,19 +48,17 @@ message GetJobStatusResponse {
   Job job = 1;
 }
 
-// List jobs
 message ListJobsRequest {
-  string status_filter = 1;  // Filter by status (optional)
-  int32 limit = 2;           // Maximum number of jobs to return
-  int32 offset = 3;          // Pagination offset
+  string status_filter = 1;  // A Job.status; empty = every job
+  int32 limit = 2;           // 0 = no limit
+  int32 offset = 3;
 }
 
 message ListJobsResponse {
-  repeated Job jobs = 1;
-  int32 total = 2;
+  repeated Job jobs = 1;  // Oldest first, without result and timeout_seconds
+  int32 total = 2;        // Every job the filter matches, not just this page
 }
 
-// Cancel job
 message CancelJobRequest {
   string job_id = 1;
 }
@@ -74,13 +68,12 @@ message CancelJobResponse {
   string message = 2;
 }
 
-// Job model
 message Job {
   string id = 1;
   string type = 2;
   bytes payload = 3;
   int32 priority = 4;
-  string status = 5;          // "pending", "assigned", "running", "completed", "failed", "cancelled"
+  string status = 5;          // "pending", "assigned", "running", "completed", "failed" or "cancelled"
   string assigned_to = 6;     // Worker ID
   google.protobuf.Timestamp created_at = 7;
   google.protobuf.Timestamp started_at = 8;
@@ -89,7 +82,7 @@ message Job {
   int32 retry_count = 11;
   int32 max_retries = 12;
   string error_message = 13;
-  int64 timeout_seconds = 14;  // Job timeout in seconds (0 = no timeout)
+  int64 timeout_seconds = 14;
   int64 attempt = 15;          // How many times the job has been assigned; names the latest assignment
 }
 
@@ -106,24 +99,22 @@ message JobResult {
   int64 duration_ms = 4;
 }
 
-// Cluster membership
 message JoinClusterRequest {
   string node_id = 1;
-  string address = 2;  // Raft bind address of joining node
+  string address = 2;  // The Raft address other masters reach the joining node at
 }
 
 message JoinClusterResponse {
   bool success = 1;
   string message = 2;
-  string leader = 3;   // Current leader address
+  string leader = 3;   // The leader's Raft address
 }
 
-// Worker communication messages (worker → master)
 message RegisterWorkerRequest {
   string worker_id = 1;
-  string address = 2;
+  string address = 2;  // The gRPC address the leader reaches this worker at
   int32 max_concurrent_jobs = 3;
-  map<string, string> capabilities = 4;  // Worker capabilities/tags
+  map<string, string> capabilities = 4;
 }
 
 // Worker calls are refused by any master that is not the leader. not_leader
@@ -149,7 +140,7 @@ message HeartbeatRequest {
 
 message HeartbeatResponse {
   bool ack = 1;
-  int32 assigned_jobs_count = 2;  // Number of jobs assigned to this worker
+  int32 assigned_jobs_count = 2;
   bool not_leader = 3;
   string leader_addr = 4;
   // The held attempts that are over, which the worker must stop.
@@ -178,10 +169,9 @@ message ReportResultResponse {
   string leader_addr = 4;
 }
 
-// Dead Letter Queue operations
 message ListDLQRequest {
-  int32 limit = 1;   // Maximum number of jobs to return
-  int32 offset = 2;  // Pagination offset
+  int32 limit = 1;   // 0 = 100
+  int32 offset = 2;
 }
 
 message ListDLQResponse {
@@ -198,24 +188,23 @@ message RetryFromDLQResponse {
   string message = 2;
 }
 
-// Cluster health and status
 message GetClusterHealthRequest {
 }
 
 message GetClusterHealthResponse {
-  string leader_id = 1;           // Current Raft leader node ID
-  string leader_address = 2;      // Current leader's gRPC address
-  bool is_leader = 3;             // Whether this node is the leader
-  int32 worker_count = 4;         // Total number of registered workers
-  int32 active_worker_count = 5;  // Number of active workers
-  int32 pending_jobs = 6;         // Number of pending jobs
-  int32 running_jobs = 7;         // Number of running jobs
-  int32 dlq_jobs = 8;             // Number of jobs in DLQ
-  string raft_state = 9;          // Raft state: "Leader", "Follower", "Candidate"
+  string leader_id = 1;
+  string leader_address = 2;      // The leader's gRPC address
+  bool is_leader = 3;             // Whether the master that answers is the leader
+  int32 worker_count = 4;
+  int32 active_worker_count = 5;  // Same as worker_count: a silent worker is removed
+  int32 pending_jobs = 6;
+  int32 running_jobs = 7;
+  int32 dlq_jobs = 8;
+  string raft_state = 9;          // "Leader" or "Follower"
 }
 
 message ListWorkersRequest {
-  string status_filter = 1;  // Filter by status: "active", "inactive", "dead" (optional)
+  string status_filter = 1;  // "active" or empty; no worker has any other status
 }
 
 message ListWorkersResponse {
@@ -227,8 +216,8 @@ message WorkerInfo {
   string id = 1;
   string address = 2;
   int32 max_concurrent_jobs = 3;
-  int32 active_jobs = 4;
-  string status = 5;              // "active", "inactive", "dead"
-  google.protobuf.Timestamp last_heartbeat = 6;
+  int32 active_jobs = 4;                         // Only the leader knows this
+  string status = 5;                             // Always "active"
+  google.protobuf.Timestamp last_heartbeat = 6;  // Only the leader knows this
   map<string, string> capabilities = 7;
 }

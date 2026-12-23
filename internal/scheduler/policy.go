@@ -11,13 +11,12 @@ type Worker struct {
 	ActiveJobs int
 }
 
-// SchedulingPolicy defines how jobs are assigned to workers
 type SchedulingPolicy interface {
+	// SelectWorker returns nil if there are no workers.
 	SelectWorker(job *job.Job, workers []*Worker) *Worker
 	Name() string
 }
 
-// RoundRobinPolicy assigns jobs to workers in a round-robin fashion
 type RoundRobinPolicy struct {
 	lastWorkerIndex int
 }
@@ -39,7 +38,6 @@ func (p *RoundRobinPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
 	return workers[p.lastWorkerIndex]
 }
 
-// LeastLoadedPolicy assigns jobs to the worker with the fewest active jobs
 type LeastLoadedPolicy struct{}
 
 func NewLeastLoadedPolicy() *LeastLoadedPolicy {
@@ -55,7 +53,6 @@ func (p *LeastLoadedPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker 
 		return nil
 	}
 
-	// Find worker with minimum active jobs
 	minWorker := workers[0]
 	for _, w := range workers[1:] {
 		if w.ActiveJobs < minWorker.ActiveJobs {

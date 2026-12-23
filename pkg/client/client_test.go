@@ -15,7 +15,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// MockMasterServer implements proto.MasterServiceServer for testing
 type MockMasterServer struct {
 	proto.UnimplementedMasterServiceServer
 	submitJobFunc    func(context.Context, *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error)
@@ -73,7 +72,6 @@ func (m *MockMasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRe
 	}, nil
 }
 
-// startMockServer starts a mock gRPC server for testing
 func startMockServer(t *testing.T, mock *MockMasterServer) string {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -421,7 +419,6 @@ func TestClient_WaitForJobCompletion_ContextCancelled(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, job)
-	// Error is wrapped, so just check it contains deadline exceeded
 	assert.Contains(t, err.Error(), "deadline exceeded")
 }
 
@@ -476,7 +473,6 @@ func TestClient_Close(t *testing.T) {
 	err = client.Close()
 	assert.NoError(t, err)
 
-	// Subsequent operations should fail
 	ctx := context.Background()
 	_, err = client.GetJobStatus(ctx, "job-123")
 	assert.Error(t, err)

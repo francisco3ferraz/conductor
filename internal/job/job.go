@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// Status represents the current state of a job
 type Status int
 
 const (
@@ -19,7 +18,6 @@ const (
 	StatusCancelled
 )
 
-// String returns the string representation of the status
 func (s Status) String() string {
 	switch s {
 	case StatusPending:
@@ -39,7 +37,6 @@ func (s Status) String() string {
 	}
 }
 
-// ParseStatus parses a string into a Status
 func ParseStatus(s string) (Status, error) {
 	switch s {
 	case "pending":
@@ -59,7 +56,6 @@ func ParseStatus(s string) (Status, error) {
 	}
 }
 
-// Job represents a job to be executed
 type Job struct {
 	ID             string
 	Type           Type
@@ -72,9 +68,9 @@ type Job struct {
 	CompletedAt    time.Time
 	Result         *Result
 	RetryCount     int
-	MaxRetries     int
+	MaxRetries     int // failed attempts allowed, counting the first
 	ErrorMessage   string
-	TimeoutSeconds int64 // Job timeout in seconds (0 = no timeout)
+	TimeoutSeconds int64 // 0 = no timeout
 	// Attempt counts assignments and never goes down, unlike RetryCount, which
 	// a retry from the dead letter queue resets.
 	Attempt int64
@@ -91,8 +87,6 @@ func (j *Job) AttemptID() AttemptID {
 	return AttemptID{JobID: j.ID, Attempt: j.Attempt}
 }
 
-// New creates a new job with a globally unique ID
-// nodeID should be the Raft node ID to ensure uniqueness across the cluster
 func New(jobType Type, payload []byte, priority int, maxRetries int, timeoutSeconds int64, nodeID string) *Job {
 	return &Job{
 		ID:             generateID(nodeID),
@@ -106,7 +100,6 @@ func New(jobType Type, payload []byte, priority int, maxRetries int, timeoutSeco
 	}
 }
 
-// Assign assigns the job to a worker, as a new attempt
 func (j *Job) Assign(workerID string) error {
 	if j.Status != StatusPending {
 		return fmt.Errorf("cannot assign job in status %s", j.Status)
@@ -128,9 +121,8 @@ func (j *Job) Start(at time.Time) error {
 	return nil
 }
 
-// Complete marks the job as completed at at
 func (j *Job) Complete(result *Result, at time.Time) error {
-	// Allow completion from either assigned or running status
+	// A short job can finish before the leader hears that it started.
 	if j.Status != StatusRunning && j.Status != StatusAssigned {
 		return fmt.Errorf("cannot complete job in status %s", j.Status)
 	}
@@ -155,14 +147,13 @@ func (j *Job) Fail(errMsg string, at time.Time) error {
 		return nil
 	}
 
-	// Reset for retry
 	j.Status = StatusPending
 	j.AssignedTo = ""
 	j.StartedAt = time.Time{}
 	return nil
 }
 
-// Cancel marks the job as cancelled at at. Cancelling it again changes nothing.
+// Cancel accepts a job that is already cancelled and changes nothing.
 func (j *Job) Cancel(at time.Time) error {
 	if j.Status == StatusCancelled {
 		return nil
@@ -175,18 +166,17 @@ func (j *Job) Cancel(at time.Time) error {
 	return nil
 }
 
-// IsTimeout returns true if the job has exceeded its timeout duration
 func (j *Job) IsTimeout() bool {
 	if j.TimeoutSeconds == 0 {
-		return false // No timeout configured
+		return false
 	}
 
 	if j.Status != StatusRunning {
-		return false // Only running jobs can timeout
+		return false
 	}
 
 	if j.StartedAt.IsZero() {
-		return false // Job hasn't started yet
+		return false
 	}
 
 	elapsed := time.Since(j.StartedAt)
@@ -194,22 +184,19 @@ func (j *Job) IsTimeout() bool {
 	return elapsed > timeout
 }
 
-// TimeoutDuration returns the timeout duration for this job
 func (j *Job) TimeoutDuration() time.Duration {
 	return time.Duration(j.TimeoutSeconds) * time.Second
 }
 
-// Clone creates a deep copy of the job for snapshot purposes
+// Clone copies the payload and result too.
 func (j *Job) Clone() *Job {
 	if j == nil {
 		return nil
 	}
 
-	// Copy the payload slice
 	payloadCopy := make([]byte, len(j.Payload))
 	copy(payloadCopy, j.Payload)
 
-	// Clone the result if it exists
 	var resultCopy *Result
 	if j.Result != nil {
 		outputCopy := make([]byte, len(j.Result.Output))
@@ -241,10 +228,7 @@ func (j *Job) Clone() *Job {
 	}
 }
 
-// generateID generates a unique job ID with node ID for distributed uniqueness
-// Uses UUID to ensure uniqueness even across process restarts and multiple nodes
 func generateID(nodeID string) string {
-	// Combine nodeID + nanosecond timestamp + UUID for guaranteed uniqueness
 	return fmt.Sprintf("job-%s-%d-%s",
 		nodeID,
 		time.Now().UnixNano(),

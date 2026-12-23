@@ -11,7 +11,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// Profile represents the runtime environment
 type Profile string
 
 const (
@@ -20,7 +19,6 @@ const (
 	ProfileProduction  Profile = "production"
 )
 
-// Config holds all configuration for the system
 type Config struct {
 	Profile   Profile         `mapstructure:"profile"`
 	Cluster   ClusterConfig   `mapstructure:"cluster"`
@@ -33,7 +31,6 @@ type Config struct {
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
 }
 
-// ValidationError represents configuration validation errors
 type ValidationError struct {
 	Field   string
 	Message string
@@ -63,7 +60,7 @@ func (ve ValidationErrors) orNil() error {
 
 type ClusterConfig struct {
 	NodeID        string `mapstructure:"node_id"`
-	BindAddr      string `mapstructure:"bind_addr"`      // Raft
+	BindAddr      string `mapstructure:"bind_addr"`      // Raft only; the other ports listen on every interface
 	AdvertiseHost string `mapstructure:"advertise_host"` // Host other nodes reach this one at; Load takes it from BindAddr if unset
 	RaftDir       string `mapstructure:"raft_dir"`
 	Bootstrap     bool   `mapstructure:"bootstrap"`
@@ -74,10 +71,10 @@ type ClusterConfig struct {
 type RaftConfig struct {
 	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"`
 	ElectionTimeout   time.Duration `mapstructure:"election_timeout"`
-	BarrierTimeout    time.Duration `mapstructure:"barrier_timeout"` // Timeout for Raft barrier operations
+	BarrierTimeout    time.Duration `mapstructure:"barrier_timeout"`
 	SnapshotInterval  time.Duration `mapstructure:"snapshot_interval"`
 	SnapshotThreshold uint64        `mapstructure:"snapshot_threshold"`
-	ApplyTimeout      time.Duration `mapstructure:"apply_timeout"` // Timeout for Raft Apply operations
+	ApplyTimeout      time.Duration `mapstructure:"apply_timeout"`
 }
 
 type GRPCConfig struct {
@@ -90,17 +87,17 @@ type WorkerConfig struct {
 	AdvertiseHost     string        `mapstructure:"advertise_host"` // Host masters reach this worker at
 	MasterAddrs       []string      `mapstructure:"master_addrs"`   // Every master; the worker finds the leader among them
 	HeartbeatInterval time.Duration `mapstructure:"heartbeat_interval"`
-	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"`
+	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"` // Read by the leader, which removes workers silent for this long
 	MaxConcurrentJobs int           `mapstructure:"max_concurrent_jobs"`
-	ShutdownDelay     time.Duration `mapstructure:"shutdown_delay"` // Grace period for in-flight jobs during shutdown
-	HTTPPort          int           `mapstructure:"http_port"`      // /health and /ready
+	ShutdownDelay     time.Duration `mapstructure:"shutdown_delay"` // How long running jobs get to finish on shutdown
+	HTTPPort          int           `mapstructure:"http_port"`
 }
 
 type SchedulerConfig struct {
 	SchedulingPolicy  string        `mapstructure:"scheduling_policy"`  // round-robin or least-loaded
-	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Timeout for assigning job to worker
+	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
 	MaxRetries        int           `mapstructure:"max_retries"`
-	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Maximum number of pending jobs allowed (backpressure)
+	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Submissions beyond this are refused; 0 = no limit
 }
 
 type LogConfig struct {
@@ -121,15 +118,9 @@ type MetricsConfig struct {
 	Port int `mapstructure:"port"`
 }
 
-// SecurityConfig holds all security-related configuration
 type SecurityConfig struct {
-	// TLS configuration for gRPC
-	TLS TLSConfig `mapstructure:"tls"`
-
-	// JWT configuration for authentication
-	JWT JWTConfig `mapstructure:"jwt"`
-
-	// Raft TLS configuration
+	TLS     TLSConfig `mapstructure:"tls"` // gRPC
+	JWT     JWTConfig `mapstructure:"jwt"`
 	RaftTLS TLSConfig `mapstructure:"raft_tls"`
 }
 
@@ -139,8 +130,8 @@ type TLSConfig struct {
 	KeyFile      string `mapstructure:"key_file"`
 	CAFile       string `mapstructure:"ca_file"`
 	ServerName   string `mapstructure:"server_name"`
-	SkipVerify   bool   `mapstructure:"skip_verify"`   // Only for development
-	AutoGenerate bool   `mapstructure:"auto_generate"` // Auto-generate self-signed certs
+	SkipVerify   bool   `mapstructure:"skip_verify"`
+	AutoGenerate bool   `mapstructure:"auto_generate"` // Write a self-signed certificate if the files are missing
 }
 
 type JWTConfig struct {
@@ -218,9 +209,7 @@ func Load(configPath string) (*Config, error) {
 	return &cfg, nil
 }
 
-// bindEnvVars binds all environment variables
 func bindEnvVars(v *viper.Viper) {
-	// Cluster
 	v.BindEnv("cluster.node_id", "NODE_ID")
 	v.BindEnv("cluster.bind_addr", "BIND_ADDR")
 	v.BindEnv("cluster.advertise_host", "ADVERTISE_HOST")
@@ -229,7 +218,6 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("cluster.bootstrap", "BOOTSTRAP")
 	v.BindEnv("cluster.join_addr", "JOIN_ADDR")
 
-	// Raft
 	v.BindEnv("raft.heartbeat_timeout", "RAFT_HEARTBEAT_TIMEOUT")
 	v.BindEnv("raft.election_timeout", "RAFT_ELECTION_TIMEOUT")
 	v.BindEnv("raft.barrier_timeout", "RAFT_BARRIER_TIMEOUT")
@@ -237,11 +225,9 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("raft.snapshot_threshold", "RAFT_SNAPSHOT_THRESHOLD")
 	v.BindEnv("raft.apply_timeout", "RAFT_APPLY_TIMEOUT")
 
-	// gRPC
 	v.BindEnv("grpc.master_port", "GRPC_MASTER_PORT")
 	v.BindEnv("grpc.worker_port", "GRPC_WORKER_PORT")
 
-	// Worker
 	v.BindEnv("worker.worker_id", "WORKER_ID")
 	v.BindEnv("worker.advertise_host", "WORKER_ADVERTISE_HOST")
 	v.BindEnv("worker.master_addrs", "MASTER_ADDRS", "MASTER_ADDR") // comma-separated
@@ -251,19 +237,15 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("worker.shutdown_delay", "WORKER_SHUTDOWN_DELAY")
 	v.BindEnv("worker.http_port", "WORKER_HTTP_PORT")
 
-	// Scheduler
 	v.BindEnv("scheduler.scheduling_policy", "SCHEDULER_POLICY")
 	v.BindEnv("scheduler.assignment_timeout", "SCHEDULER_ASSIGNMENT_TIMEOUT")
 	v.BindEnv("scheduler.max_retries", "SCHEDULER_MAX_RETRIES")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
 
-	// Logging
 	v.BindEnv("log.level", "LOG_LEVEL")
 
-	// Metrics
 	v.BindEnv("metrics.port", "METRICS_PORT")
 
-	// Security - TLS
 	v.BindEnv("security.tls.enabled", "SECURITY_TLS_ENABLED")
 	v.BindEnv("security.tls.auto_generate", "SECURITY_TLS_AUTO_GENERATE")
 	v.BindEnv("security.tls.skip_verify", "SECURITY_TLS_SKIP_VERIFY")
@@ -272,13 +254,11 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("security.tls.ca_file", "SECURITY_TLS_CA_FILE")
 	v.BindEnv("security.tls.server_name", "SECURITY_TLS_SERVER_NAME")
 
-	// Security - JWT
 	v.BindEnv("security.jwt.secret_key", "JWT_SECRET_KEY")
 	v.BindEnv("security.jwt.issuer", "JWT_ISSUER")
 	v.BindEnv("security.jwt.audience", "JWT_AUDIENCE")
 	v.BindEnv("security.jwt.skip_expiry", "JWT_SKIP_EXPIRY")
 
-	// Security - Raft TLS
 	v.BindEnv("security.raft_tls.enabled", "SECURITY_RAFT_TLS_ENABLED")
 	v.BindEnv("security.raft_tls.auto_generate", "SECURITY_RAFT_TLS_AUTO_GENERATE")
 	v.BindEnv("security.raft_tls.skip_verify", "SECURITY_RAFT_TLS_SKIP_VERIFY")
@@ -391,7 +371,6 @@ func (c *Config) ValidateMaster() error {
 	return errors.orNil()
 }
 
-// ValidateWorker is ValidateMaster for a worker.
 func (c *Config) ValidateWorker() error {
 	var errors ValidationErrors
 	if c.Worker.WorkerID == "" {
@@ -413,7 +392,6 @@ func isReachableHost(host string) bool {
 func (c *Config) Validate() error {
 	var errors ValidationErrors
 
-	// Port validation
 	if c.GRPC.MasterPort <= 0 || c.GRPC.MasterPort > 65535 {
 		errors = append(errors, ValidationError{"grpc.master_port", fmt.Sprintf("must be between 1 and 65535, got %d", c.GRPC.MasterPort)})
 	}
@@ -421,7 +399,6 @@ func (c *Config) Validate() error {
 		errors = append(errors, ValidationError{"grpc.worker_port", fmt.Sprintf("must be between 1 and 65535, got %d", c.GRPC.WorkerPort)})
 	}
 
-	// Worker validation
 	if c.Worker.MaxConcurrentJobs <= 0 {
 		errors = append(errors, ValidationError{"worker.max_concurrent_jobs", fmt.Sprintf("must be positive, got %d", c.Worker.MaxConcurrentJobs)})
 	}
@@ -432,7 +409,6 @@ func (c *Config) Validate() error {
 		errors = append(errors, ValidationError{"worker.heartbeat_timeout", "must be greater than heartbeat_interval"})
 	}
 
-	// Scheduler validation
 	if c.Scheduler.MaxRetries < 0 {
 		errors = append(errors, ValidationError{"scheduler.max_retries", fmt.Sprintf("must be non-negative, got %d", c.Scheduler.MaxRetries)})
 	}
@@ -441,7 +417,6 @@ func (c *Config) Validate() error {
 		errors = append(errors, ValidationError{"scheduler.scheduling_policy", fmt.Sprintf("invalid policy '%s'", c.Scheduler.SchedulingPolicy)})
 	}
 
-	// Raft validation
 	if c.Raft.HeartbeatTimeout <= 0 {
 		errors = append(errors, ValidationError{"raft.heartbeat_timeout", "must be positive duration"})
 	}
@@ -459,7 +434,6 @@ func (c *Config) Validate() error {
 		errors = append(errors, ValidationError{"log.level", err.Error()})
 	}
 
-	// Security validation for production
 	if c.Profile == ProfileProduction {
 		if c.Security.TLS.Enabled && c.Security.TLS.AutoGenerate {
 			errors = append(errors, ValidationError{"security.tls.auto_generate", "cannot be enabled in production"})

@@ -11,14 +11,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// sendJobToWorker sends an assigned job to its worker via gRPC
 func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *storage.WorkerInfo) error {
 	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker %s at %s: %w", w.ID, w.Address, err)
 	}
-	// Don't close the connection - it's managed by the connection pool
-
 	client := proto.NewWorkerServiceClient(conn)
 
 	pbJob := &proto.Job{
@@ -35,7 +32,6 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *st
 		Attempt:      j.Attempt,
 	}
 
-	// Send job to worker with timeout, derived from parent context for proper cancellation
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
 
@@ -54,7 +50,6 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *st
 	return nil
 }
 
-// cancelJobOnWorker sends a cancellation request to a worker via gRPC
 func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, id job.AttemptID, workerID, reason string) error {
 	w, err := s.fsm.GetWorker(workerID)
 	if err != nil {
@@ -65,11 +60,8 @@ func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, id job.AttemptI
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker: %w", err)
 	}
-	// Don't close the connection - it's managed by the connection pool
-
 	client := proto.NewWorkerServiceClient(conn)
 
-	// Send cancellation request with timeout
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
 

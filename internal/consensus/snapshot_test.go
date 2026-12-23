@@ -78,7 +78,6 @@ func TestSnapshotRestoreCompressed(t *testing.T) {
 	t.Logf("Successfully restored snapshot with %d jobs and %d workers", len(jobs), len(workers))
 }
 
-// Mock snapshot sink for testing
 type mockSnapshotSink struct {
 	buf    *bytes.Buffer
 	closed bool
@@ -102,7 +101,6 @@ func (m *mockSnapshotSink) Cancel() error {
 	return nil
 }
 
-// Mock ReadCloser for testing
 type mockReadCloser struct {
 	*bytes.Reader
 }

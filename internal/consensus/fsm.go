@@ -14,19 +14,17 @@ import (
 	"go.uber.org/zap"
 )
 
-// FSM implements the Raft finite state machine
-// It maintains the replicated state for jobs and workers
+// FSM is the state every master replicates by applying the same Raft log.
 type FSM struct {
 	mu              sync.RWMutex
 	jobs            map[string]*job.Job
 	workers         map[string]*storage.WorkerInfo
-	deadLetterQueue map[string]*job.Job // Jobs that exhausted retries
+	deadLetterQueue map[string]*job.Job // the same *job.Job as in jobs
 	logger          *zap.Logger
 	metrics         *metrics.Metrics
 	leader          SetLeaderPayload
 }
 
-// Command types for state machine operations
 const (
 	CommandSubmitJob      = "submit_job"
 	CommandAssignJob      = "assign_job"
@@ -41,25 +39,23 @@ const (
 	CommandSetLeader      = "set_leader"
 )
 
-// Command represents a state machine command
+// Command is one Raft log entry. Every time in a payload is set by the leader,
+// so all replicas store the same one. An Attempt in a payload, and the WorkerID
+// beside it, must match the job's current ones.
 type Command struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
-// SubmitJobPayload is the payload for submitting a job
 type SubmitJobPayload struct {
 	Job *job.Job `json:"job"`
 }
 
-// AssignJobPayload is the payload for assigning a job
 type AssignJobPayload struct {
 	JobID    string `json:"job_id"`
 	WorkerID string `json:"worker_id"`
 }
 
-// StartJobPayload records that the assigned worker began executing a job.
-// StartedAt is set by the leader, so all replicas store the same time.
 type StartJobPayload struct {
 	JobID     string    `json:"job_id"`
 	Attempt   int64     `json:"attempt"`
@@ -67,16 +63,11 @@ type StartJobPayload struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
-// UnassignJobPayload is the payload for unassigning a job (rollback)
 type UnassignJobPayload struct {
 	JobID   string `json:"job_id"`
 	Attempt int64  `json:"attempt"`
 }
 
-// CompleteJobPayload is the payload for completing a job. WorkerID is the
-// worker whose attempt this is; it must match the job's current assignee.
-// At, like every time in a payload, is set by the leader so all replicas
-// store the same time.
 type CompleteJobPayload struct {
 	JobID    string      `json:"job_id"`
 	Attempt  int64       `json:"attempt"`
@@ -85,8 +76,6 @@ type CompleteJobPayload struct {
 	At       time.Time   `json:"at"`
 }
 
-// FailJobPayload is the payload for failing a job. WorkerID is the worker
-// whose attempt failed; it must match the job's current assignee.
 type FailJobPayload struct {
 	JobID    string    `json:"job_id"`
 	Attempt  int64     `json:"attempt"`
@@ -95,23 +84,19 @@ type FailJobPayload struct {
 	At       time.Time `json:"at"`
 }
 
-// CancelJobPayload is the payload for cancelling a job
 type CancelJobPayload struct {
 	JobID string    `json:"job_id"`
 	At    time.Time `json:"at"`
 }
 
-// RetryFromDLQPayload is the payload for retrying a job from DLQ
 type RetryFromDLQPayload struct {
 	JobID string `json:"job_id"`
 }
 
-// RegisterWorkerPayload is the payload for registering a worker
 type RegisterWorkerPayload struct {
 	Worker *storage.WorkerInfo `json:"worker"`
 }
 
-// RemoveWorkerPayload is the payload for removing a worker
 type RemoveWorkerPayload struct {
 	WorkerID string    `json:"worker_id"`
 	At       time.Time `json:"at"`
@@ -124,7 +109,6 @@ type SetLeaderPayload struct {
 	GRPCAddr string `json:"grpc_addr"`
 }
 
-// NewFSM creates a new finite state machine
 func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	return &FSM{
 		jobs:            make(map[string]*job.Job),
@@ -135,7 +119,6 @@ func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	}
 }
 
-// Apply applies a Raft log entry to the FSM
 func (f *FSM) Apply(log *raft.Log) interface{} {
 	var cmd Command
 	if err := json.Unmarshal(log.Data, &cmd); err != nil {
@@ -185,7 +168,6 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 	f.jobs[p.Job.ID] = p.Job
 	f.logger.Debug("Job submitted", zap.String("job_id", p.Job.ID))
 
-	// Record metrics
 	if f.metrics != nil {
 		f.metrics.JobsTotal.WithLabelValues(p.Job.Type.String(), p.Job.Status.String()).Inc()
 	}
@@ -268,15 +250,13 @@ func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("UnassignJob: %w", err)
 	}
 
-	// Only unassign if currently assigned (prevents double unassign)
 	if j.Status != job.StatusAssigned {
 		f.logger.Warn("Attempted to unassign job not in assigned status",
 			zap.String("job_id", p.JobID),
 			zap.String("current_status", j.Status.String()))
-		return nil // Not an error, just a no-op
+		return nil
 	}
 
-	// Reset job to pending state for reassignment
 	j.Status = job.StatusPending
 	j.AssignedTo = ""
 
@@ -299,7 +279,7 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
 	}
 
-	// Calculate duration if job has started
+	// A job shorter than a heartbeat can complete before its start was recorded.
 	var duration float64
 	if !job.StartedAt.IsZero() {
 		duration = p.At.Sub(job.StartedAt).Seconds()
@@ -311,7 +291,6 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 
 	f.logger.Debug("Job completed", zap.String("job_id", p.JobID))
 
-	// Record metrics
 	if f.metrics != nil {
 		f.metrics.UpdateJobMetrics(job.Type.String(), "completed", duration)
 	}
@@ -359,7 +338,6 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 		zap.Int("retry_count", j.RetryCount),
 		zap.Int("max_retries", j.MaxRetries))
 
-	// Record metrics
 	if f.metrics != nil {
 		f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
 		if j.Status == job.StatusFailed {
@@ -399,15 +377,13 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 		return fmt.Errorf("RetryFromDLQ: dead-lettered job %w: %s", storage.ErrNotFound, p.JobID)
 	}
 
-	// Remove from DLQ
 	delete(f.deadLetterQueue, p.JobID)
 
-	// Reset job state for retry
 	j.Status = job.StatusPending
 	j.AssignedTo = ""
 	j.ErrorMessage = ""
 	j.Result = nil
-	j.RetryCount = 0 // Reset retry count for manual retry
+	j.RetryCount = 0
 
 	f.logger.Info("Job removed from DLQ and reset for retry",
 		zap.String("job_id", p.JobID))
@@ -469,12 +445,10 @@ func (f *FSM) LeaderGRPCAddr(leaderID string) string {
 	return f.leader.GRPCAddr
 }
 
-// Snapshot creates a snapshot of the current state
 func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
 	return f.CreateSnapshot()
 }
 
-// Restore restores the FSM from a snapshot
 func (f *FSM) Restore(rc io.ReadCloser) error {
 	return f.RestoreFromSnapshot(rc)
 }
@@ -512,8 +486,7 @@ func copyAll(jobs map[string]*job.Job) []*job.Job {
 	return copies
 }
 
-// JobCounts returns how many jobs are pending, assigned or running, and in
-// the dead letter queue.
+// JobCounts counts assigned and running jobs together, as active.
 func (f *FSM) JobCounts() (pending, active, dead int) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -529,7 +502,6 @@ func (f *FSM) JobCounts() (pending, active, dead int) {
 	return pending, active, len(f.deadLetterQueue)
 }
 
-// GetWorker returns a registered worker, or storage.ErrNotFound.
 func (f *FSM) GetWorker(id string) (*storage.WorkerInfo, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -541,7 +513,6 @@ func (f *FSM) GetWorker(id string) (*storage.WorkerInfo, error) {
 	return w, nil
 }
 
-// ListWorkers lists all workers (read-only)
 func (f *FSM) ListWorkers() []*storage.WorkerInfo {
 	f.mu.RLock()
 	defer f.mu.RUnlock()

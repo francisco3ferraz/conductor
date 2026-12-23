@@ -53,13 +53,11 @@ func main() {
 		zap.String("profile", string(cfg.Profile)),
 	)
 
-	// Initialize Prometheus metrics
 	m := metrics.NewMetrics("conductor")
 	logger.Info("Prometheus metrics initialized")
 
 	fsm := consensus.NewFSM(m, logger)
 
-	// Initialize security components
 	var raftTLSConfig *security.TLSConfig
 	if cfg.Security.RaftTLS.Enabled {
 		raftTLSConfig = &security.TLSConfig{
@@ -103,7 +101,6 @@ func main() {
 		TLSConfig:         tlsConfigForRaft,
 	}
 
-	// Initialize auth manager early for join requests
 	authManager := security.NewAuthManager(&security.JWTConfig{
 		SecretKey:       cfg.Security.JWT.SecretKey,
 		Issuer:          cfg.Security.JWT.Issuer,
@@ -112,7 +109,6 @@ func main() {
 		DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
 	}, logger)
 
-	// Initialize CertManager for API server
 	tlsConfig := &security.TLSConfig{
 		Enabled:      cfg.Security.TLS.Enabled,
 		CertFile:     cfg.Security.TLS.CertFile,
@@ -173,7 +169,6 @@ func main() {
 			logger.Fatal("Failed to generate token for join", zap.Error(err))
 		}
 
-		// Add token to context
 		md := metadata.Pairs("authorization", "Bearer "+token)
 		authCtx := metadata.NewOutgoingContext(ctx, md)
 
@@ -194,7 +189,7 @@ func main() {
 		)
 	}
 
-	// Wait for leader election
+	// Not fatal: after a full restart the leader may need a node that is not up yet.
 	if err := raftNode.WaitForLeader(30 * time.Second); err != nil {
 		logger.Warn("No leader elected yet", zap.Error(err))
 	} else {
@@ -205,7 +200,6 @@ func main() {
 
 	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()))
 
-	// Load TLS credentials for gRPC if enabled
 	if cfg.Security.TLS.Enabled {
 		creds, err := certManager.LoadOrGenerateServerTLS()
 		if err != nil {
@@ -221,15 +215,12 @@ func main() {
 
 	sched := scheduler.NewScheduler(raftNode, fsm, cfg, peerCreds, m, logger)
 
-	// Configure scheduling policy based on config
 	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
 
-	// Create gRPC server with security
 	grpcServer := grpc.NewServer(grpcOpts...)
 	masterSvc := rpc.NewMasterServer(raftNode, fsm, sched, cfg, peerCreds, logger)
 	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
 
-	// Start Prometheus HTTP server for metrics
 	metricsAddr := fmt.Sprintf(":%d", cfg.Metrics.Port)
 	metricsServer := &http.Server{
 		Addr:    metricsAddr,
@@ -243,7 +234,6 @@ func main() {
 		}
 	}()
 
-	// Start gRPC server
 	grpcAddr := fmt.Sprintf(":%d", cfg.GRPC.MasterPort)
 	grpcListener, err := net.Listen("tcp", grpcAddr)
 	if err != nil {
@@ -257,7 +247,6 @@ func main() {
 		}
 	}()
 
-	// Start scheduler in background
 	schedCtx, schedCancel := context.WithCancel(ctx)
 	defer schedCancel()
 
@@ -265,7 +254,6 @@ func main() {
 
 	logger.Info("Scheduler started")
 
-	// Create HTTP server for health checks
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
@@ -276,7 +264,6 @@ func main() {
 		Handler: mux,
 	}
 
-	// Start HTTP server
 	go func() {
 		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -284,14 +271,12 @@ func main() {
 		}
 	}()
 
-	// Wait for interrupt signal
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	logger.Info("Master node is running. Press Ctrl+C to stop.")
 	<-sigChan
 
-	// Graceful shutdown
 	logger.Info("Shutting down master node...")
 
 	shutdownCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -299,15 +284,12 @@ func main() {
 
 	sched.Stop()
 
-	// Shutdown master service to close forwarder connections
 	if err := masterSvc.Shutdown(); err != nil {
 		logger.Error("Master service shutdown error", zap.Error(err))
 	}
 
-	// Stop gRPC server
 	grpcServer.GracefulStop()
 
-	// Stop HTTP server
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown error", zap.Error(err))
 	}
@@ -352,7 +334,6 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 			"leader": raftNode.Leader(),
 		}
 
-		// Get cluster configuration
 		config, err := raftNode.GetConfiguration()
 		if err != nil {
 			logger.Error("Failed to get Raft configuration", zap.Error(err))
@@ -369,11 +350,9 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 			status["servers"] = servers
 		}
 
-		// Add Raft stats
 		stats := raftNode.Stats()
 		status["stats"] = stats
 
-		// Write JSON response
 		if err := json.NewEncoder(w).Encode(status); err != nil {
 			logger.Error("Failed to encode cluster status", zap.Error(err))
 			w.WriteHeader(http.StatusInternalServerError)
@@ -381,7 +360,6 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 	}
 }
 
-// getSchedulingPolicy creates the scheduling policy config.Validate accepted.
 func getSchedulingPolicy(policyName string) scheduler.SchedulingPolicy {
 	switch policyName {
 	case "round-robin":

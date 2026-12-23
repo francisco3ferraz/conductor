@@ -14,7 +14,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// Helper function to create test config
 func testConfig() *config.Config {
 	return &config.Config{
 		Scheduler: config.SchedulerConfig{

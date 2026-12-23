@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// WorkerServer implements the gRPC WorkerService
 type WorkerServer struct {
 	proto.UnimplementedWorkerServiceServer
 	jobQueue *worker.JobQueue
@@ -26,7 +25,6 @@ func NewWorkerServer(jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServe
 	}
 }
 
-// AssignJob receives a job assignment from the master
 func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
 	w.logger.Info("Received job assignment",
 		zap.String("job_id", req.Job.Id),
@@ -51,7 +49,6 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 	}, nil
 }
 
-// CancelJob cancels a job this worker has queued or is running
 func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJobRequest) (*proto.WorkerCancelJobResponse, error) {
 	w.logger.Info("Received job cancellation request",
 		zap.String("job_id", req.JobId),

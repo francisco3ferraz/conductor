@@ -1,27 +1,17 @@
-# Conductor - Distributed Job Scheduler
-# Makefile for building, testing, and running the system
-
 .PHONY: all build test clean proto deps lint fmt vet check \
         run-master run-worker cluster stop help
-
-# ==============================================================================
-# Configuration
-# ==============================================================================
 
 BINARY_DIR     := bin
 PROTO_DIR      := api/proto
 COVERAGE_FILE  := coverage.out
 DATA_DIR       := /tmp/conductor
 
-# Binaries
 MASTER  := $(BINARY_DIR)/master
 WORKER  := $(BINARY_DIR)/worker
 CLIENT  := $(BINARY_DIR)/client
 
-# Proto files
 PROTO_FILES := $(wildcard $(PROTO_DIR)/*.proto)
 
-# Go commands
 GO       := go
 GOBUILD  := $(GO) build
 GOTEST   := $(GO) test
@@ -29,19 +19,10 @@ GOMOD    := $(GO) mod
 GOVET    := $(GO) vet
 GOFMT    := $(GO) fmt
 
-# Build flags
 BUILD_FLAGS := -trimpath
 LDFLAGS     := -s -w
 
-# ==============================================================================
-# Default Target
-# ==============================================================================
-
 all: deps build test
-
-# ==============================================================================
-# Help
-# ==============================================================================
 
 help: ## Display this help message
 	@echo "Conductor Makefile"
@@ -51,10 +32,6 @@ help: ## Display this help message
 	@echo "Targets:"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
-
-# ==============================================================================
-# Dependencies
-# ==============================================================================
 
 deps: ## Download and tidy Go dependencies
 	@echo "==> Downloading dependencies..."
@@ -66,10 +43,6 @@ proto-deps: ## Install protobuf code generators
 	@$(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@latest
 	@$(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
 
-# ==============================================================================
-# Code Generation
-# ==============================================================================
-
 proto: proto-deps ## Generate protobuf Go code
 	@echo "==> Generating protobuf files..."
 	@protoc \
@@ -77,10 +50,6 @@ proto: proto-deps ## Generate protobuf Go code
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		$(PROTO_FILES)
 	@echo "    Generated: $(PROTO_DIR)/*.pb.go"
-
-# ==============================================================================
-# Build
-# ==============================================================================
 
 build: $(MASTER) $(WORKER) $(CLIENT) ## Build all binaries
 
@@ -110,10 +79,6 @@ build-race: ## Build with race detector
 	@$(GOBUILD) -race -o $(WORKER) ./cmd/worker
 	@$(GOBUILD) -race -o $(CLIENT) ./cmd/client
 
-# ==============================================================================
-# Testing
-# ==============================================================================
-
 test: ## Run all tests
 	@echo "==> Running tests..."
 	@$(GOTEST) -race -coverprofile=$(COVERAGE_FILE) ./...
@@ -130,10 +95,6 @@ test-verbose: ## Run tests with verbose output
 cover: test ## Generate and open coverage report
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o coverage.html
 	@echo "    Coverage report: coverage.html"
-
-# ==============================================================================
-# Code Quality
-# ==============================================================================
 
 fmt: ## Format Go source files
 	@echo "==> Formatting code..."
@@ -155,10 +116,6 @@ staticcheck: ## Run staticcheck
 
 check: fmt vet staticcheck ## Run all code quality checks
 
-# ==============================================================================
-# Run Targets
-# ==============================================================================
-
 run-master: build ## Run master node (development mode)
 	@echo "==> Starting master node..."
 	@CONDUCTOR_PROFILE=development $(MASTER)
@@ -169,10 +126,6 @@ run-worker: build ## Run worker node (development mode)
 
 cluster: ## Start a local cluster (3 masters + 2 workers) with mTLS and JWT
 	@./scripts/start-cluster.sh
-
-# ==============================================================================
-# Cleanup
-# ==============================================================================
 
 stop: ## Stop all running conductor processes
 	@echo "==> Stopping conductor processes..."

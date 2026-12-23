@@ -8,7 +8,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// HeartbeatSender manages periodic heartbeat transmission to master
 type HeartbeatSender struct {
 	workerID  string
 	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error
@@ -18,9 +17,9 @@ type HeartbeatSender struct {
 	logger    *zap.Logger
 }
 
-// NewHeartbeatSender creates a new heartbeat sender. heartbeat delivers one
-// heartbeat to the leader; held lists the attempts the worker holds, which
-// is also its load, and running the held attempts that have started.
+// NewHeartbeatSender takes heartbeat, which delivers one heartbeat to the
+// leader, held, which lists the attempts the worker holds, and running, which
+// lists those that have started.
 func NewHeartbeatSender(
 	workerID string,
 	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error,
@@ -39,7 +38,8 @@ func NewHeartbeatSender(
 	}
 }
 
-// Start begins sending periodic heartbeats
+// Start sends a heartbeat every interval, the first after one interval, and
+// blocks until ctx ends.
 func (h *HeartbeatSender) Start(ctx context.Context) {
 	ticker := time.NewTicker(h.interval)
 	defer ticker.Stop()
@@ -62,7 +62,6 @@ func (h *HeartbeatSender) Start(ctx context.Context) {
 	}
 }
 
-// send sends a single heartbeat to the master
 func (h *HeartbeatSender) send(ctx context.Context) error {
 	held := h.held()
 	// A held job occupies one of the worker's slots whether it is queued,

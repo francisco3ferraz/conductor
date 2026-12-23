@@ -46,7 +46,7 @@ func (a *ApplyCommand) SubmitJob(j *job.Job) error {
 	return a.apply(CommandSubmitJob, SubmitJobPayload{Job: j})
 }
 
-// AssignJob starts a new attempt of a pending job and returns the job as assigned.
+// AssignJob starts a new attempt of a pending job. The job it returns names it.
 func (a *ApplyCommand) AssignJob(jobID, workerID string) (*job.Job, error) {
 	resp, err := a.applyForResponse(CommandAssignJob, AssignJobPayload{JobID: jobID, WorkerID: workerID})
 	if err != nil {

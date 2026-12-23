@@ -12,9 +12,7 @@ import (
 )
 
 const (
-	// MinWorkerCapacity is the minimum allowed concurrent jobs per worker
 	MinWorkerCapacity = 1
-	// MaxWorkerCapacity is the maximum allowed concurrent jobs per worker
 	MaxWorkerCapacity = 1000
 
 	// silenceCheckInterval is how late past its timeout a silent worker may be removed.
@@ -32,7 +30,6 @@ type workerLoad struct {
 	missingSince map[job.AttemptID]time.Time
 }
 
-// RegisterWorker registers a new worker with validation
 func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 	if maxJobs < MinWorkerCapacity {
 		return fmt.Errorf("worker capacity %d is below minimum %d", maxJobs, MinWorkerCapacity)
@@ -59,9 +56,8 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 	return nil
 }
 
-// RecordWorkerHeartbeat records a registered worker's load and the state of
-// its jobs. It returns the held attempts that are over. The worker can hold one
-// when it was removed while paused, or when a cancel did not reach it.
+// RecordWorkerHeartbeat returns the held attempts that are over. The worker can
+// hold one when it was removed while paused, or when a cancel did not reach it.
 func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt) {
 	if !s.leading() {
 		return nil // takeLeadership is about to discard all loads

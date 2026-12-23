@@ -23,7 +23,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// Scheduler interface for worker management
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
 	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
@@ -36,7 +35,6 @@ type Scheduler interface {
 // workerStatusActive is the only status: a worker that goes silent is removed.
 const workerStatusActive = "active"
 
-// MasterServer implements the gRPC MasterService
 type MasterServer struct {
 	proto.UnimplementedMasterServiceServer
 	raftNode    *consensus.RaftNode
@@ -48,8 +46,7 @@ type MasterServer struct {
 	logger      *zap.Logger
 }
 
-// NewMasterServer creates a new master gRPC server. peerCreds secure the
-// calls it forwards to the leader.
+// NewMasterServer uses peerCreds for the calls it forwards to the leader.
 func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler Scheduler, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
 	return &MasterServer{
 		raftNode:    raftNode,
@@ -68,7 +65,6 @@ func (s *MasterServer) leaderGRPCAddr() string {
 	return s.fsm.LeaderGRPCAddr(s.raftNode.LeaderID())
 }
 
-// SubmitJob handles job submission via gRPC
 func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.SubmitJob)
@@ -92,7 +88,6 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 		maxRetries = s.cfg.Scheduler.MaxRetries
 	}
 
-	// Create job with node ID for distributed uniqueness
 	j := job.New(jobType, req.Payload, int(req.Priority), maxRetries, req.GetTimeoutSeconds(), s.raftNode.NodeID())
 
 	s.logger.Info("Submitting job via gRPC",
@@ -142,7 +137,6 @@ func (s *MasterServer) catchUp(ctx context.Context) error {
 	return nil
 }
 
-// GetJobStatus retrieves job status via gRPC
 func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.GetJobStatus)
@@ -172,7 +166,6 @@ func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatus
 	}, nil
 }
 
-// ListJobs lists jobs with optional filtering
 func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.ListJobs)
@@ -216,7 +209,6 @@ func jobPage(jobs []*job.Job, limit, offset int32) ([]*proto.Job, error) {
 	return page, nil
 }
 
-// CancelJob cancels a running or pending job
 func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.CancelJob)
@@ -251,9 +243,7 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 	}, nil
 }
 
-// JoinCluster handles cluster membership requests
 func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRequest) (*proto.JoinClusterResponse, error) {
-	// Only leader can handle join requests
 	if !s.raftNode.IsLeader() {
 		leader := s.raftNode.Leader()
 		return &proto.JoinClusterResponse{
@@ -268,7 +258,6 @@ func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRe
 		zap.String("address", req.Address),
 	)
 
-	// Add node as voter
 	if err := s.raftNode.AddVoter(req.NodeId, req.Address, 0, 10*time.Second); err != nil {
 		return nil, status.Errorf(codes.Unavailable, "failed to add node %s: %v", req.NodeId, err)
 	}
@@ -285,7 +274,6 @@ func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRe
 	}, nil
 }
 
-// RegisterWorker handles worker registration
 func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.RegisterWorkerResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
@@ -313,7 +301,6 @@ func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWo
 	}, nil
 }
 
-// Heartbeat handles worker heartbeat messages
 func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.HeartbeatResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
@@ -336,9 +323,7 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 	}, nil
 }
 
-// ReportResult handles job result reporting from workers
 func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
 		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
@@ -350,7 +335,6 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 		zap.Bool("success", req.Result.Success),
 	)
 
-	// Convert proto result to internal result
 	result := &job.Result{
 		Success:    req.Result.Success,
 		Output:     req.Result.Output,
@@ -358,7 +342,6 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 		DurationMs: req.Result.DurationMs,
 	}
 
-	// Apply result to Raft cluster
 	id := job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}
 	var err error
 	if result.Success {
@@ -381,7 +364,8 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 	}, nil
 }
 
-// Shutdown gracefully shuts down the master server and cleans up resources
+// Shutdown closes the connections to other masters. It does not stop the gRPC
+// server this service is registered on.
 func (s *MasterServer) Shutdown() error {
 	s.logger.Info("Shutting down master server")
 
@@ -420,7 +404,6 @@ func jobToProto(j *job.Job) *proto.Job {
 	return pbJob
 }
 
-// ListDLQ returns all jobs in the dead letter queue
 func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.ListDLQ)
@@ -442,7 +425,6 @@ func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (
 	return &proto.ListDLQResponse{Jobs: page, Total: int32(len(jobs))}, nil
 }
 
-// RetryFromDLQ retries a job from the dead letter queue
 func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQRequest) (*proto.RetryFromDLQResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.RetryFromDLQ)
@@ -460,16 +442,13 @@ func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQ
 	}, nil
 }
 
-// GetClusterHealth returns cluster health status
+// GetClusterHealth is not forwarded: each master describes the cluster as it
+// sees it.
 func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
-	// Get Raft state
 	isLeader := s.raftNode.IsLeader()
 	leaderID := s.raftNode.LeaderID()
-	// Clients act on this address, so it is the leader's gRPC address, not
-	// its Raft one.
 	leaderAddr := s.leaderGRPCAddr()
 
-	// Get job counts
 	jobs := s.fsm.ListJobs()
 	pendingCount := 0
 	runningCount := 0
@@ -482,13 +461,11 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 		}
 	}
 
-	// Get DLQ count
 	dlqJobs := s.fsm.ListDLQJobs()
 	dlqCount := len(dlqJobs)
 
 	workerCount := len(s.fsm.ListWorkers())
 
-	// Determine Raft state string
 	raftState := "Follower"
 	if isLeader {
 		raftState = "Leader"
