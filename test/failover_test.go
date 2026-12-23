@@ -141,6 +141,7 @@ func TestStoppingWorkerDeliversItsResult(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a master and two workers")
 	}
+	t.Setenv("WORKER_HEARTBEAT_INTERVAL", "500ms") // tells the leader that the job is running
 
 	bin := buildBinaries(t)
 	logDir := keptOnFailure(t)
@@ -153,9 +154,10 @@ func TestStoppingWorkerDeliversItsResult(t *testing.T) {
 	}
 	waitForWorkers(t, m, 2, 15*time.Second)
 
-	// data_analysis runs 3-5s, long enough to stop its worker mid-job.
+	// data_analysis runs 3-5s, long enough to stop its worker mid-job. An
+	// assigned job may not have reached its worker yet, which would refuse it.
 	id := submit(t, m, "data_analysis")
-	stopping := waitForAssignment(t, m, id, 10*time.Second)
+	stopping := waitForStatus(t, m, id, "running", 10*time.Second)
 	if err := workers[stopping].Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -455,6 +457,12 @@ func submit(t *testing.T, m *master, jobType string) string {
 // waitForAssignment returns the worker a job is assigned to once it is.
 func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
 	t.Helper()
+	return waitForStatus(t, m, jobID, "assigned", timeout)
+}
+
+// waitForStatus returns the worker a job is assigned to once it has the status.
+func waitForStatus(t *testing.T, m *master, jobID, want string, timeout time.Duration) string {
+	t.Helper()
 	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
@@ -465,12 +473,12 @@ func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Durat
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		j, err := c.GetJobStatus(ctx, jobID)
 		cancel()
-		if err == nil && j.Status == "assigned" {
+		if err == nil && j.Status == want {
 			return j.AssignedTo
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("job %s not assigned after %v", jobID, timeout)
+	t.Fatalf("job %s not %s after %v", jobID, want, timeout)
 	return ""
 }
 
