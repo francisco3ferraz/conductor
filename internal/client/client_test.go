@@ -2,8 +2,13 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"net"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -113,6 +118,49 @@ func TestClient_SendsToken(t *testing.T) {
 			assert.Equal(t, []string{"Bearer secret-token"}, authorization)
 		})
 	}
+}
+
+func TestWithTLS_UsesEveryOptionGiven(t *testing.T) {
+	// Borrow httptest's built-in certificate. It is its own CA, and is not
+	// valid for localhost.
+	httpsServer := httptest.NewTLSServer(nil)
+	defer httpsServer.Close()
+	pair := httpsServer.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0o600))
+
+	cancelJob := func(t *testing.T, clientAuth tls.ClientAuthType, option Option) error {
+		mock := &MockMasterServer{
+			cancelJobFunc: func(context.Context, *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
+				return &proto.CancelJobResponse{Success: true}, nil
+			},
+		}
+		addr := startMockServer(t, mock, grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: clientAuth})))
+		_, port, err := net.SplitHostPort(addr)
+		require.NoError(t, err)
+		client, err := New("localhost:"+port, option)
+		require.NoError(t, err)
+		defer client.Close()
+		return client.CancelJob(context.Background(), "job-123")
+	}
+
+	t.Run("certificate without a CA", func(t *testing.T) {
+		assert.NoError(t, cancelJob(t, tls.RequireAnyClientCert, WithTLS("", certFile, keyFile, true)))
+	})
+	t.Run("skipVerify with only a CA", func(t *testing.T) {
+		assert.NoError(t, cancelJob(t, tls.NoClientCert, WithTLS(certFile, "", "", true)))
+	})
+	t.Run("only a CA still verifies", func(t *testing.T) {
+		assert.ErrorContains(t, cancelJob(t, tls.NoClientCert, WithTLS(certFile, "", "", false)), "failed to verify certificate")
+	})
+	t.Run("certificate without its key", func(t *testing.T) {
+		_, err := New("localhost:9000", WithTLS(certFile, certFile, "", false))
+		assert.EqualError(t, err, "failed to load client cert/key: open : no such file or directory")
+	})
 }
 
 func TestClient_SubmitJobWithTimeout(t *testing.T) {
