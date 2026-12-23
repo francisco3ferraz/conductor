@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
-	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
@@ -14,23 +13,17 @@ import (
 // WorkerServer implements the gRPC WorkerService
 type WorkerServer struct {
 	proto.UnimplementedWorkerServiceServer
-	workerID string
 	executor *worker.Executor
 	jobQueue *worker.JobQueue
-	reporter worker.ResultReporter
 	logger   *zap.Logger
-	cfg      *config.Config
 }
 
 // NewWorkerServer creates a new worker gRPC server
-func NewWorkerServer(workerID string, exec *worker.Executor, jobQueue *worker.JobQueue, reporter worker.ResultReporter, cfg *config.Config, logger *zap.Logger) *WorkerServer {
+func NewWorkerServer(exec *worker.Executor, jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServer {
 	return &WorkerServer{
-		workerID: workerID,
 		executor: exec,
 		jobQueue: jobQueue,
-		reporter: reporter,
 		logger:   logger,
-		cfg:      cfg,
 	}
 }
 
@@ -75,15 +68,6 @@ func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJob
 	return &proto.WorkerCancelJobResponse{
 		Cancelled: false,
 		Message:   fmt.Sprintf("Job %s not found or already completed", req.JobId),
-	}, nil
-}
-
-// Heartbeat handles heartbeat requests from master
-func (w *WorkerServer) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
-	// This is called by master to check worker health
-	// For now, just acknowledge
-	return &proto.HeartbeatResponse{
-		Ack: true,
 	}, nil
 }
 

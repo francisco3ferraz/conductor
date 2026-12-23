@@ -65,14 +65,6 @@ func (q *JobQueue) Dequeue() *job.Job {
 	return heap.Pop(&q.heap).(*job.Job)
 }
 
-// Peek returns the next job without removing it
-func (q *JobQueue) Peek() *job.Job {
-	if q.heap.Len() == 0 {
-		return nil
-	}
-	return q.heap[0]
-}
-
 // Size returns the number of jobs in the queue
 func (q *JobQueue) Size() int {
 	return q.heap.Len()
@@ -81,18 +73,4 @@ func (q *JobQueue) Size() int {
 // IsEmpty returns true if the queue is empty
 func (q *JobQueue) IsEmpty() bool {
 	return q.heap.Len() == 0
-}
-
-// Clear removes all jobs from the queue
-func (q *JobQueue) Clear() {
-	q.heap = make(JobHeap, 0)
-	heap.Init(&q.heap)
-}
-
-// List returns all jobs in the queue (for inspection)
-// Note: Jobs are not guaranteed to be in priority order in the returned slice
-func (q *JobQueue) List() []*job.Job {
-	result := make([]*job.Job, len(q.heap))
-	copy(result, q.heap)
-	return result
 }

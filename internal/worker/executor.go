@@ -16,7 +16,7 @@ type Executor struct {
 	workerID  string
 	logger    *zap.Logger
 	executing map[string]context.CancelFunc // job ID -> cancel func
-	mu        sync.RWMutex                  // protects executing map
+	mu        sync.Mutex                    // protects executing map
 }
 
 // NewExecutor creates a new job executor
@@ -143,12 +143,4 @@ func (e *Executor) Cancel(jobID string) bool {
 		return true
 	}
 	return false
-}
-
-// IsExecuting returns true if the job is currently executing
-func (e *Executor) IsExecuting(jobID string) bool {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	_, ok := e.executing[jobID]
-	return ok
 }

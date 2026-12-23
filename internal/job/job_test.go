@@ -59,7 +59,6 @@ func TestJobFailAndRetry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StatusPending, j.Status)
 	assert.Equal(t, 1, j.RetryCount)
-	assert.True(t, j.CanRetry())
 	assert.Empty(t, j.AssignedTo)
 
 	// Retry
@@ -68,7 +67,6 @@ func TestJobFailAndRetry(t *testing.T) {
 	j.Fail("timeout", time.Now())
 
 	assert.Equal(t, 2, j.RetryCount)
-	assert.True(t, j.CanRetry())
 
 	// Third failure - should mark as failed
 	j.Assign("worker-3")
@@ -77,7 +75,6 @@ func TestJobFailAndRetry(t *testing.T) {
 
 	assert.Equal(t, 3, j.RetryCount)
 	assert.Equal(t, StatusFailed, j.Status)
-	assert.False(t, j.CanRetry())
 }
 
 func TestJobFailRequiresActiveAttempt(t *testing.T) {
@@ -117,20 +114,6 @@ func TestJobCancel(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestJobDuration(t *testing.T) {
-	j := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
-	j.Assign("worker-1")
-
-	time.Sleep(10 * time.Millisecond)
-	j.Start(time.Now())
-
-	time.Sleep(50 * time.Millisecond)
-	j.Complete(NewResult([]byte("output"), 50*time.Millisecond), time.Now())
-
-	duration := j.Duration()
-	assert.True(t, duration >= 50*time.Millisecond)
-}
-
 func TestJobTimeout(t *testing.T) {
 	// Job with 100ms timeout
 	j := New(TypeImageProcessing, []byte("test"), 1, 3, 0, "test-node") // 0 = no timeout
@@ -140,7 +123,6 @@ func TestJobTimeout(t *testing.T) {
 	// Should not timeout with 0 timeout
 	assert.False(t, j.IsTimeout())
 	assert.Equal(t, time.Duration(0), j.TimeoutDuration())
-	assert.Equal(t, time.Duration(0), j.RemainingTimeout())
 
 	// Job with actual timeout
 	timeoutJob := New(TypeImageProcessing, []byte("test"), 1, 3, 1, "test-node") // 1 second timeout
@@ -154,14 +136,12 @@ func TestJobTimeout(t *testing.T) {
 	// Should not timeout immediately
 	assert.False(t, timeoutJob.IsTimeout())
 	assert.Equal(t, time.Second, timeoutJob.TimeoutDuration())
-	assert.Greater(t, timeoutJob.RemainingTimeout(), time.Duration(0))
 
 	// Simulate job running for over timeout period
 	timeoutJob.StartedAt = time.Now().Add(-2 * time.Second) // Started 2 seconds ago
 
 	// Should now be timed out
 	assert.True(t, timeoutJob.IsTimeout())
-	assert.Equal(t, time.Duration(0), timeoutJob.RemainingTimeout())
 
 	// Completed job should not timeout
 	timeoutJob.Complete(NewResult([]byte("done"), time.Second), time.Now())

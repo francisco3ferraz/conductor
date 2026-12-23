@@ -16,7 +16,6 @@ import (
 // RaftNode wraps the HashiCorp Raft implementation
 type RaftNode struct {
 	raft      *raft.Raft
-	fsm       *FSM
 	config    *Config
 	logger    *zap.Logger
 	transport *raft.NetworkTransport
@@ -49,7 +48,6 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 	}
 
 	rn := &RaftNode{
-		fsm:    fsm,
 		config: cfg,
 		logger: logger,
 	}
@@ -239,20 +237,6 @@ func (rn *RaftNode) AddVoter(id, address string, prevIndex uint64, timeout time.
 	return nil
 }
 
-// RemoveServer removes a server from the Raft cluster
-func (rn *RaftNode) RemoveServer(id string, prevIndex uint64, timeout time.Duration) error {
-	rn.logger.Info("Removing server from cluster",
-		zap.String("node_id", id),
-	)
-
-	future := rn.raft.RemoveServer(raft.ServerID(id), prevIndex, timeout)
-	if err := future.Error(); err != nil {
-		return fmt.Errorf("failed to remove server: %w", err)
-	}
-
-	return nil
-}
-
 // GetConfiguration returns the current Raft cluster configuration
 func (rn *RaftNode) GetConfiguration() (raft.Configuration, error) {
 	future := rn.raft.GetConfiguration()
@@ -276,16 +260,6 @@ func (rn *RaftNode) Barrier(timeout time.Duration) error {
 		return fmt.Errorf("barrier failed: %w", err)
 	}
 	return nil
-}
-
-// LastIndex returns the last applied index
-func (rn *RaftNode) LastIndex() uint64 {
-	return rn.raft.LastIndex()
-}
-
-// AppliedIndex returns the last index applied to the FSM
-func (rn *RaftNode) AppliedIndex() uint64 {
-	return rn.raft.AppliedIndex()
 }
 
 // tlsStreamLayer implements raft.StreamLayer with TLS support

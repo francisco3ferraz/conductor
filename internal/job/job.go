@@ -157,22 +157,6 @@ func (j *Job) Cancel(at time.Time) error {
 	return nil
 }
 
-// CanRetry returns true if the job can be retried
-func (j *Job) CanRetry() bool {
-	return j.RetryCount < j.MaxRetries
-}
-
-// Duration returns the total duration of the job
-func (j *Job) Duration() time.Duration {
-	if j.CompletedAt.IsZero() {
-		return 0
-	}
-	if j.StartedAt.IsZero() {
-		return j.CompletedAt.Sub(j.CreatedAt)
-	}
-	return j.CompletedAt.Sub(j.StartedAt)
-}
-
 // IsTimeout returns true if the job has exceeded its timeout duration
 func (j *Job) IsTimeout() bool {
 	if j.TimeoutSeconds == 0 {
@@ -195,22 +179,6 @@ func (j *Job) IsTimeout() bool {
 // TimeoutDuration returns the timeout duration for this job
 func (j *Job) TimeoutDuration() time.Duration {
 	return time.Duration(j.TimeoutSeconds) * time.Second
-}
-
-// RemainingTimeout returns the remaining timeout duration (0 if no timeout or expired)
-func (j *Job) RemainingTimeout() time.Duration {
-	if j.TimeoutSeconds == 0 || j.Status != StatusRunning || j.StartedAt.IsZero() {
-		return 0
-	}
-
-	elapsed := time.Since(j.StartedAt)
-	timeout := time.Duration(j.TimeoutSeconds) * time.Second
-	remaining := timeout - elapsed
-
-	if remaining < 0 {
-		return 0
-	}
-	return remaining
 }
 
 // Clone creates a deep copy of the job for snapshot purposes

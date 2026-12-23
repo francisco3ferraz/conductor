@@ -149,7 +149,7 @@ func main() {
 	grpcServer := grpc.NewServer(append(serverOpts,
 		grpc.UnaryInterceptor(rpc.ChainInterceptors(interceptors...)),
 	)...)
-	workerSvc := rpc.NewWorkerServer(cfg.Worker.WorkerID, exec, jobQueue, workerClient, cfg, logger)
+	workerSvc := rpc.NewWorkerServer(exec, jobQueue, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 
 	workerAddr := fmt.Sprintf(":%d", cfg.GRPC.WorkerPort)

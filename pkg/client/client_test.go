@@ -314,32 +314,6 @@ func TestClient_CancelJob_RPCError(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to cancel job")
 }
 
-func TestClient_SubmitJobWithDefaults(t *testing.T) {
-	mock := &MockMasterServer{
-		submitJobFunc: func(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
-			// Verify default values
-			assert.Equal(t, int32(5), req.Priority)
-			assert.Equal(t, int32(3), req.MaxRetries)
-			return &proto.SubmitJobResponse{
-				JobId:   "job-defaults",
-				Status:  "success",
-				Message: "OK",
-			}, nil
-		},
-	}
-	addr := startMockServer(t, mock)
-
-	client, err := NewClient(addr)
-	require.NoError(t, err)
-	defer client.Close()
-
-	ctx := context.Background()
-	jobID, err := client.SubmitJobWithDefaults(ctx, "data_analysis", []byte("data"))
-
-	assert.NoError(t, err)
-	assert.Equal(t, "job-defaults", jobID)
-}
-
 func TestClient_WaitForJobCompletion_Completed(t *testing.T) {
 	callCount := 0
 	mock := &MockMasterServer{

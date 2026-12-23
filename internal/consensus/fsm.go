@@ -476,18 +476,6 @@ func (f *FSM) JobCounts() (pending, active, dead int) {
 	return pending, active, len(f.deadLetterQueue)
 }
 
-// GetWorker retrieves a worker by ID (read-only)
-func (f *FSM) GetWorker(id string) (*storage.WorkerInfo, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-
-	w, exists := f.workers[id]
-	if !exists {
-		return nil, storage.ErrNotFound
-	}
-	return w, nil
-}
-
 // ListWorkers lists all workers (read-only)
 func (f *FSM) ListWorkers() []*storage.WorkerInfo {
 	f.mu.RLock()

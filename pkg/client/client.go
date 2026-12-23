@@ -24,9 +24,8 @@ type Client struct {
 type ClientOption func(*clientOptions)
 
 type clientOptions struct {
-	dialOptions []grpc.DialOption
-	tlsConfig   *tlsConfig
-	token       string
+	tlsConfig *tlsConfig
+	token     string
 }
 
 type tlsConfig struct {
@@ -57,13 +56,6 @@ func WithTLS(caFile, certFile, keyFile string, skipVerify bool) ClientOption {
 	}
 }
 
-// WithDialOptions adds custom gRPC dial options
-func WithDialOptions(opts ...grpc.DialOption) ClientOption {
-	return func(o *clientOptions) {
-		o.dialOptions = append(o.dialOptions, opts...)
-	}
-}
-
 // NewClient creates a new Conductor client
 func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 	options := &clientOptions{}
@@ -72,6 +64,8 @@ func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 	for _, opt := range opts {
 		opt(options)
 	}
+
+	var dialOptions []grpc.DialOption
 
 	// Configure TLS if enabled
 	if options.tlsConfig != nil && options.tlsConfig.enabled {
@@ -118,18 +112,18 @@ func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 			return nil, fmt.Errorf("failed to create TLS credentials: %w", err)
 		}
 
-		options.dialOptions = append(options.dialOptions, grpc.WithTransportCredentials(creds))
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(creds))
 	} else {
 		// Default to insecure if no TLS config provided
-		options.dialOptions = append(options.dialOptions, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}
 
 	// Add token auth if provided
 	if options.token != "" {
-		options.dialOptions = append(options.dialOptions, grpc.WithPerRPCCredentials(tokenAuth{token: options.token}))
+		dialOptions = append(dialOptions, grpc.WithPerRPCCredentials(tokenAuth{token: options.token}))
 	}
 
-	conn, err := grpc.NewClient(masterAddr, options.dialOptions...)
+	conn, err := grpc.NewClient(masterAddr, dialOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to master: %w", err)
 	}
@@ -223,11 +217,6 @@ func (c *Client) CancelJob(ctx context.Context, jobID string) error {
 	}
 
 	return nil
-}
-
-// SubmitJobWithDefaults submits a job with default priority and retry settings
-func (c *Client) SubmitJobWithDefaults(ctx context.Context, jobType string, payload []byte) (string, error) {
-	return c.SubmitJob(ctx, jobType, payload, 5, 3)
 }
 
 // WaitForJobCompletion polls job status until it completes or context is cancelled
