@@ -20,7 +20,6 @@ import (
 )
 
 type TLSConfig struct {
-	Enabled      bool
 	CertFile     string
 	KeyFile      string
 	CAFile       string
@@ -42,10 +41,6 @@ func NewCertManager(config *TLSConfig, logger *zap.Logger) *CertManager {
 }
 
 func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentials, error) {
-	if !cm.config.Enabled {
-		return nil, nil
-	}
-
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		cm.logger.Info("Auto-generating self-signed certificates for development")
 		if err := cm.GenerateSelfSignedCert(); err != nil {
@@ -85,10 +80,6 @@ func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentia
 }
 
 func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentials, error) {
-	if !cm.config.Enabled {
-		return nil, nil
-	}
-
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		cm.logger.Info("Auto-generating self-signed certificates for development")
 		if err := cm.GenerateSelfSignedCert(); err != nil {
@@ -211,10 +202,6 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 }
 
 func (cm *CertManager) LoadRaftTLSConfig() (*tls.Config, error) {
-	if !cm.config.Enabled {
-		return nil, nil
-	}
-
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		if err := cm.GenerateSelfSignedCert(); err != nil {
 			return nil, fmt.Errorf("failed to generate certificates: %w", err)

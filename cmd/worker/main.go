@@ -53,7 +53,6 @@ func main() {
 	var serverOpts []grpc.ServerOption
 	if cfg.Security.TLS.Enabled {
 		tlsConfig := &security.TLSConfig{
-			Enabled:      cfg.Security.TLS.Enabled,
 			CertFile:     cfg.Security.TLS.CertFile,
 			KeyFile:      cfg.Security.TLS.KeyFile,
 			CAFile:       cfg.Security.TLS.CAFile,

@@ -30,7 +30,6 @@ type clientOptions struct {
 }
 
 type tlsConfig struct {
-	enabled    bool
 	caFile     string
 	certFile   string
 	keyFile    string
@@ -48,7 +47,6 @@ func WithToken(token string) ClientOption {
 func WithTLS(caFile, certFile, keyFile string, skipVerify bool) ClientOption {
 	return func(o *clientOptions) {
 		o.tlsConfig = &tlsConfig{
-			enabled:    true,
 			caFile:     caFile,
 			certFile:   certFile,
 			keyFile:    keyFile,
@@ -70,9 +68,8 @@ func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 	// the first call for seconds when the DNS server is slow.
 	dialOptions := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 
-	if options.tlsConfig != nil && options.tlsConfig.enabled {
+	if options.tlsConfig != nil {
 		var creds credentials.TransportCredentials
-		var err error
 
 		if options.tlsConfig.caFile != "" && options.tlsConfig.certFile != "" && options.tlsConfig.keyFile != "" {
 			cert, err := tls.LoadX509KeyPair(options.tlsConfig.certFile, options.tlsConfig.keyFile)
@@ -97,6 +94,7 @@ func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 			}
 			creds = credentials.NewTLS(tlsConfig)
 		} else if options.tlsConfig.caFile != "" {
+			var err error
 			creds, err = credentials.NewClientTLSFromFile(options.tlsConfig.caFile, "")
 			if err != nil {
 				return nil, fmt.Errorf("failed to load CA cert: %w", err)
@@ -105,10 +103,6 @@ func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 			creds = credentials.NewTLS(&tls.Config{
 				InsecureSkipVerify: options.tlsConfig.skipVerify,
 			})
-		}
-
-		if err != nil {
-			return nil, fmt.Errorf("failed to create TLS credentials: %w", err)
 		}
 
 		dialOptions = append(dialOptions, grpc.WithTransportCredentials(creds))

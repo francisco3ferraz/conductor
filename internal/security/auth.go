@@ -86,10 +86,6 @@ func (am *AuthManager) parserOptions() []jwt.ParserOption {
 // in development mode, where it only logs them.
 func (am *AuthManager) AuthInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
-		if info.FullMethod == "/grpc.health.v1.Health/Check" {
-			return handler(ctx, req)
-		}
-
 		md, _ := metadata.FromIncomingContext(ctx)
 		tokens := md.Get("authorization")
 		if len(tokens) == 0 {

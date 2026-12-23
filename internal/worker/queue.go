@@ -20,7 +20,6 @@ type ResultReporter interface {
 type JobQueueItem struct {
 	Job     *job.Job
 	Context context.Context
-	Index   int
 }
 
 // PriorityJobQueue puts the highest priority first, and the oldest job among
@@ -38,15 +37,10 @@ func (pq PriorityJobQueue) Less(i, j int) bool {
 
 func (pq PriorityJobQueue) Swap(i, j int) {
 	pq[i], pq[j] = pq[j], pq[i]
-	pq[i].Index = i
-	pq[j].Index = j
 }
 
 func (pq *PriorityJobQueue) Push(x interface{}) {
-	n := len(*pq)
-	item := x.(*JobQueueItem)
-	item.Index = n
-	*pq = append(*pq, item)
+	*pq = append(*pq, x.(*JobQueueItem))
 }
 
 func (pq *PriorityJobQueue) Pop() interface{} {
@@ -54,7 +48,6 @@ func (pq *PriorityJobQueue) Pop() interface{} {
 	n := len(old)
 	item := old[n-1]
 	old[n-1] = nil // the array outlives this pop and would keep the job alive
-	item.Index = -1
 	*pq = old[0 : n-1]
 	return item
 }

@@ -168,9 +168,7 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 	f.jobs[p.Job.ID] = p.Job
 	f.logger.Debug("Job submitted", zap.String("job_id", p.Job.ID))
 
-	if f.metrics != nil {
-		f.metrics.JobsTotal.WithLabelValues(p.Job.Type.String(), p.Job.Status.String()).Inc()
-	}
+	f.metrics.JobsTotal.WithLabelValues(p.Job.Type.String(), p.Job.Status.String()).Inc()
 
 	return nil
 }
@@ -288,9 +286,7 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 
 	f.logger.Debug("Job completed", zap.String("job_id", p.JobID))
 
-	if f.metrics != nil {
-		f.metrics.UpdateJobMetrics(job.Type.String(), "completed", duration)
-	}
+	f.metrics.UpdateJobMetrics(job.Type.String(), "completed", duration)
 
 	return nil
 }
@@ -335,11 +331,9 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 		zap.Int("retry_count", j.RetryCount),
 		zap.Int("max_retries", j.MaxRetries))
 
-	if f.metrics != nil {
-		f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
-		if j.Status == job.StatusFailed {
-			f.metrics.DLQMovements.Inc()
-		}
+	f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
+	if j.Status == job.StatusFailed {
+		f.metrics.DLQMovements.Inc()
 	}
 
 	return nil

@@ -58,28 +58,18 @@ func main() {
 
 	fsm := consensus.NewFSM(m, logger)
 
-	var raftTLSConfig *security.TLSConfig
+	var tlsConfigForRaft *tls.Config
 	if cfg.Security.RaftTLS.Enabled {
-		raftTLSConfig = &security.TLSConfig{
-			Enabled:      cfg.Security.RaftTLS.Enabled,
+		raftTLS := security.NewCertManager(&security.TLSConfig{
 			CertFile:     cfg.Security.RaftTLS.CertFile,
 			KeyFile:      cfg.Security.RaftTLS.KeyFile,
 			CAFile:       cfg.Security.RaftTLS.CAFile,
 			SkipVerify:   cfg.Security.RaftTLS.SkipVerify,
 			AutoGenerate: cfg.Security.RaftTLS.AutoGenerate,
-		}
-	}
-
-	var raftTLS *security.CertManager
-	var tlsConfigForRaft *tls.Config
-	if raftTLSConfig != nil {
-		raftTLS = security.NewCertManager(raftTLSConfig, logger)
+		}, logger)
 		tlsConfigForRaft, err = raftTLS.LoadRaftTLSConfig()
 		if err != nil {
 			logger.Fatal("Failed to load Raft TLS config", zap.Error(err))
-		}
-		if tlsConfigForRaft != nil {
-			logger.Info("Raft TLS encryption enabled")
 		}
 	}
 
@@ -110,7 +100,6 @@ func main() {
 	}, logger)
 
 	tlsConfig := &security.TLSConfig{
-		Enabled:      cfg.Security.TLS.Enabled,
 		CertFile:     cfg.Security.TLS.CertFile,
 		KeyFile:      cfg.Security.TLS.KeyFile,
 		CAFile:       cfg.Security.TLS.CAFile,
@@ -205,10 +194,8 @@ func main() {
 		if err != nil {
 			logger.Fatal("Failed to load TLS credentials", zap.Error(err))
 		}
-		if creds != nil {
-			grpcOpts = append(grpcOpts, grpc.Creds(creds))
-			logger.Info("gRPC mTLS enabled")
-		}
+		grpcOpts = append(grpcOpts, grpc.Creds(creds))
+		logger.Info("gRPC mTLS enabled")
 	} else {
 		logger.Warn("gRPC TLS DISABLED - NOT FOR PRODUCTION")
 	}

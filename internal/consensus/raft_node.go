@@ -40,10 +40,6 @@ type Config struct {
 }
 
 func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
-	if logger == nil {
-		return nil, fmt.Errorf("logger is required")
-	}
-
 	rn := &RaftNode{
 		config: cfg,
 		logger: logger,
@@ -201,10 +197,8 @@ func (rn *RaftNode) Shutdown() error {
 		return fmt.Errorf("failed to shutdown raft: %w", err)
 	}
 
-	if rn.transport != nil {
-		if err := rn.transport.Close(); err != nil {
-			return fmt.Errorf("failed to close transport: %w", err)
-		}
+	if err := rn.transport.Close(); err != nil {
+		return fmt.Errorf("failed to close transport: %w", err)
 	}
 
 	return nil

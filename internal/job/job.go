@@ -190,10 +190,6 @@ func (j *Job) TimeoutDuration() time.Duration {
 
 // Clone copies the payload and result too.
 func (j *Job) Clone() *Job {
-	if j == nil {
-		return nil
-	}
-
 	payloadCopy := make([]byte, len(j.Payload))
 	copy(payloadCopy, j.Payload)
 
