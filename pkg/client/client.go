@@ -67,7 +67,9 @@ func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
 		opt(options)
 	}
 
-	var dialOptions []grpc.DialOption
+	// Skips a DNS lookup for settings Conductor doesn't publish. It can stall
+	// the first call for seconds when the DNS server is slow.
+	dialOptions := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 
 	// Configure TLS if enabled
 	if options.tlsConfig != nil && options.tlsConfig.enabled {

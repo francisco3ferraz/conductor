@@ -38,6 +38,9 @@ func (p *ConnPool) Get(addr string) (*grpc.ClientConn, error) {
 	redial.MaxDelay = 2 * time.Second
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(p.creds),
+		// Skips a DNS lookup for settings we don't publish. It can stall the
+		// first call for seconds when the DNS server is slow.
+		grpc.WithDisableServiceConfig(),
 		grpc.WithConnectParams(grpc.ConnectParams{Backoff: redial, MinConnectTimeout: 20 * time.Second}),
 	)
 	if err != nil {

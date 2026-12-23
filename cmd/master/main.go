@@ -159,11 +159,12 @@ func main() {
 			zap.String("join_addr", cfg.Cluster.JoinAddr),
 		)
 
-		conn, err := grpc.NewClient(cfg.Cluster.JoinAddr, grpc.WithTransportCredentials(peerCreds))
+		conns := rpc.NewConnPool(peerCreds)
+		defer conns.Close()
+		conn, err := conns.Get(cfg.Cluster.JoinAddr)
 		if err != nil {
 			logger.Fatal("Failed to connect to cluster", zap.Error(err))
 		}
-		defer conn.Close()
 
 		client := proto.NewMasterServiceClient(conn)
 

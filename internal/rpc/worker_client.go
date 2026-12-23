@@ -58,7 +58,8 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 		return nil, fmt.Errorf("no master addresses: set MASTER_ADDRS")
 	}
 
-	var dialOpts []grpc.DialOption
+	// Skips a slow DNS lookup, as in ConnPool.
+	dialOpts := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 	if tlsCreds != nil {
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(tlsCreds))
 		logger.Info("Using TLS for master connection")

@@ -48,3 +48,36 @@ func TestConnPoolReachesRestartedPeer(t *testing.T) {
 	assert.Same(t, conn, again)
 	assert.Eventually(t, func() bool { return call() == nil }, 5*time.Second, 50*time.Millisecond)
 }
+
+// localhost comes from /etc/hosts, so no call to it needs the DNS server.
+func TestCallsDoNotWaitForDNS(t *testing.T) {
+	original := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = original })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	_, port, err := net.SplitHostPort(serve(t, &fakeMaster{leader: true}))
+	require.NoError(t, err)
+	addr := net.JoinHostPort("localhost", port)
+
+	t.Run("between masters", func(t *testing.T) {
+		pool := NewConnPool(insecure.NewCredentials())
+		t.Cleanup(func() { assert.NoError(t, pool.Close()) })
+		conn, err := pool.Get(addr)
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_, err = proto.NewMasterServiceClient(conn).RegisterWorker(ctx, &proto.RegisterWorkerRequest{WorkerId: "worker-1"})
+
+		assert.NoError(t, err)
+	})
+	t.Run("from a worker", func(t *testing.T) {
+		c := newTestClient(t, addr)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		assert.NoError(t, c.Register(ctx))
+	})
+}
