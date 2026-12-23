@@ -86,6 +86,7 @@ func TestPushThatTimedOutButArrivedIsReplacedByTheNextAttempt(t *testing.T) {
 		resp, err := deliver()
 		if pushes++; pushes == 1 {
 			<-ctx.Done()
+			return nil, ctx.Err()
 		}
 		return resp, err
 	}})
@@ -113,10 +114,11 @@ func TestPushThatTimedOutButStartedKeepsRunning(t *testing.T) {
 	s.logger = zap.New(core)
 	var id string
 	id, queue := submitToRealWorker(t, s, &slowNetwork{carry: func(ctx context.Context, deliver func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error) {
-		resp, err := deliver()
+		_, err := deliver()
+		assert.NoError(t, err)
 		s.RecordWorkerHeartbeat("worker-2", 1, attempts(id, 1), attempts(id, 1))
 		<-ctx.Done()
-		return resp, err
+		return nil, ctx.Err()
 	}})
 
 	s.schedulePendingJobs(context.Background())
