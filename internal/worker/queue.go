@@ -24,8 +24,6 @@ type queuedJob struct {
 	ctx context.Context
 }
 
-// jobHeap puts the highest priority first, and the oldest job among equals. It
-// implements heap.Interface.
 type jobHeap []*queuedJob
 
 func (h jobHeap) Len() int { return len(h) }
@@ -145,9 +143,8 @@ func (jq *JobQueue) Stop() {
 	jq.logger.Info("Job queue stopped")
 }
 
-// Enqueue adds a job to the priority queue and cancels its earlier attempts. The
-// worker can still hold one if its push timed out at the master but arrived. For
-// the same reason pushes can arrive out of order, so an older attempt is refused.
+// Enqueue adds a job to the priority queue and cancels its earlier attempts. An
+// attempt older than one already held is refused.
 func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) error {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()

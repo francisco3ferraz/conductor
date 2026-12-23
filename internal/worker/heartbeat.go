@@ -17,9 +17,6 @@ type heartbeatSender struct {
 	logger    *zap.Logger
 }
 
-// newHeartbeatSender takes heartbeat, which delivers one heartbeat to the
-// leader, held, which lists the attempts the worker holds, and running, which
-// lists those that have started.
 func newHeartbeatSender(
 	workerID string,
 	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error,
@@ -64,8 +61,6 @@ func (h *heartbeatSender) start(ctx context.Context) {
 
 func (h *heartbeatSender) send(ctx context.Context) error {
 	held := h.held()
-	// A held job occupies one of the worker's slots whether it is queued,
-	// running or waiting to deliver its result.
 	active := int32(len(held))
 
 	err := h.heartbeat(ctx, &proto.HeartbeatRequest{

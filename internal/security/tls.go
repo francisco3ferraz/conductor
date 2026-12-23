@@ -29,7 +29,6 @@ func NewCertManager(cfg config.TLSConfig, logger *zap.Logger) *CertManager {
 	return &CertManager{config: cfg, logger: logger}
 }
 
-// load reads this node's certificate and the CAs it trusts.
 func (cm *CertManager) load() (tls.Certificate, *x509.CertPool, error) {
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		cm.logger.Info("Auto-generating self-signed certificates for development")
@@ -187,7 +186,6 @@ func (cm *CertManager) LoadRaftTLSConfig() (*tls.Config, error) {
 		return nil, err
 	}
 
-	// No ServerName: tls.Dial checks each peer against the host it dials.
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		ClientCAs:    certPool,

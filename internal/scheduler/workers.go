@@ -20,7 +20,6 @@ const (
 )
 
 // workerLoad is what the leader learns about a worker from its heartbeats.
-// Which workers exist, and where, comes only from the replicated state.
 type workerLoad struct {
 	// lastHeartbeat starts as the time this leader began waiting for one.
 	lastHeartbeat time.Time
@@ -56,8 +55,7 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 	return nil
 }
 
-// RecordWorkerHeartbeat returns the held attempts that are over. The worker can
-// hold one when it was removed while paused, or when a cancel did not reach it.
+// RecordWorkerHeartbeat returns the held attempts that are over.
 func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt) {
 	if !s.leading() {
 		return nil // takeLeadership is about to discard all loads
@@ -108,8 +106,6 @@ func (s *Scheduler) availableWorkers() []*candidate {
 	return available
 }
 
-// watchWorkers has its own goroutine because the scheduling loop can block for
-// seconds pushing a job to the very worker that must be removed.
 func (s *Scheduler) watchWorkers(ctx context.Context) {
 	ticker := time.NewTicker(silenceCheckInterval)
 	defer ticker.Stop()
@@ -148,9 +144,8 @@ func (s *Scheduler) removeSilentWorkers(now time.Time) {
 	}
 }
 
-// silence returns how long a worker has been silent. A worker this leader has
-// no heartbeat time for, such as one inherited from the previous leader, is
-// counted from now, so it gets a full timeout.
+// silence returns how long a worker has been silent, counted from now if this
+// leader has no heartbeat time for it.
 func (s *Scheduler) silence(workerID string, now time.Time) time.Duration {
 	s.loadsMu.Lock()
 	defer s.loadsMu.Unlock()

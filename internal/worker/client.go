@@ -56,7 +56,6 @@ func NewClient(workerID string, masterAddrs []string, advertiseAddr string, maxJ
 		return nil, fmt.Errorf("no master addresses: set MASTER_ADDRS")
 	}
 
-	// Skips a slow DNS lookup, as in rpc.ConnPool.
 	dialOpts := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 	if tlsCreds != nil {
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(tlsCreds))
@@ -101,10 +100,7 @@ func (w *Client) Register(ctx context.Context) error {
 }
 
 // StartHeartbeat sends a heartbeat to the leader every interval until ctx
-// ends. Each one lists the attempts jobs holds, so the leader can re-queue jobs
-// it assigned here that never arrived, and the ones it is running, so the
-// leader can record them as running. Attempts the leader says are over are
-// cancelled.
+// ends. Attempts the leader says are over are cancelled.
 func (w *Client) StartHeartbeat(ctx context.Context, interval time.Duration, jobs *JobQueue) {
 	w.heartbeats(interval, jobs).start(ctx)
 }
@@ -167,8 +163,6 @@ func (w *Client) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest)
 	err = w.call(ctx, "heartbeat", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
 		resp, err := c.Heartbeat(ctx, req)
 		if status.Code(err) == codes.NotFound {
-			// The leader removed this worker while it was silent, for example
-			// paused, and will not give it jobs until it registers again.
 			w.logger.Warn("Leader no longer lists this worker, registering again")
 			if r, err := w.register(ctx, c); err != nil || r.notLeader {
 				return r, err

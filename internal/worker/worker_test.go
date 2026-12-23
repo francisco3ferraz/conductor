@@ -44,8 +44,6 @@ func TestExecutor_RunsEachType(t *testing.T) {
 	}
 }
 
-// Scraping fails one time in ten, so in 300 runs both outcomes are certain
-// enough: missing one has a chance of 0.9^300, about 2 in 10^14.
 func TestExecutor_WebScrapingSucceedsOrTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var succeeded, failed int

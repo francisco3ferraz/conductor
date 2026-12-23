@@ -74,7 +74,6 @@ func serve(t *testing.T, m proto.MasterServiceServer) string {
 	return l.Addr().String()
 }
 
-// deadAddr returns an address nothing listens on.
 func deadAddr(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")

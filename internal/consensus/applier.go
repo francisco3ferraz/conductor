@@ -90,7 +90,6 @@ func (a *Applier) RegisterWorker(worker *WorkerInfo) error {
 	return a.apply(commandRegisterWorker, registerWorkerPayload{Worker: worker})
 }
 
-// SetLeader announces the leader's gRPC address, which Raft does not know.
 func (a *Applier) SetLeader(nodeID, grpcAddr string) error {
 	return a.apply(commandSetLeader, setLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
 }

@@ -79,7 +79,7 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 }
 
 // ObserveCluster registers gauges that read the node's state when Prometheus
-// scrapes. A hand-kept gauge would drift with every transition it missed.
+// scrapes.
 func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), isLeader func() bool) {
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,
