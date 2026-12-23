@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -40,7 +40,7 @@ func newLeaderMaster(t *testing.T) (*Server, *consensus.FSM) {
 // waits to be added to one.
 func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 	t.Helper()
-	fsm := consensus.NewFSM(metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test"), zap.NewNop())
+	fsm := consensus.NewFSM(metrics.New(prometheus.NewRegistry(), "test"), zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            nodeID,
 		BindAddr:          raftAddr,
@@ -180,8 +180,8 @@ type fakeScheduler struct {
 }
 
 func (f *fakeScheduler) RegisterWorker(string, string, int) error { return nil }
-func (f *fakeScheduler) GetWorkerCount() int                      { return f.workers }
-func (f *fakeScheduler) GetPendingJobCount() int                  { return f.pending }
+func (f *fakeScheduler) WorkerCount() int                         { return f.workers }
+func (f *fakeScheduler) PendingJobCount() int                     { return f.pending }
 func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, workerID, _ string) error {
 	return f.onCancel(id, workerID)
 }

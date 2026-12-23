@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/security"
@@ -115,7 +115,7 @@ func main() {
 
 	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue)
 
-	grpcServer := grpc.NewServer(append(serverOpts, rpc.GetServerInterceptors(logger)...)...)
+	grpcServer := grpc.NewServer(append(serverOpts, rpc.ServerInterceptors(logger))...)
 	workerSvc := worker.NewServer(jobQueue, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 

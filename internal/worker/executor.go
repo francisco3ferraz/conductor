@@ -86,9 +86,8 @@ func (e *Executor) executeWebScraping(ctx context.Context, j *job.Job) *job.Resu
 		if rand.Float32() < 0.9 {
 			output := fmt.Sprintf("Scraped data from: %s (worker: %s)", string(j.Payload), e.workerID)
 			return job.NewResult([]byte(output), processingTime)
-		} else {
-			return job.NewErrorResult(fmt.Errorf("scraping failed: timeout"), processingTime)
 		}
+		return job.NewErrorResult(fmt.Errorf("scraping failed: timeout"), processingTime)
 	case <-ctx.Done():
 		return job.NewErrorResult(ctx.Err(), processingTime)
 	}

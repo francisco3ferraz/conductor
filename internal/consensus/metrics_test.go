@@ -16,7 +16,7 @@ import (
 // including cancel, retry and dead-lettering.
 func TestJobGaugesMatchJobStates(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	m := metrics.NewMetricsWithRegistry(reg, "test")
+	m := metrics.New(reg, "test")
 	fsm := NewFSM(m, zap.NewNop())
 	m.ObserveCluster(fsm.JobCounts, func() bool { return true })
 

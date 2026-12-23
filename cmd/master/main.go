@@ -20,6 +20,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/scheduler"
 	"github.com/francisco3ferraz/conductor/internal/security"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -54,7 +55,7 @@ func main() {
 		zap.String("profile", string(cfg.Profile)),
 	)
 
-	m := metrics.NewMetrics("conductor")
+	m := metrics.New(prometheus.DefaultRegisterer, "conductor")
 	logger.Info("Prometheus metrics initialized")
 
 	fsm := consensus.NewFSM(m, logger)
@@ -186,9 +187,10 @@ func main() {
 		logger.Info("Leader elected", zap.String("leader", raftNode.Leader()))
 	}
 
-	grpcOpts := rpc.GetServerInterceptors(logger)
-
-	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()))
+	grpcOpts := []grpc.ServerOption{
+		rpc.ServerInterceptors(logger),
+		grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()),
+	}
 
 	if cfg.Security.TLS.Enabled {
 		creds, err := certManager.LoadOrGenerateServerTLS()
@@ -201,9 +203,7 @@ func main() {
 		logger.Warn("gRPC TLS DISABLED - NOT FOR PRODUCTION")
 	}
 
-	sched := scheduler.NewScheduler(raftNode, fsm, cfg, peerCreds, m, logger)
-
-	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
+	sched := scheduler.New(raftNode, fsm, cfg, peerCreds, m, logger)
 
 	grpcServer := grpc.NewServer(grpcOpts...)
 	masterSvc := master.NewServer(raftNode, fsm, sched, cfg, peerCreds, logger)
@@ -320,7 +320,7 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
-		status := map[string]interface{}{
+		status := map[string]any{
 			"state":  raftNode.State().String(),
 			"leader": raftNode.Leader(),
 		}
@@ -348,16 +348,5 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 			logger.Error("Failed to encode cluster status", zap.Error(err))
 			w.WriteHeader(http.StatusInternalServerError)
 		}
-	}
-}
-
-func getSchedulingPolicy(policyName string) scheduler.SchedulingPolicy {
-	switch policyName {
-	case "round-robin":
-		return scheduler.NewRoundRobinPolicy()
-	case "least-loaded":
-		return scheduler.NewLeastLoadedPolicy()
-	default:
-		panic(fmt.Sprintf("unknown scheduling policy %q passed validation", policyName))
 	}
 }

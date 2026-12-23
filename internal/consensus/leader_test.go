@@ -14,7 +14,7 @@ import (
 )
 
 func newFSM() *FSM {
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
+	m := metrics.New(prometheus.NewRegistry(), "test")
 	return NewFSM(m, zap.NewNop())
 }
 

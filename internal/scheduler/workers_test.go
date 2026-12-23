@@ -117,7 +117,7 @@ func TestFullWorkerIsNotAvailable(t *testing.T) {
 
 	require.Len(t, available, 1)
 	assert.Equal(t, "worker-2", available[0].ID)
-	assert.Equal(t, 9, available[0].ActiveJobs)
+	assert.Equal(t, 9, available[0].activeJobs)
 }
 
 func TestWorkerLoadIsKnownOnlyToTheLeader(t *testing.T) {

@@ -29,8 +29,8 @@ type Scheduler interface {
 	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
 	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
 	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
-	GetWorkerCount() int
-	GetPendingJobCount() int
+	WorkerCount() int
+	PendingJobCount() int
 }
 
 // workerStatusActive is the only status: a worker that goes silent is removed.
@@ -76,10 +76,10 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	if s.scheduler.GetWorkerCount() == 0 {
+	if s.scheduler.WorkerCount() == 0 {
 		return nil, status.Error(codes.Unavailable, "no workers available")
 	}
-	pending, limit := s.scheduler.GetPendingJobCount(), s.cfg.Scheduler.MaxPendingJobs
+	pending, limit := s.scheduler.PendingJobCount(), s.cfg.Scheduler.MaxPendingJobs
 	if limit > 0 && pending >= limit {
 		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit reached (%d/%d)", pending, limit)
 	}

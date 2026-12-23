@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -8,39 +9,44 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 )
 
-// Worker is a registered worker with the load it last reported.
-type Worker struct {
+// candidate is a worker with a free slot, and the load it last reported.
+type candidate struct {
 	*consensus.WorkerInfo
-	ActiveJobs int
+	activeJobs int
 }
 
-type SchedulingPolicy interface {
-	// SelectWorker returns nil if there are no workers.
-	SelectWorker(job *job.Job, workers []*Worker) *Worker
-	Name() string
+type policy interface {
+	// selectWorker returns nil if there are no workers.
+	selectWorker(j *job.Job, workers []*candidate) *candidate
+	name() string
 }
 
-// RoundRobinPolicy takes workers in the order of their IDs. It remembers an ID
-// and not a position, because full workers are missing from the list.
-type RoundRobinPolicy struct {
+func newPolicy(name string) policy {
+	switch name {
+	case "round-robin":
+		return &roundRobin{}
+	case "least-loaded":
+		return leastLoaded{}
+	default:
+		panic(fmt.Sprintf("unknown scheduling policy %q passed validation", name))
+	}
+}
+
+// roundRobin takes workers in the order of their IDs. It remembers an ID and
+// not a position, because full workers are missing from the list.
+type roundRobin struct {
 	lastID string
 }
 
-func NewRoundRobinPolicy() *RoundRobinPolicy {
-	return &RoundRobinPolicy{}
-}
+func (p *roundRobin) name() string { return "round-robin" }
 
-func (p *RoundRobinPolicy) Name() string {
-	return "round-robin"
-}
-
-func (p *RoundRobinPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
+func (p *roundRobin) selectWorker(_ *job.Job, workers []*candidate) *candidate {
 	if len(workers) == 0 {
 		return nil
 	}
 
-	slices.SortFunc(workers, func(a, b *Worker) int { return strings.Compare(a.ID, b.ID) })
-	next := slices.IndexFunc(workers, func(w *Worker) bool { return w.ID > p.lastID })
+	slices.SortFunc(workers, func(a, b *candidate) int { return strings.Compare(a.ID, b.ID) })
+	next := slices.IndexFunc(workers, func(w *candidate) bool { return w.ID > p.lastID })
 	if next < 0 {
 		next = 0
 	}
@@ -48,27 +54,20 @@ func (p *RoundRobinPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
 	return workers[next]
 }
 
-type LeastLoadedPolicy struct{}
+type leastLoaded struct{}
 
-func NewLeastLoadedPolicy() *LeastLoadedPolicy {
-	return &LeastLoadedPolicy{}
-}
+func (leastLoaded) name() string { return "least-loaded" }
 
-func (p *LeastLoadedPolicy) Name() string {
-	return "least-loaded"
-}
-
-func (p *LeastLoadedPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
+func (leastLoaded) selectWorker(_ *job.Job, workers []*candidate) *candidate {
 	if len(workers) == 0 {
 		return nil
 	}
 
-	minWorker := workers[0]
+	least := workers[0]
 	for _, w := range workers[1:] {
-		if w.ActiveJobs < minWorker.ActiveJobs {
-			minWorker = w
+		if w.activeJobs < least.activeJobs {
+			least = w
 		}
 	}
-
-	return minWorker
+	return least
 }

@@ -28,8 +28,7 @@ type Scheduler struct {
 	logger   *zap.Logger
 	cfg      *config.Config
 
-	policy SchedulingPolicy
-	mu     sync.RWMutex
+	policy policy
 
 	workerConns *rpc.ConnPool
 
@@ -44,15 +43,15 @@ type Scheduler struct {
 	stopCh chan struct{}
 }
 
-// NewScheduler uses workerCreds for the calls that push and cancel jobs on workers.
-func NewScheduler(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
+// New uses workerCreds for the calls that push and cancel jobs on workers.
+func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
 	return &Scheduler{
 		raftNode:    raftNode,
 		fsm:         fsm,
 		applier:     consensus.NewApplier(raftNode, cfg.Raft.ApplyTimeout),
 		logger:      logger,
 		cfg:         cfg,
-		policy:      NewLeastLoadedPolicy(),
+		policy:      newPolicy(cfg.Scheduler.SchedulingPolicy),
 		workerConns: rpc.NewConnPool(workerCreds),
 		metrics:     metrics,
 		loads:       make(map[string]workerLoad),
@@ -69,7 +68,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.watchLeadership(ctx)
 	go s.watchWorkers(ctx)
 
-	s.logger.Info("Scheduler started")
+	s.logger.Info("Scheduler started", zap.String("policy", s.policy.name()))
 
 	for {
 		select {
@@ -183,7 +182,7 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 				)
 				continue
 			}
-			if err := s.cancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "timeout"); err != nil {
+			if err := s.CancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "timeout"); err != nil {
 				s.logger.Error("Failed to cancel job on worker",
 					zap.String("job_id", j.ID),
 					zap.String("worker_id", j.AssignedTo),
@@ -207,30 +206,26 @@ func (s *Scheduler) deleteOldJobs(now time.Time) {
 func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 	jobs := s.fsm.ListJobs()
 
-	queue := NewJobQueue()
+	var queue jobQueue
 	for _, j := range jobs {
 		if j.Status == job.StatusPending {
-			queue.Enqueue(j)
+			queue.enqueue(j)
 		}
 	}
 
-	if queue.IsEmpty() {
+	if queue.size() == 0 {
 		return
 	}
 
-	s.logger.Debug("Scheduling pending jobs", zap.Int("count", queue.Size()))
+	s.logger.Debug("Scheduling pending jobs", zap.Int("count", queue.size()))
 
-	for !queue.IsEmpty() {
-		j := queue.Dequeue()
-
-		s.mu.RLock()
-		policy := s.policy
-		s.mu.RUnlock()
+	for queue.size() > 0 {
+		j := queue.dequeue()
 
 		start := time.Now()
 		// Read again for each job: the last one took a slot, and a push can
 		// block long enough for its worker to be removed.
-		worker := policy.SelectWorker(j, s.availableWorkers())
+		worker := s.policy.selectWorker(j, s.availableWorkers())
 		if worker == nil {
 			s.logger.Debug("No available workers")
 			break
@@ -244,7 +239,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
 			)
-			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "raft_error").Inc()
+			s.metrics.SchedulingAttempts.WithLabelValues(s.policy.name(), "raft_error").Inc()
 			s.metrics.AssignmentFailures.WithLabelValues("raft_error").Inc()
 			continue
 		}
@@ -256,7 +251,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				zap.Error(err),
 			)
 
-			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "send_error").Inc()
+			s.metrics.SchedulingAttempts.WithLabelValues(s.policy.name(), "send_error").Inc()
 			s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
 
 			err := s.applier.UnassignJob(assigned.AttemptID())
@@ -273,7 +268,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			continue
 		}
 
-		s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "success").Inc()
+		s.metrics.SchedulingAttempts.WithLabelValues(s.policy.name(), "success").Inc()
 		s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
 
 		// The worker's next heartbeat corrects this; until then later jobs in
@@ -292,7 +287,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 
 		// A cancel that reached the worker before the push found nothing to stop.
 		if s.attemptEnded(assigned.AttemptID()) {
-			if err := s.cancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
+			if err := s.CancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
 				s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
 			}
 		}
@@ -312,18 +307,6 @@ func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
 	}
 	active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
 	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && !active
-}
-
-func (s *Scheduler) CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error {
-	return s.cancelJobOnWorker(ctx, id, workerID, reason)
-}
-
-func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.policy = policy
-	s.logger.Info("Scheduling policy updated", zap.String("policy", policy.Name()))
 }
 
 // recordStarts moves the jobs a worker reports running from assigned to
@@ -411,11 +394,11 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 	s.loadsMu.Unlock()
 }
 
-func (s *Scheduler) GetWorkerCount() int {
+func (s *Scheduler) WorkerCount() int {
 	return len(s.fsm.ListWorkers())
 }
 
-func (s *Scheduler) GetPendingJobCount() int {
+func (s *Scheduler) PendingJobCount() int {
 	jobs := s.fsm.ListJobs()
 	count := 0
 	for _, j := range jobs {

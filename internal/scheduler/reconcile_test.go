@@ -26,7 +26,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
+	m := metrics.New(prometheus.NewRegistry(), "test")
 	fsm := consensus.NewFSM(m, zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
@@ -48,7 +48,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	cfg.Raft.ApplyTimeout = time.Second
 	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
 	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
-	s := NewScheduler(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s := New(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
 	s.takeLeadership(context.Background())
 
 	for _, id := range []string{"worker-1", "worker-2"} {

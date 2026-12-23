@@ -16,6 +16,7 @@ func testConfig() *config.Config {
 		Scheduler: config.SchedulerConfig{
 			AssignmentTimeout: 5 * time.Second,
 			JobRetention:      24 * time.Hour,
+			SchedulingPolicy:  "least-loaded",
 		},
 		Worker: config.WorkerConfig{
 			HeartbeatTimeout: 10 * time.Second,

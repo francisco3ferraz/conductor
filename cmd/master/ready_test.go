@@ -24,7 +24,7 @@ func raftNode(t *testing.T, bootstrap bool) *consensus.RaftNode {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 
-	fsm := consensus.NewFSM(metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test"), zap.NewNop())
+	fsm := consensus.NewFSM(metrics.New(prometheus.NewRegistry(), "test"), zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,

@@ -6,28 +6,28 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 )
 
-// JobHeap puts the highest priority first, and the oldest job among equals. It
+// jobHeap puts the highest priority first, and the oldest job among equals. It
 // implements heap.Interface.
-type JobHeap []*job.Job
+type jobHeap []*job.Job
 
-func (h JobHeap) Len() int { return len(h) }
+func (h jobHeap) Len() int { return len(h) }
 
-func (h JobHeap) Less(i, j int) bool {
+func (h jobHeap) Less(i, j int) bool {
 	if h[i].Priority != h[j].Priority {
 		return h[i].Priority > h[j].Priority
 	}
 	return h[i].CreatedAt.Before(h[j].CreatedAt)
 }
 
-func (h JobHeap) Swap(i, j int) {
+func (h jobHeap) Swap(i, j int) {
 	h[i], h[j] = h[j], h[i]
 }
 
-func (h *JobHeap) Push(x interface{}) {
+func (h *jobHeap) Push(x any) {
 	*h = append(*h, x.(*job.Job))
 }
 
-func (h *JobHeap) Pop() interface{} {
+func (h *jobHeap) Pop() any {
 	old := *h
 	n := len(old)
 	item := old[n-1]
@@ -36,34 +36,20 @@ func (h *JobHeap) Pop() interface{} {
 	return item
 }
 
-type JobQueue struct {
-	heap JobHeap
+// jobQueue is ready to use as its zero value.
+type jobQueue struct {
+	heap jobHeap
 }
 
-func NewJobQueue() *JobQueue {
-	q := &JobQueue{
-		heap: make(JobHeap, 0),
-	}
-	heap.Init(&q.heap)
-	return q
-}
-
-func (q *JobQueue) Enqueue(j *job.Job) {
+func (q *jobQueue) enqueue(j *job.Job) {
 	heap.Push(&q.heap, j)
 }
 
-// Dequeue returns nil if the queue is empty.
-func (q *JobQueue) Dequeue() *job.Job {
-	if q.heap.Len() == 0 {
-		return nil
-	}
+// dequeue panics if the queue is empty.
+func (q *jobQueue) dequeue() *job.Job {
 	return heap.Pop(&q.heap).(*job.Job)
 }
 
-func (q *JobQueue) Size() int {
+func (q *jobQueue) size() int {
 	return q.heap.Len()
-}
-
-func (q *JobQueue) IsEmpty() bool {
-	return q.heap.Len() == 0
 }
