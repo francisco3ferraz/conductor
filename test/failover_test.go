@@ -314,8 +314,13 @@ func health(m *master) (*proto.GetClusterHealthResponse, error) {
 	return healthWith(m, creds)
 }
 
+// dial skips a DNS lookup that can stall for longer than health waits.
+func dial(m *master, creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
+	return grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(creds), grpc.WithDisableServiceConfig())
+}
+
 func healthWith(m *master, creds credentials.TransportCredentials) (*proto.GetClusterHealthResponse, error) {
-	conn, err := grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(creds))
+	conn, err := dial(m, creds)
 	if err != nil {
 		return nil, err
 	}
