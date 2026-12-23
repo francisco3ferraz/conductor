@@ -169,30 +169,8 @@ func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatus
 		return nil, fmt.Errorf("job not found: %w", err)
 	}
 
-	// Convert to proto Job
-	pbJob := &proto.Job{
-		Id:             j.ID,
-		Type:           j.Type.String(),
-		Payload:        j.Payload,
-		Priority:       int32(j.Priority),
-		Status:         j.Status.String(),
-		AssignedTo:     j.AssignedTo,
-		CreatedAt:      timestamppb.New(j.CreatedAt),
-		RetryCount:     int32(j.RetryCount),
-		MaxRetries:     int32(j.MaxRetries),
-		ErrorMessage:   j.ErrorMessage,
-		TimeoutSeconds: j.TimeoutSeconds,
-	}
-
-	// Add timestamps if set
-	if !j.StartedAt.IsZero() {
-		pbJob.StartedAt = timestamppb.New(j.StartedAt)
-	}
-	if !j.CompletedAt.IsZero() {
-		pbJob.CompletedAt = timestamppb.New(j.CompletedAt)
-	}
-
-	// Add result if completed
+	pbJob := jobToProto(j)
+	pbJob.TimeoutSeconds = j.TimeoutSeconds
 	if j.Result != nil {
 		pbJob.Result = &proto.JobResult{
 			Success:    j.Result.Success,
@@ -226,27 +204,7 @@ func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest)
 			continue
 		}
 
-		pbJob := &proto.Job{
-			Id:           j.ID,
-			Type:         j.Type.String(),
-			Payload:      j.Payload,
-			Priority:     int32(j.Priority),
-			Status:       j.Status.String(),
-			AssignedTo:   j.AssignedTo,
-			CreatedAt:    timestamppb.New(j.CreatedAt),
-			RetryCount:   int32(j.RetryCount),
-			MaxRetries:   int32(j.MaxRetries),
-			ErrorMessage: j.ErrorMessage,
-		}
-
-		if !j.StartedAt.IsZero() {
-			pbJob.StartedAt = timestamppb.New(j.StartedAt)
-		}
-		if !j.CompletedAt.IsZero() {
-			pbJob.CompletedAt = timestamppb.New(j.CompletedAt)
-		}
-
-		pbJobs = append(pbJobs, pbJob)
+		pbJobs = append(pbJobs, jobToProto(j))
 	}
 
 	// Simple pagination
@@ -507,8 +465,9 @@ func (s *MasterServer) Shutdown() error {
 	return nil
 }
 
-// jobToProto converts a job.Job to proto.Job
-func (s *MasterServer) jobToProto(j *job.Job) *proto.Job {
+// jobToProto converts a job.Job to proto.Job, without its timeout and result:
+// only GetJobStatus returns those.
+func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
 		Id:           j.ID,
 		Type:         j.Type.String(),
@@ -565,7 +524,7 @@ func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (
 	// Convert jobs to proto format
 	protoJobs := make([]*proto.Job, 0, end-start)
 	for i := start; i < end; i++ {
-		protoJobs = append(protoJobs, s.jobToProto(dlqJobs[i]))
+		protoJobs = append(protoJobs, jobToProto(dlqJobs[i]))
 	}
 
 	return &proto.ListDLQResponse{
