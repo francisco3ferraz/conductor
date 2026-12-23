@@ -106,14 +106,25 @@ func (w *Client) Register(ctx context.Context) error {
 // leader can record them as running. Attempts the leader says are over are
 // cancelled.
 func (w *Client) StartHeartbeat(ctx context.Context, interval time.Duration, jobs *JobQueue) {
+	w.heartbeats(interval, jobs).start(ctx)
+}
+
+// Heartbeat sends one heartbeat now. After jobs.StopAccepting it tells the
+// leader to push no more jobs here, sooner than the next regular one would.
+func (w *Client) Heartbeat(ctx context.Context, jobs *JobQueue) error {
+	return w.heartbeats(0, jobs).send(ctx)
+}
+
+func (w *Client) heartbeats(interval time.Duration, jobs *JobQueue) *heartbeatSender {
 	heartbeat := func(ctx context.Context, req *proto.HeartbeatRequest) error {
+		req.Stats.ActiveJobs = int32(jobs.load())
 		ended, err := w.sendHeartbeat(ctx, req)
 		for _, a := range ended {
 			jobs.Cancel(job.AttemptID{JobID: a.JobId, Attempt: a.Attempt})
 		}
 		return err
 	}
-	newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger).start(ctx)
+	return newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger)
 }
 
 // ReportResult keeps trying across leader changes until ctx ends, because

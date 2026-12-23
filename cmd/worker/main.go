@@ -144,16 +144,22 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	<-sigChan
 	logger.Info("Shutting down worker node...")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
+	jobsCtx, cancelJobs := context.WithTimeout(context.Background(), cfg.Worker.ShutdownDelay)
+	defer cancelJobs()
+	jobQueue.StopAccepting()
+	announceCtx, cancelAnnounce := context.WithTimeout(jobsCtx, 5*time.Second)
+	defer cancelAnnounce()
+	if err := workerClient.Heartbeat(announceCtx, jobQueue); err != nil {
+		logger.Error("Failed to tell the leader that this worker is stopping", zap.Error(err))
+	}
+	logger.Info("Waiting for held jobs", zap.Duration("at_most", cfg.Worker.ShutdownDelay))
+	// Heartbeats go on meanwhile, or the leader would give these jobs away.
+	jobQueue.Shutdown(jobsCtx)
 	heartbeatCancel()
-	logger.Info("Stopped heartbeat - no new jobs will be assigned")
 
-	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", cfg.Worker.ShutdownDelay))
-	time.Sleep(cfg.Worker.ShutdownDelay)
-
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelHTTP()
+	if err := httpServer.Shutdown(httpCtx); err != nil {
 		logger.Error("HTTP server shutdown error", zap.Error(err))
 	}
 

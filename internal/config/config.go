@@ -90,7 +90,7 @@ type WorkerConfig struct {
 	HeartbeatInterval time.Duration `mapstructure:"heartbeat_interval"`
 	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"` // Read by the leader, which removes workers silent for this long
 	MaxConcurrentJobs int           `mapstructure:"max_concurrent_jobs"`
-	ShutdownDelay     time.Duration `mapstructure:"shutdown_delay"` // How long running jobs get to finish on shutdown
+	ShutdownDelay     time.Duration `mapstructure:"shutdown_delay"` // How long held jobs get to finish on shutdown, before they are cancelled
 	HTTPPort          int           `mapstructure:"http_port"`
 }
 
@@ -278,7 +278,9 @@ func setCommonDefaults(v *viper.Viper) {
 
 	v.SetDefault("worker.heartbeat_interval", "3s")
 	v.SetDefault("worker.heartbeat_timeout", "10s")
-	v.SetDefault("worker.shutdown_delay", "2s")
+	// With the 5s for reporting cancelled jobs, under the 30s that Kubernetes
+	// waits before it kills a process.
+	v.SetDefault("worker.shutdown_delay", "20s")
 	v.SetDefault("worker.http_port", 8081)
 
 	v.SetDefault("scheduler.scheduling_policy", "least-loaded")

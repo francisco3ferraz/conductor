@@ -134,6 +134,49 @@ func TestWorkerFailover(t *testing.T) {
 	}
 }
 
+// TestStoppingWorkerDeliversItsResult asks the worker running a job to stop.
+// That attempt must complete, and a job submitted meanwhile must go straight to
+// the other worker.
+func TestStoppingWorkerDeliversItsResult(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and two workers")
+	}
+	t.Setenv("WORKER_HEARTBEAT_INTERVAL", "500ms") // tells the leader that the job is running
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	m := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{m}, 15*time.Second)
+
+	workers := map[string]*exec.Cmd{
+		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil),
+		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr, freePort(t), nil),
+	}
+	waitForWorkers(t, m, 2, 15*time.Second)
+
+	// data_analysis runs 3-5s, long enough to stop its worker mid-job. An
+	// assigned job may not have reached its worker yet, which would refuse it.
+	id := submit(t, m, "data_analysis")
+	stopping := waitForStatus(t, m, id, "running", 10*time.Second)
+	if err := workers[stopping].Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // the leader has heard that the worker is stopping
+	during := submit(t, m, "image_processing")
+
+	j := waitForTerminal(t, m, id, 30*time.Second)
+	if j.Status != "completed" || j.AssignedTo != stopping || j.Attempt != 1 {
+		t.Errorf("job %s ended %q on %s in attempt %d, want \"completed\" on %s in attempt 1", id, j.Status, j.AssignedTo, j.Attempt, stopping)
+	}
+	j = waitForTerminal(t, m, during, 30*time.Second)
+	if j.Status != "completed" || j.AssignedTo == stopping || j.Attempt != 1 {
+		t.Errorf("job %s ended %q on %s in attempt %d, want \"completed\" on the other worker in attempt 1", during, j.Status, j.AssignedTo, j.Attempt)
+	}
+	if err := workers[stopping].Wait(); err != nil {
+		t.Errorf("stopped worker: %v", err)
+	}
+}
+
 // TestPausedWorkerGetsWorkAgain suspends the only worker until the leader
 // removes it, then resumes it: it must register again by itself and run a job.
 func TestPausedWorkerGetsWorkAgain(t *testing.T) {
@@ -414,6 +457,12 @@ func submit(t *testing.T, m *master, jobType string) string {
 // waitForAssignment returns the worker a job is assigned to once it is.
 func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
 	t.Helper()
+	return waitForStatus(t, m, jobID, "assigned", timeout)
+}
+
+// waitForStatus returns the worker a job is assigned to once it has the status.
+func waitForStatus(t *testing.T, m *master, jobID, want string, timeout time.Duration) string {
+	t.Helper()
 	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
@@ -424,12 +473,12 @@ func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Durat
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		j, err := c.GetJobStatus(ctx, jobID)
 		cancel()
-		if err == nil && j.Status == "assigned" {
+		if err == nil && j.Status == want {
 			return j.AssignedTo
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("job %s not assigned after %v", jobID, timeout)
+	t.Fatalf("job %s not %s after %v", jobID, want, timeout)
 	return ""
 }
 

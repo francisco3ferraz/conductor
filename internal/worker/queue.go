@@ -4,6 +4,7 @@ package worker
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -63,30 +64,33 @@ type JobQueue struct {
 	queue    jobHeap
 	held     map[job.AttemptID]struct{}   // from enqueue until the result is delivered
 	running  map[job.AttemptID]*execution // the held attempts that have started executing
+	stopping bool                         // no new jobs are taken
 	mu       sync.Mutex
-	notEmpty *sync.Cond
+	wake     *sync.Cond // a job was queued, or stopping was set
 	executor *Executor
 	reporter ResultReporter
 	logger   *zap.Logger
-	ctx      context.Context
-	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	workers  int // how many jobs run at once
+
+	jobsCtx       context.Context // ends every job
+	cancelJobs    context.CancelFunc
+	reportsCtx    context.Context // ends the delivery of results
+	cancelReports context.CancelFunc
 }
 
 func NewJobQueue(executor *Executor, reporter ResultReporter, concurrency int, logger *zap.Logger) *JobQueue {
-	ctx, cancel := context.WithCancel(context.Background())
 	jq := &JobQueue{
 		held:     make(map[job.AttemptID]struct{}),
 		running:  make(map[job.AttemptID]*execution),
 		executor: executor,
 		reporter: reporter,
 		logger:   logger,
-		ctx:      ctx,
-		cancel:   cancel,
 		workers:  concurrency,
 	}
-	jq.notEmpty = sync.NewCond(&jq.mu)
+	jq.wake = sync.NewCond(&jq.mu)
+	jq.jobsCtx, jq.cancelJobs = context.WithCancel(context.Background())
+	jq.reportsCtx, jq.cancelReports = context.WithCancel(context.Background())
 	return jq
 }
 
@@ -98,15 +102,45 @@ func (jq *JobQueue) Start() {
 	}
 }
 
-// Stop runs every job this worker still holds to its end, but their results are
-// lost: reporting ends with jq.ctx.
-func (jq *JobQueue) Stop() {
-	// Under the lock, or a worker between its check of ctx and its wait would
-	// miss the wake-up and never return.
+// StopAccepting makes Enqueue refuse every job from now on. The held ones go on.
+func (jq *JobQueue) StopAccepting() {
+	// Under the lock, or a worker between its check of stopping and its wait
+	// would miss the wake-up and never return.
 	jq.mu.Lock()
-	jq.cancel()
-	jq.notEmpty.Broadcast()
-	jq.mu.Unlock()
+	defer jq.mu.Unlock()
+	jq.stopping = true
+	jq.wake.Broadcast()
+}
+
+// Shutdown stops accepting jobs and waits until the held ones have finished and
+// delivered their results. When ctx ends it cancels those left, and gives them
+// attemptTimeout to report that, so the leader can retry them at once.
+func (jq *JobQueue) Shutdown(ctx context.Context) {
+	jq.StopAccepting()
+	delivered := make(chan struct{})
+	go func() {
+		jq.wg.Wait()
+		close(delivered)
+	}()
+
+	select {
+	case <-delivered:
+	case <-ctx.Done():
+		jq.logger.Warn("Cancelling the jobs that did not finish in time", zap.Int("count", len(jq.Held())))
+		jq.cancelJobs()
+		select {
+		case <-delivered:
+		case <-time.After(attemptTimeout):
+		}
+	}
+	jq.Stop()
+}
+
+// Stop cancels the held jobs without delivering their results.
+func (jq *JobQueue) Stop() {
+	jq.StopAccepting()
+	jq.cancelJobs()
+	jq.cancelReports()
 	jq.wg.Wait()
 	jq.logger.Info("Job queue stopped")
 }
@@ -118,6 +152,9 @@ func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) error {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()
 
+	if jq.stopping {
+		return errors.New("worker is stopping")
+	}
 	for id := range jq.held {
 		if id.JobID != j.ID {
 			continue
@@ -136,7 +173,7 @@ func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) error {
 		zap.Int("priority", j.Priority),
 		zap.Int("queue_size", len(jq.queue)))
 
-	jq.notEmpty.Signal()
+	jq.wake.Signal()
 	return nil
 }
 
@@ -149,18 +186,12 @@ func (jq *JobQueue) worker(id int) {
 		jq.mu.Lock()
 
 		for len(jq.queue) == 0 {
-			select {
-			case <-jq.ctx.Done():
+			if jq.stopping {
 				jq.mu.Unlock()
 				jq.logger.Debug("Job queue worker stopped", zap.Int("worker_id", id))
 				return
-			default:
-				jq.notEmpty.Wait()
-				if jq.ctx.Err() != nil {
-					jq.mu.Unlock()
-					return
-				}
 			}
+			jq.wake.Wait()
 		}
 
 		// Unqueue and start under one lock, so Cancel always finds a job
@@ -195,7 +226,7 @@ func (jq *JobQueue) worker(id int) {
 					Success: false,
 					Error:   fmt.Sprintf("failed to start job: %v", err),
 				}
-				if reportErr := jq.reporter.ReportResult(jq.ctx, item.job.AttemptID(), failResult); reportErr != nil {
+				if reportErr := jq.reporter.ReportResult(jq.reportsCtx, item.job.AttemptID(), failResult); reportErr != nil {
 					jq.logger.Error("Failed to report job start failure", zap.Error(reportErr))
 				}
 			}
@@ -206,12 +237,14 @@ func (jq *JobQueue) worker(id int) {
 		for _, e := range earlier {
 			<-e.stopped
 		}
+		detach := context.AfterFunc(jq.jobsCtx, cancel)
 		result := jq.executor.Execute(jobCtx, item.job)
+		detach()
 		cancel()
 		close(current.stopped)
 
 		if jq.reporter != nil {
-			if err := jq.reporter.ReportResult(jq.ctx, item.job.AttemptID(), result); err != nil {
+			if err := jq.reporter.ReportResult(jq.reportsCtx, item.job.AttemptID(), result); err != nil {
 				jq.logger.Error("Failed to report job result",
 					zap.String("job_id", item.job.ID),
 					zap.Error(err))
@@ -263,6 +296,17 @@ func (jq *JobQueue) Held() []*proto.JobAttempt {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()
 	return attemptsToProto(jq.held)
+}
+
+// load is the number of slots the leader must count as taken. A stopping worker
+// has none to give.
+func (jq *JobQueue) load() int {
+	jq.mu.Lock()
+	defer jq.mu.Unlock()
+	if jq.stopping {
+		return jq.workers
+	}
+	return len(jq.held)
 }
 
 func attemptsToProto[V any](attempts map[job.AttemptID]V) []*proto.JobAttempt {
