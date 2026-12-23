@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -92,6 +93,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				if s.leading() {
 					s.schedulePendingJobs(ctx)
 					s.checkJobTimeouts(ctx)
+					s.deleteOldJobs(time.Now())
 				}
 			}()
 		}
@@ -189,6 +191,16 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 				)
 			}
 		}
+	}
+}
+
+func (s *Scheduler) deleteOldJobs(now time.Time) {
+	endedBy := now.Add(-s.cfg.Scheduler.JobRetention)
+	if !slices.ContainsFunc(s.fsm.ListJobs(), func(j *job.Job) bool { return j.EndedForGoodBy(endedBy) }) {
+		return // or an idle cluster would write a log entry on every pass
+	}
+	if err := s.applier.DeleteOldJobs(endedBy); err != nil {
+		s.logger.Error("Failed to delete old jobs", zap.Error(err))
 	}
 }
 
@@ -293,7 +305,10 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
 	j, err := s.fsm.GetJob(id.JobID)
 	if err != nil {
-		return false // jobs are never deleted, so this master has not heard of it yet
+		// Deleted, or assigned by a newer leader this master has not heard from.
+		// Stopping the second would lose work; running the first only wastes some,
+		// because its result is refused.
+		return false
 	}
 	active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
 	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && !active

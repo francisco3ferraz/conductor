@@ -70,6 +70,7 @@ func TestValidation(t *testing.T) {
 		Scheduler: SchedulerConfig{
 			SchedulingPolicy: "least-loaded",
 			MaxRetries:       3,
+			JobRetention:     24 * time.Hour,
 		},
 		Raft: RaftConfig{
 			HeartbeatTimeout: 1 * time.Second,
@@ -248,6 +249,22 @@ func TestLoadRejectsUnknownLogLevel(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "verbose")
 	_, err := Load("")
 	assert.EqualError(t, err, "configuration validation failed:\n  - log.level: unrecognized level: \"verbose\"\n")
+}
+
+func TestJobRetention(t *testing.T) {
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, 24*time.Hour, cfg.Scheduler.JobRetention)
+
+	t.Setenv("SCHEDULER_JOB_RETENTION", "90m")
+	cfg, err = Load("")
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Minute, cfg.Scheduler.JobRetention)
+
+	t.Setenv("SCHEDULER_JOB_RETENTION", "0s")
+	_, err = Load("")
+	assert.EqualError(t, err, "configuration validation failed:\n  - scheduler.job_retention: must be positive duration\n")
 }
 
 func TestRaftTimeoutsMustBePositive(t *testing.T) {

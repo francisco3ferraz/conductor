@@ -84,6 +84,12 @@ func (a *ApplyCommand) RetryFromDLQ(jobID string) error {
 	return a.apply(CommandRetryFromDLQ, RetryFromDLQPayload{JobID: jobID})
 }
 
+// DeleteOldJobs deletes the jobs that completed or were cancelled at endedBy or
+// earlier. Dead-lettered jobs stay, because they can still be retried.
+func (a *ApplyCommand) DeleteOldJobs(endedBy time.Time) error {
+	return a.apply(CommandDeleteOldJobs, DeleteOldJobsPayload{EndedBy: endedBy})
+}
+
 func (a *ApplyCommand) RegisterWorker(worker *storage.WorkerInfo) error {
 	return a.apply(CommandRegisterWorker, RegisterWorkerPayload{Worker: worker})
 }

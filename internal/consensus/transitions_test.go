@@ -225,6 +225,42 @@ func TestAttemptOnlyGoesUp(t *testing.T) {
 	assert.Equal(t, int64(5), attempt(id), "assigned after restoring a snapshot")
 }
 
+func TestDeleteOldJobsKeepsEverythingStillNeeded(t *testing.T) {
+	fsm := newFSM()
+	cutoff := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	complete := func(at time.Time) string {
+		id := assignedJob(t, fsm)
+		require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}, At: at}))
+		return id
+	}
+	cancel := func(at time.Time) string {
+		id := assignedJob(t, fsm)
+		require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: id, At: at}))
+		return id
+	}
+	old := []string{complete(cutoff), cancel(cutoff)}
+
+	// Its failed attempt ended long ago, but the job is waiting for another.
+	retrying := assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: retrying, Attempt: 1, WorkerID: "worker-1", Error: "boom", At: cutoff.Add(-time.Hour)}))
+	dead := assignedJob(t, fsm)
+	exhaust(t, fsm, dead)
+	kept := []string{complete(cutoff.Add(time.Nanosecond)), cancel(cutoff.Add(time.Nanosecond)), assignedJob(t, fsm), retrying, dead}
+
+	require.NoError(t, apply(t, fsm, consensus.CommandDeleteOldJobs, consensus.DeleteOldJobsPayload{EndedBy: cutoff}))
+
+	for _, id := range old {
+		_, err := fsm.GetJob(id)
+		assert.ErrorIs(t, err, storage.ErrNotFound)
+	}
+	var left []string
+	for _, j := range fsm.ListJobs() {
+		left = append(left, j.ID)
+	}
+	assert.ElementsMatch(t, kept, left)
+	require.NoError(t, apply(t, fsm, consensus.CommandRetryFromDLQ, consensus.RetryFromDLQPayload{JobID: dead}))
+}
+
 func TestUnassignRejectsAJobThatIsRunning(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
