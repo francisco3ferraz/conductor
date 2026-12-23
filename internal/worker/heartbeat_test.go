@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
@@ -20,6 +21,7 @@ func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 		time.Second,
 		func() []*proto.JobAttempt { return held },
 		func() []*proto.JobAttempt { return running },
+		func() int { return 3 },
 		zap.NewNop(),
 	)
 
@@ -29,4 +31,18 @@ func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 	assert.Equal(t, int32(3), sent.Stats.ActiveJobs)
 	assert.Equal(t, held, sent.Held)
 	assert.Equal(t, running, sent.Running)
+}
+
+func TestStoppingWorkerLogsTheLoadItReports(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	c := newTestClient(t, serve(t, &fakeMaster{leader: true}))
+	c.logger = zap.New(core)
+	queue := NewJobQueue(NewExecutor("worker-1", zap.NewNop()), nil, 4, zap.NewNop())
+	queue.StopAccepting()
+
+	require.NoError(t, c.Heartbeat(testCtx(t), queue))
+
+	sent := logs.FilterMessage("Heartbeat sent").All()
+	require.Len(t, sent, 1)
+	assert.Equal(t, map[string]any{"worker_id": "worker-1", "active_jobs": int32(4)}, sent[0].ContextMap())
 }
