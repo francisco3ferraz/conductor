@@ -122,7 +122,7 @@ func TestClient_SendsToken(t *testing.T) {
 
 func TestWithTLS_UsesEveryOptionGiven(t *testing.T) {
 	// Borrow httptest's built-in certificate. It is its own CA, and is not
-	// valid for localhost.
+	// valid for 0.0.0.0, which Go dials as the local machine.
 	httpsServer := httptest.NewTLSServer(nil)
 	defer httpsServer.Close()
 	pair := httpsServer.TLS.Certificates[0]
@@ -142,7 +142,7 @@ func TestWithTLS_UsesEveryOptionGiven(t *testing.T) {
 		addr := startMockServer(t, mock, grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: clientAuth})))
 		_, port, err := net.SplitHostPort(addr)
 		require.NoError(t, err)
-		client, err := New("localhost:"+port, option)
+		client, err := New("0.0.0.0:"+port, option)
 		require.NoError(t, err)
 		defer client.Close()
 		return client.CancelJob(context.Background(), "job-123")
