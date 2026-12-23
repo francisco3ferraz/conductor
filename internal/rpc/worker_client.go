@@ -152,6 +152,15 @@ func (w *WorkerClient) ReportResult(ctx context.Context, jobID string, result *j
 func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest) error {
 	return w.call(ctx, "heartbeat", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
 		resp, err := c.Heartbeat(ctx, req)
+		if status.Code(err) == codes.NotFound {
+			// The leader removed this worker while it was silent, for example
+			// paused, and will not give it jobs until it registers again.
+			w.logger.Warn("Leader no longer lists this worker, registering again")
+			if r, err := w.register(ctx, c); err != nil || r.notLeader {
+				return r, err
+			}
+			resp, err = c.Heartbeat(ctx, req)
+		}
 		if err != nil {
 			return reply{}, err
 		}

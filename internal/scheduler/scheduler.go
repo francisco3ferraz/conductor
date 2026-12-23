@@ -6,16 +6,14 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
-	"github.com/francisco3ferraz/conductor/internal/failover"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
-	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/credentials"
 )
@@ -28,85 +26,52 @@ type Scheduler struct {
 	logger   *zap.Logger
 	cfg      *config.Config
 
-	registry *worker.Registry
-	policy   SchedulingPolicy
-	mu       sync.RWMutex
-
-	// Failover components
-	failureDetector *failover.FailureDetector
-	recoveryManager *failover.RecoveryManager
+	policy SchedulingPolicy
+	mu     sync.RWMutex
 
 	workerConns *rpc.ConnPool
-
-	// Parent context for lifecycle management
-	ctx context.Context
 
 	// Metrics
 	metrics *metrics.Metrics
 
-	// missingSince records, per worker, when each job Raft assigns to that
-	// worker was first missing from its heartbeat. Only the leader fills it.
-	missingSince map[string]map[string]time.Time
-	missingMu    sync.Mutex
+	loads   map[string]workerLoad // by worker ID
+	loadsMu sync.Mutex
+
+	// readyTerm is the last Raft term takeLeadership finished in.
+	readyTerm atomic.Uint64
+
+	// reconcileMu makes overlapping heartbeats take turns: acting twice on one
+	// lost job could take away its next assignment.
+	reconcileMu sync.Mutex
 
 	stopCh chan struct{}
 }
 
 // NewScheduler creates a new job scheduler. workerCreds secure the calls
 // that push and cancel jobs on workers.
-func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
-	s := &Scheduler{
-		raftNode:     raftNode,
-		fsm:          fsm,
-		applier:      consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
-		logger:       logger,
-		cfg:          cfg,
-		registry:     worker.NewRegistry(),
-		policy:       NewLeastLoadedPolicy(), // Default to least-loaded policy
-		workerConns:  rpc.NewConnPool(workerCreds),
-		ctx:          ctx,
-		metrics:      metrics,
-		missingSince: make(map[string]map[string]time.Time),
-		stopCh:       make(chan struct{}),
+func NewScheduler(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
+	return &Scheduler{
+		raftNode:    raftNode,
+		fsm:         fsm,
+		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		logger:      logger,
+		cfg:         cfg,
+		policy:      NewLeastLoadedPolicy(), // Default to least-loaded policy
+		workerConns: rpc.NewConnPool(workerCreds),
+		metrics:     metrics,
+		loads:       make(map[string]workerLoad),
+		stopCh:      make(chan struct{}),
 	}
-
-	// Initialize failover components
-	onWorkerFailure := func(workerID string) {
-		s.handleWorkerFailure(workerID)
-	}
-
-	s.failureDetector = failover.NewFailureDetector(
-		cfg.Worker.HeartbeatTimeout,
-		2*time.Second, // Check interval
-		onWorkerFailure,
-		logger,
-	)
-
-	s.recoveryManager = failover.NewRecoveryManager(
-		ctx,
-		s,
-		fsm,
-		s.applier,
-		5*time.Second, // Retry delay
-		logger,
-	)
-
-	return s
 }
 
-// Start starts the scheduler background loop
+// Start runs the scheduling loop until ctx ends or Stop is called. Only this
+// loop assigns jobs, so two scheduling passes never run at once.
 func (s *Scheduler) Start(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
-	// Start failover components
-	if s.failureDetector != nil {
-		go s.failureDetector.Start(ctx)
-	}
-	if s.recoveryManager != nil {
-		go s.recoveryManager.Start()
-	}
 	go s.watchLeadership(ctx)
+	go s.watchWorkers(ctx)
 
 	s.logger.Info("Scheduler started")
 
@@ -129,8 +94,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 					}
 				}()
 
-				// Only schedule if we're the leader
-				if s.raftNode.IsLeader() {
+				if s.leading() {
 					s.schedulePendingJobs(ctx)
 					s.checkJobTimeouts(ctx)
 				}
@@ -153,10 +117,17 @@ func (s *Scheduler) watchLeadership(ctx context.Context) {
 	}
 }
 
+// leading reports whether this master is the leader and takeLeadership has
+// finished in this term. Checking the term covers a master that loses and wins
+// back leadership: it must not remove workers by the heartbeats of its old term.
+func (s *Scheduler) leading() bool {
+	return s.raftNode.IsLeader() && s.raftNode.Term() == s.readyTerm.Load()
+}
+
 // takeLeadership prepares this master to lead: it catches up with the Raft
-// log, takes over the replicated worker list, then announces its gRPC address
-// so followers start forwarding to it. It retries until it succeeds or
-// leadership is lost, because until then nothing can be scheduled.
+// log, gives every worker a full heartbeat timeout to reach it, then announces
+// its gRPC address so followers start forwarding to it. It retries until it
+// succeeds or leadership is lost, because until then nothing can be scheduled.
 func (s *Scheduler) takeLeadership(ctx context.Context) {
 	host, _, err := net.SplitHostPort(s.cfg.Cluster.BindAddr)
 	if err != nil {
@@ -166,12 +137,16 @@ func (s *Scheduler) takeLeadership(ctx context.Context) {
 	grpcAddr := net.JoinHostPort(host, strconv.Itoa(s.cfg.GRPC.MasterPort))
 
 	for s.raftNode.IsLeader() {
+		term := s.raftNode.Term()
 		err := s.raftNode.Barrier(s.cfg.Raft.BarrierTimeout)
 		if err == nil {
-			s.loadWorkersFromRaft()
+			s.loadsMu.Lock()
+			clear(s.loads)
+			s.loadsMu.Unlock()
 			err = s.applier.SetLeader(s.raftNode.NodeID(), grpcAddr)
 		}
 		if err == nil {
+			s.readyTerm.Store(term)
 			s.logger.Info("Took leadership", zap.String("grpc_addr", grpcAddr))
 			return
 		}
@@ -184,38 +159,9 @@ func (s *Scheduler) takeLeadership(ctx context.Context) {
 	}
 }
 
-// loadWorkersFromRaft replaces this master's in-memory worker list with the
-// replicated one. Each worker gets a fresh heartbeat time, so it has a full
-// heartbeat timeout to reach the new leader before its jobs are retried.
-func (s *Scheduler) loadWorkersFromRaft() {
-	for _, w := range s.registry.List() {
-		s.registry.Unregister(w.ID)
-		s.failureDetector.UnregisterWorker(w.ID)
-	}
-	workers := s.fsm.ListWorkers()
-	for _, w := range workers {
-		s.registry.Register(w.ID, w.Address, w.MaxConcurrentJobs)
-		s.failureDetector.RegisterWorker(w)
-	}
-	s.missingMu.Lock()
-	s.missingSince = make(map[string]map[string]time.Time)
-	s.missingMu.Unlock()
-	s.logger.Info("Loaded workers from Raft", zap.Int("count", len(workers)))
-}
-
 // Stop stops the scheduler
 func (s *Scheduler) Stop() {
 	s.logger.Info("Stopping scheduler")
-
-	// Stop failure detector
-	if s.failureDetector != nil {
-		s.failureDetector.Stop()
-	}
-
-	// Stop recovery manager
-	if s.recoveryManager != nil {
-		s.recoveryManager.Stop()
-	}
 
 	if err := s.workerConns.Close(); err != nil {
 		s.logger.Error("Failed to close worker connections", zap.Error(err))
@@ -286,37 +232,15 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 
 	s.logger.Debug("Scheduling pending jobs", zap.Int("count", queue.Size()))
 
-	// Get available workers
-	workers := s.registry.List()
-	availableWorkers := make([]*worker.WorkerInfo, 0)
-	for i := range workers {
-		w := &workers[i] // Take address of copy
-		if w.Status == "active" && w.ActiveJobs < w.MaxConcurrentJobs {
-			availableWorkers = append(availableWorkers, w)
-		}
-	}
-
-	if len(availableWorkers) == 0 {
-		s.logger.Debug("No available workers")
-		return
-	}
-
 	// Process jobs from priority queue using configured scheduling policy
 	for !queue.IsEmpty() {
 		j := queue.Dequeue()
 
-		// Re-check available workers (capacity may have changed)
-		availableWorkers = make([]*worker.WorkerInfo, 0)
-		freshWorkers := s.registry.List()
-		for i := range freshWorkers {
-			w := &freshWorkers[i] // Take address of copy
-			if w.Status == "active" && w.ActiveJobs < w.MaxConcurrentJobs {
-				availableWorkers = append(availableWorkers, w)
-			}
-		}
-
+		// Read again for each job: the last one took a slot, and a push can
+		// block long enough for its worker to be removed.
+		availableWorkers := s.availableWorkers()
 		if len(availableWorkers) == 0 {
-			s.logger.Debug("No more available workers")
+			s.logger.Debug("No available workers")
 			break
 		}
 
@@ -361,7 +285,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		}
 
 		// Now actually send the job to the worker via gRPC
-		if err := s.sendJobToWorker(ctx, j, worker); err != nil {
+		if err := s.sendJobToWorker(ctx, j, worker.WorkerInfo); err != nil {
 			s.logger.Error("Failed to send job to worker, rolling back assignment",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
@@ -400,12 +324,13 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			s.metrics.RecordSchedulingAttempt(policyName, "success", schedulingLatency)
 		}
 
-		// Update worker's active job count in registry (not on the local copy!)
-		if err := s.registry.IncrementActiveJobs(worker.ID); err != nil {
-			s.logger.Warn("Failed to increment active jobs for worker",
-				zap.String("worker_id", worker.ID),
-				zap.Error(err))
-		}
+		// The worker's next heartbeat corrects this; until then later jobs in
+		// this pass must see the slot as taken.
+		s.loadsMu.Lock()
+		load := s.loads[worker.ID]
+		load.activeJobs++
+		s.loads[worker.ID] = load
+		s.loadsMu.Unlock()
 
 		s.logger.Info("Job assigned to worker",
 			zap.String("job_id", j.ID),
@@ -415,94 +340,9 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 	}
 }
 
-const (
-	// MinWorkerCapacity is the minimum allowed concurrent jobs per worker
-	MinWorkerCapacity = 1
-	// MaxWorkerCapacity is the maximum allowed concurrent jobs per worker
-	MaxWorkerCapacity = 1000
-)
-
-// RegisterWorker registers a new worker with validation
-func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
-	// Validate worker capacity
-	if maxJobs < MinWorkerCapacity {
-		s.logger.Error("Worker capacity too low",
-			zap.String("worker_id", id),
-			zap.Int("max_jobs", maxJobs),
-			zap.Int("minimum", MinWorkerCapacity),
-		)
-		return fmt.Errorf("worker capacity %d is below minimum %d", maxJobs, MinWorkerCapacity)
-	}
-
-	if maxJobs > MaxWorkerCapacity {
-		s.logger.Error("Worker capacity too high",
-			zap.String("worker_id", id),
-			zap.Int("max_jobs", maxJobs),
-			zap.Int("maximum", MaxWorkerCapacity),
-		)
-		return fmt.Errorf("worker capacity %d exceeds maximum %d", maxJobs, MaxWorkerCapacity)
-	}
-
-	// Register in local registry
-	s.registry.Register(id, address, maxJobs)
-
-	// Also register in Raft FSM
-	workerInfo := &storage.WorkerInfo{
-		ID:                id,
-		Address:           address,
-		MaxConcurrentJobs: maxJobs,
-		Status:            "active",
-	}
-	if err := s.applier.RegisterWorker(workerInfo); err != nil {
-		s.logger.Error("Failed to register worker in FSM", zap.Error(err))
-		return err
-	}
-
-	s.logger.Info("Worker registered",
-		zap.String("worker_id", id),
-		zap.String("address", address),
-		zap.Int("max_jobs", maxJobs),
-	)
-
-	return nil
-}
-
 // CancelJobOnWorker cancels a running job on a worker (exposed for master server)
 func (s *Scheduler) CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error {
 	return s.cancelJobOnWorker(ctx, jobID, workerID, reason)
-}
-
-// UpdateHeartbeat updates worker's last heartbeat time
-func (s *Scheduler) UpdateHeartbeat(workerID string, activeJobs int) {
-	s.registry.UpdateHeartbeat(workerID, activeJobs)
-}
-
-// RemoveWorker removes a worker
-func (s *Scheduler) RemoveWorker(workerID string) {
-	s.registry.Unregister(workerID)
-
-	// Remove from Raft FSM
-	if err := s.applier.RemoveWorker(workerID); err != nil {
-		s.logger.Error("Failed to remove worker from FSM", zap.Error(err))
-	}
-
-	s.logger.Info("Worker removed", zap.String("worker_id", workerID))
-}
-
-// ListWorkers returns all registered workers
-// Returns copies to prevent external mutations
-func (s *Scheduler) ListWorkers() []worker.WorkerInfo {
-	return s.registry.List()
-}
-
-// CheckWorkerHealth checks for inactive workers and marks them
-func (s *Scheduler) CheckWorkerHealth(timeout time.Duration) {
-	inactive := s.registry.MarkInactive(timeout)
-	for _, workerID := range inactive {
-		s.logger.Warn("Worker marked inactive",
-			zap.String("worker_id", workerID),
-		)
-	}
 }
 
 // SetSchedulingPolicy sets the scheduling policy for job assignment
@@ -512,48 +352,6 @@ func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
 
 	s.policy = policy
 	s.logger.Info("Scheduling policy updated", zap.String("policy", policy.Name()))
-}
-
-// TriggerAssignment triggers the job assignment process
-func (s *Scheduler) TriggerAssignment(ctx context.Context) error {
-	// This method is called by the recovery manager to reassign jobs
-	// We'll trigger the assignment loop manually
-	go s.schedulePendingJobs(ctx)
-	return nil
-}
-
-// handleWorkerFailure handles worker failure detected by failure detector
-func (s *Scheduler) handleWorkerFailure(workerID string) {
-	// A master that lost leadership keeps its old worker list until it leads
-	// again; only the leader may act on a failure.
-	if !s.raftNode.IsLeader() {
-		return
-	}
-	s.logger.Warn("Worker failure detected by scheduler",
-		zap.String("worker_id", workerID),
-	)
-
-	// Remove from registry
-	s.RemoveWorker(workerID)
-
-	// Trigger recovery if recovery manager is available
-	if s.recoveryManager != nil {
-		s.recoveryManager.HandleWorkerFailure(workerID)
-	}
-}
-
-// RecordWorkerHeartbeat records a heartbeat from a worker
-func (s *Scheduler) RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs, runningJobIDs []string) {
-	if s.failureDetector != nil {
-		s.failureDetector.RecordHeartbeat(workerID, stats)
-	}
-
-	// Also update the local registry
-	s.registry.UpdateHeartbeat(workerID, int(stats.ActiveJobs))
-
-	now := time.Now()
-	s.recordStarts(workerID, runningJobIDs, now)
-	s.reconcileAssignments(workerID, heldJobIDs, now)
 }
 
 // recordStarts moves the jobs a worker reports running from assigned to
@@ -590,11 +388,14 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, n
 		held[id] = true
 	}
 
-	s.missingMu.Lock()
-	defer s.missingMu.Unlock()
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+
+	s.loadsMu.Lock()
+	prev := s.loads[workerID].missingSince
+	s.loadsMu.Unlock()
 
 	// Rebuilt on every heartbeat, so jobs that completed or arrived drop out.
-	prev := s.missingSince[workerID]
 	missing := make(map[string]time.Time)
 	for _, j := range s.fsm.ListJobs() {
 		active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
@@ -627,27 +428,17 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, n
 			zap.Duration("missing_for", now.Sub(since)),
 		)
 	}
-	s.missingSince[workerID] = missing
+
+	s.loadsMu.Lock()
+	load := s.loads[workerID]
+	load.missingSince = missing
+	s.loads[workerID] = load
+	s.loadsMu.Unlock()
 }
 
-// GetFailureDetector returns the failure detector (for master server integration)
-func (s *Scheduler) GetFailureDetector() *failover.FailureDetector {
-	return s.failureDetector
-}
-
-// GetRecoveryManager returns the recovery manager (for health checks)
-func (s *Scheduler) GetRecoveryManager() *failover.RecoveryManager {
-	return s.recoveryManager
-}
-
-// GetWorkerCount returns the number of active workers
+// GetWorkerCount returns the number of registered workers
 func (s *Scheduler) GetWorkerCount() int {
-	return s.registry.CountActive()
-}
-
-// GetAvailableWorkerCount returns the number of workers with available capacity
-func (s *Scheduler) GetAvailableWorkerCount() int {
-	return s.registry.CountAvailable()
+	return len(s.fsm.ListWorkers())
 }
 
 // GetPendingJobCount returns the number of pending jobs

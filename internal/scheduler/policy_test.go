@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -61,14 +61,14 @@ func TestJobQueue_SamePriority_FIFO(t *testing.T) {
 	assert.Equal(t, job3.ID, queue.Dequeue().ID)
 }
 
+func testWorker(id string, activeJobs int) *Worker {
+	return &Worker{WorkerInfo: &storage.WorkerInfo{ID: id, MaxConcurrentJobs: 10}, ActiveJobs: activeJobs}
+}
+
 func TestRoundRobinPolicy(t *testing.T) {
 	policy := NewRoundRobinPolicy()
 
-	workers := []*worker.WorkerInfo{
-		{ID: "worker-1", Status: "active", ActiveJobs: 0, MaxConcurrentJobs: 10},
-		{ID: "worker-2", Status: "active", ActiveJobs: 0, MaxConcurrentJobs: 10},
-		{ID: "worker-3", Status: "active", ActiveJobs: 0, MaxConcurrentJobs: 10},
-	}
+	workers := []*Worker{testWorker("worker-1", 0), testWorker("worker-2", 0), testWorker("worker-3", 0)}
 
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
 
@@ -86,11 +86,7 @@ func TestRoundRobinPolicy(t *testing.T) {
 func TestLeastLoadedPolicy(t *testing.T) {
 	policy := NewLeastLoadedPolicy()
 
-	workers := []*worker.WorkerInfo{
-		{ID: "worker-1", Status: "active", ActiveJobs: 5, MaxConcurrentJobs: 10},
-		{ID: "worker-2", Status: "active", ActiveJobs: 2, MaxConcurrentJobs: 10},
-		{ID: "worker-3", Status: "active", ActiveJobs: 8, MaxConcurrentJobs: 10},
-	}
+	workers := []*Worker{testWorker("worker-1", 5), testWorker("worker-2", 2), testWorker("worker-3", 8)}
 
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
 
@@ -106,7 +102,7 @@ func TestSchedulingPolicy_EmptyWorkers(t *testing.T) {
 	}
 
 	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
-	emptyWorkers := []*worker.WorkerInfo{}
+	emptyWorkers := []*Worker{}
 
 	for _, policy := range policies {
 		selected := policy.SelectWorker(j, emptyWorkers)

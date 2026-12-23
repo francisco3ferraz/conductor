@@ -2,12 +2,18 @@ package scheduler
 
 import (
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 )
+
+// Worker is a registered worker with the load it last reported.
+type Worker struct {
+	*storage.WorkerInfo
+	ActiveJobs int
+}
 
 // SchedulingPolicy defines how jobs are assigned to workers
 type SchedulingPolicy interface {
-	SelectWorker(job *job.Job, workers []*worker.WorkerInfo) *worker.WorkerInfo
+	SelectWorker(job *job.Job, workers []*Worker) *Worker
 	Name() string
 }
 
@@ -24,7 +30,7 @@ func (p *RoundRobinPolicy) Name() string {
 	return "round-robin"
 }
 
-func (p *RoundRobinPolicy) SelectWorker(j *job.Job, workers []*worker.WorkerInfo) *worker.WorkerInfo {
+func (p *RoundRobinPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
 	if len(workers) == 0 {
 		return nil
 	}
@@ -44,7 +50,7 @@ func (p *LeastLoadedPolicy) Name() string {
 	return "least-loaded"
 }
 
-func (p *LeastLoadedPolicy) SelectWorker(j *job.Job, workers []*worker.WorkerInfo) *worker.WorkerInfo {
+func (p *LeastLoadedPolicy) SelectWorker(j *job.Job, workers []*Worker) *Worker {
 	if len(workers) == 0 {
 		return nil
 	}

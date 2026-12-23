@@ -109,7 +109,8 @@ type RegisterWorkerPayload struct {
 
 // RemoveWorkerPayload is the payload for removing a worker
 type RemoveWorkerPayload struct {
-	WorkerID string `json:"worker_id"`
+	WorkerID string    `json:"worker_id"`
+	At       time.Time `json:"at"`
 }
 
 // SetLeaderPayload records where a leader serves gRPC. Raft only knows each
@@ -197,6 +198,12 @@ func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	job, exists := f.jobs[p.JobID]
 	if !exists {
 		return fmt.Errorf("AssignJob: job not found: %s", p.JobID)
+	}
+
+	// The worker may have been removed after the leader picked it. Its removal
+	// has already failed its jobs, so nothing would ever free this one.
+	if _, exists := f.workers[p.WorkerID]; !exists {
+		return fmt.Errorf("AssignJob: worker not registered: %s", p.WorkerID)
 	}
 
 	if err := job.Assign(p.WorkerID); err != nil {
@@ -307,8 +314,14 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("FailJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
 	}
 
-	if err := j.Fail(p.Error, p.At); err != nil {
-		return fmt.Errorf("failed to mark job %s as failed: %w", p.JobID, err)
+	return f.failJob(j, p.Error, p.At)
+}
+
+// failJob spends one attempt of j: it is retried, or dead-lettered if that was
+// its last one.
+func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
+	if err := j.Fail(errMsg, at); err != nil {
+		return fmt.Errorf("failed to mark job %s as failed: %w", j.ID, err)
 	}
 
 	// A job out of attempts enters the DLQ in this same log entry, so no
@@ -322,8 +335,8 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 	}
 
 	f.logger.Debug("Job failed",
-		zap.String("job_id", p.JobID),
-		zap.String("error", p.Error),
+		zap.String("job_id", j.ID),
+		zap.String("error", errMsg),
 		zap.Int("retry_count", j.RetryCount),
 		zap.Int("max_retries", j.MaxRetries))
 
@@ -400,6 +413,18 @@ func (f *FSM) applyRemoveWorker(payload json.RawMessage) interface{} {
 	}
 
 	delete(f.workers, p.WorkerID)
+
+	// The jobs fail in this same log entry, so a leader that dies here cannot
+	// leave them assigned to a worker nobody lists. Replicas visit them in
+	// different orders, which is safe because no job's outcome depends on another's.
+	for _, j := range f.jobs {
+		if j.AssignedTo != p.WorkerID || (j.Status != job.StatusAssigned && j.Status != job.StatusRunning) {
+			continue
+		}
+		if err := f.failJob(j, fmt.Sprintf("worker %s failed", p.WorkerID), p.At); err != nil {
+			return err
+		}
+	}
 	f.logger.Debug("Worker removed", zap.String("worker_id", p.WorkerID))
 	return nil
 }
@@ -474,6 +499,18 @@ func (f *FSM) JobCounts() (pending, active, dead int) {
 		}
 	}
 	return pending, active, len(f.deadLetterQueue)
+}
+
+// GetWorker returns a registered worker, or storage.ErrNotFound.
+func (f *FSM) GetWorker(id string) (*storage.WorkerInfo, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	w, exists := f.workers[id]
+	if !exists {
+		return nil, storage.ErrNotFound
+	}
+	return w, nil
 }
 
 // ListWorkers lists all workers (read-only)

@@ -6,13 +6,13 @@ import (
 
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // sendJobToWorker sends a job assignment to a worker via gRPC
-func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *worker.WorkerInfo) error {
+func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *storage.WorkerInfo) error {
 	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker %s at %s: %w", w.ID, w.Address, err)
@@ -56,10 +56,9 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *wo
 
 // cancelJobOnWorker sends a cancellation request to a worker via gRPC
 func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID, reason string) error {
-	// Get worker info from registry
-	w, exists := s.registry.Get(workerID)
-	if !exists {
-		return fmt.Errorf("worker %s not found in registry", workerID)
+	w, err := s.fsm.GetWorker(workerID)
+	if err != nil {
+		return fmt.Errorf("worker %s: %w", workerID, err)
 	}
 
 	conn, err := s.workerConns.Get(w.Address)
