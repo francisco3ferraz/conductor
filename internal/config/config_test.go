@@ -197,17 +197,32 @@ func TestProductionApplyTimeout(t *testing.T) {
 	assert.Equal(t, 10*time.Second, cfg.Raft.ApplyTimeout)
 }
 
-// The IDs differ on every production node, so an unset one must stop the node
+// The IDs differ on every deployed node, so an unset one must stop the node
 // instead of falling back to an ID another node also has.
-func TestProductionRequiresNodeIDs(t *testing.T) {
+func TestDeployedProfilesRequireNodeIDs(t *testing.T) {
 	t.Chdir("../..")
-	t.Setenv("CONDUCTOR_PROFILE", "production")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	for _, profile := range []string{"staging", "production"} {
+		t.Run(profile, func(t *testing.T) {
+			t.Setenv("CONDUCTOR_PROFILE", profile)
+
+			cfg, err := Load("")
+			require.NoError(t, err)
+			assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
+			assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
+		})
+	}
+}
+
+func TestStagingJoinsAtTheMasterGRPCPort(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("CONDUCTOR_PROFILE", "staging")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
 	cfg, err := Load("")
 	require.NoError(t, err)
-	assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
-	assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
+	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
+	assert.Equal(t, "staging-master-1.conductor.svc:9000", cfg.Cluster.JoinAddr)
 }
 
 func TestProductionJoinAddrFromEnv(t *testing.T) {

@@ -23,5 +23,3 @@ security:
     server_name: conductor.production.svc
   jwt:
     issuer: conductor-production
-  raft_tls:
-    server_name: conductor-raft.production.svc
