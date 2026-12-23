@@ -27,7 +27,8 @@ func main() {
 	keyFile := flag.String("key", "", "Path to client key")
 	insecureSkipVerify := flag.Bool("insecure-skip-verify", false, "Skip TLS verification")
 
-	token := flag.String("token", "", "JWT Bearer token")
+	token := flag.String("token", "", "JWT Bearer token (needs TLS, or -allow-plaintext-token)")
+	allowPlaintextToken := flag.Bool("allow-plaintext-token", false, "Send the token without TLS: anyone on the network path can read it and act as you until it expires")
 
 	flag.Parse()
 
@@ -37,6 +38,9 @@ func main() {
 	}
 	if *token != "" {
 		opts = append(opts, client.WithToken(*token))
+	}
+	if *allowPlaintextToken {
+		opts = append(opts, client.AllowPlaintextToken())
 	}
 
 	c, err := client.New(*addr, opts...)
