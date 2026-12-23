@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +61,35 @@ func TestReconcileFailsRunningJobTheWorkerLost(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, j.Status)
 	assert.Equal(t, 1, j.RetryCount, "the lost run counts as a failed attempt")
+}
+
+// A cancelled worker reports "context canceled" as a failure, and that report
+// can reach the master before the worker has even answered the cancel.
+func TestTimeoutIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 1, "node-1") // 1s timeout
+	var cancelled []job.AttemptID
+	var reportErr error
+	addr := serveWorker(t, &fakeWorker{onCancel: func(req *proto.WorkerCancelJobRequest) {
+		id := job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}
+		cancelled = append(cancelled, id)
+		reportErr = s.applier.FailJob(id, "worker-1", "context canceled")
+	}})
+	require.NoError(t, s.RegisterWorker("worker-1", addr, 1))
+	require.NoError(t, s.applier.SubmitJob(j))
+	assigned, err := s.applier.AssignJob(j.ID, "worker-1")
+	require.NoError(t, err)
+	require.NoError(t, s.applier.StartJob(assigned.AttemptID(), "worker-1", time.Now().Add(-2*time.Second)))
+
+	s.checkJobTimeouts(context.Background())
+
+	assert.Equal(t, []job.AttemptID{{JobID: j.ID, Attempt: 1}}, cancelled)
+	assert.ErrorIs(t, reportErr, consensus.ErrRejected)
+	got, err := fsm.GetJob(j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusPending, got.Status)
+	assert.Equal(t, 1, got.RetryCount)
+	assert.Equal(t, "job timed out after 1s", got.ErrorMessage)
 }
 
 func TestRunningJobPastItsTimeoutIsFailed(t *testing.T) {

@@ -176,28 +176,20 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 				zap.Duration("elapsed", time.Since(j.StartedAt)),
 			)
 
-			// Cancel job on worker BEFORE failing in Raft
-			if j.AssignedTo != "" {
-				if err := s.cancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "timeout"); err != nil {
-					s.logger.Error("Failed to cancel job on worker",
-						zap.String("job_id", j.ID),
-						zap.String("worker_id", j.AssignedTo),
-						zap.Error(err),
-					)
-					// Continue anyway - worker might be dead
-				} else {
-					s.logger.Info("Successfully cancelled job on worker",
-						zap.String("job_id", j.ID),
-						zap.String("worker_id", j.AssignedTo),
-					)
-				}
-			}
-
-			// Then fail the job in Raft FSM
+			// Recorded before the worker is told: once told, the worker reports
+			// "context canceled", which would be recorded instead of the timeout.
 			timeoutErr := fmt.Sprintf("job timed out after %v", j.TimeoutDuration())
 			if err := s.applier.FailJob(j.AttemptID(), j.AssignedTo, timeoutErr); err != nil {
 				s.logger.Error("Failed to timeout job",
 					zap.String("job_id", j.ID),
+					zap.Error(err),
+				)
+				continue
+			}
+			if err := s.cancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "timeout"); err != nil {
+				s.logger.Error("Failed to cancel job on worker",
+					zap.String("job_id", j.ID),
+					zap.String("worker_id", j.AssignedTo),
 					zap.Error(err),
 				)
 			}
