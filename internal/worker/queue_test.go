@@ -203,6 +203,90 @@ func TestJobQueue_NewerAttemptReplacesQueuedOne(t *testing.T) {
 	assert.Len(t, queue.queue, 1)
 }
 
+// delivery is a result that reached the leader.
+type delivery struct {
+	jobID, errMsg string
+	after         time.Duration
+}
+
+// leaderReporter delivers results until its caller gives up. While down is set
+// it never answers.
+type leaderReporter struct {
+	start      time.Time
+	down       bool
+	deliveries chan delivery
+}
+
+func (r *leaderReporter) ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error {
+	if r.down {
+		<-ctx.Done()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r.deliveries <- delivery{id.JobID, result.Error, time.Since(r.start)}
+	return nil
+}
+
+func TestJobQueue_ShutdownDeliversTheResultsOfHeldJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reporter := &leaderReporter{start: time.Now(), deliveries: make(chan delivery, 10)}
+		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue.Start()
+		running, queued := pushedJob(t, 5), pushedJob(t, 1)
+		require.NoError(t, queue.Enqueue(t.Context(), running))
+		require.NoError(t, queue.Enqueue(t.Context(), queued))
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+
+		queue.Shutdown(ctx)
+
+		require.Len(t, reporter.deliveries, 2)
+		for _, want := range []string{running.ID, queued.ID} {
+			got := <-reporter.deliveries
+			assert.Equal(t, want, got.jobID)
+			assert.Empty(t, got.errMsg)
+		}
+		assert.NoError(t, ctx.Err(), "it returns as soon as the jobs are done")
+		assert.EqualError(t, queue.Enqueue(t.Context(), pushedJob(t, 5)), "worker is stopping")
+	})
+}
+
+func TestJobQueue_ShutdownCancelsAndReportsJobsThatTakeTooLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reporter := &leaderReporter{start: time.Now(), deliveries: make(chan delivery, 10)}
+		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue.Start()
+		for _, id := range []string{"running", "queued"} {
+			require.NoError(t, queue.Enqueue(t.Context(), &job.Job{ID: id, Attempt: 1, Type: job.TypeTestSleep, Status: job.StatusAssigned}))
+			synctest.Wait()
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+
+		queue.Shutdown(ctx)
+
+		require.Len(t, reporter.deliveries, 2)
+		assert.Equal(t, delivery{"running", "context canceled", 20 * time.Second}, <-reporter.deliveries)
+		assert.Equal(t, delivery{"queued", "context canceled", 20 * time.Second}, <-reporter.deliveries)
+	})
+}
+
+func TestJobQueue_ShutdownEndsWithoutALeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), &leaderReporter{down: true}, 1, zap.NewNop())
+		queue.Start()
+		require.NoError(t, queue.Enqueue(t.Context(), pushedJob(t, 5)))
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+
+		queue.Shutdown(ctx)
+
+		assert.Equal(t, 25*time.Second, time.Since(start), "20s for the jobs and 5s for reporting")
+	})
+}
+
 // Stopping right after starting catches workers about to wait for a job.
 func TestJobQueue_StopAlwaysReturns(t *testing.T) {
 	stopped := make(chan struct{})

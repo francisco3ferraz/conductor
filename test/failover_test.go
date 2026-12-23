@@ -134,6 +134,47 @@ func TestWorkerFailover(t *testing.T) {
 	}
 }
 
+// TestStoppingWorkerDeliversItsResult asks the worker running a job to stop.
+// That attempt must complete, and a job submitted meanwhile must go straight to
+// the other worker.
+func TestStoppingWorkerDeliversItsResult(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and two workers")
+	}
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	m := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{m}, 15*time.Second)
+
+	workers := map[string]*exec.Cmd{
+		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil),
+		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr, freePort(t), nil),
+	}
+	waitForWorkers(t, m, 2, 15*time.Second)
+
+	// data_analysis runs 3-5s, long enough to stop its worker mid-job.
+	id := submit(t, m, "data_analysis")
+	stopping := waitForAssignment(t, m, id, 10*time.Second)
+	if err := workers[stopping].Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // the leader has heard that the worker is stopping
+	during := submit(t, m, "image_processing")
+
+	j := waitForTerminal(t, m, id, 30*time.Second)
+	if j.Status != "completed" || j.AssignedTo != stopping || j.Attempt != 1 {
+		t.Errorf("job %s ended %q on %s in attempt %d, want \"completed\" on %s in attempt 1", id, j.Status, j.AssignedTo, j.Attempt, stopping)
+	}
+	j = waitForTerminal(t, m, during, 30*time.Second)
+	if j.Status != "completed" || j.AssignedTo == stopping || j.Attempt != 1 {
+		t.Errorf("job %s ended %q on %s in attempt %d, want \"completed\" on the other worker in attempt 1", during, j.Status, j.AssignedTo, j.Attempt)
+	}
+	if err := workers[stopping].Wait(); err != nil {
+		t.Errorf("stopped worker: %v", err)
+	}
+}
+
 // TestPausedWorkerGetsWorkAgain suspends the only worker until the leader
 // removes it, then resumes it: it must register again by itself and run a job.
 func TestPausedWorkerGetsWorkAgain(t *testing.T) {

@@ -58,6 +58,7 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 - The end-to-end tests in `test/` build the real binaries and run them as separate processes:
   - `TestLeaderFailover` kills the leader of a 3-master cluster. The job submitted just before the kill, and new jobs submitted to either survivor, must all complete.
   - `TestWorkerFailover` kills the worker running a job. The job must complete on the other worker.
+  - `TestStoppingWorkerDeliversItsResult` asks the worker running a job to stop. The job must complete there in its first attempt, and a job submitted meanwhile must go to the other worker.
   - `TestPausedWorkerGetsWorkAgain` suspends the only worker until the leader drops it. Once resumed, it must register again by itself and complete a new job.
   - `TestClusterRestart` kills every master and restarts them. A master that had joined must come back even though the node it joined through is down.
   - `TestClusterAcrossHosts` gives every node its own loopback address and has it listen on all interfaces. Jobs submitted to a follower must complete before and after the leader is killed.
@@ -68,7 +69,7 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 - **The jobs are simulated.** `image_processing` and `data_analysis` sleep for a few seconds and echo their payload. `web_scraping` also fails 10% of the time at random. `test_sleep` sleeps 30 s. No job does real work yet.
 - **One shared JWT secret.** Nodes sign their own tokens with it, so any node holding it can act as any user or node. A client may read and cancel every job, not only its own.
 - **The masters keep all job state in memory.** Completed and cancelled jobs are deleted after `scheduler.job_retention` (24 h by default), but dead-lettered jobs stay until someone retries them.
-- **Stopping a worker does not hand its jobs over.** It waits 2 s for them; what is still running after that is retried once the leader has not heard from the worker for 10 s.
+- **A stopping worker cancels long jobs.** It takes no new ones and gives those it holds 20 s (`worker.shutdown_delay`) to finish and report. Any left are cancelled and retried, which costs each one an attempt.
 - **Timeouts are approximate.** The clock starts when a heartbeat tells the leader that the job started, up to 3 s late, and is checked every 2 s.
 - **Submissions need a worker.** With no worker registered, or with 10,000 jobs pending, the cluster refuses new jobs.
 

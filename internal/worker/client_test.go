@@ -36,6 +36,7 @@ type fakeMaster struct {
 	registered []string
 	results    []string
 	heartbeats int
+	activeJobs int32 // from the last heartbeat
 }
 
 // Heartbeat refuses a worker this master does not list, as the real leader does.
@@ -46,6 +47,7 @@ func (m *fakeMaster) Heartbeat(_ context.Context, req *proto.HeartbeatRequest) (
 		return nil, status.Error(codes.NotFound, "worker not registered")
 	}
 	m.heartbeats++
+	m.activeJobs = req.Stats.GetActiveJobs()
 	return &proto.HeartbeatResponse{Ack: true}, nil
 }
 
@@ -264,6 +266,21 @@ func TestClientRegistersAgainAfterRemoval(t *testing.T) {
 	assert.Equal(t, 1, leader.heartbeats, "the refused heartbeat is sent again")
 	elsewhere, _ := other.calls()
 	assert.Empty(t, elsewhere, "it stays with the leader that removed it")
+}
+
+// The leader pushes no job to a worker whose load equals its capacity.
+func TestStoppingWorkerReportsNoFreeSlot(t *testing.T) {
+	leader := &fakeMaster{leader: true}
+	c := newTestClient(t, serve(t, leader))
+	queue := NewJobQueue(NewExecutor("worker-1", zap.NewNop()), nil, 4, zap.NewNop())
+	require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(1)))
+
+	require.NoError(t, c.Heartbeat(testCtx(t), queue))
+	assert.Equal(t, int32(1), leader.activeJobs)
+
+	queue.StopAccepting()
+	require.NoError(t, c.Heartbeat(testCtx(t), queue))
+	assert.Equal(t, int32(4), leader.activeJobs)
 }
 
 func TestClientReturnsRejection(t *testing.T) {
