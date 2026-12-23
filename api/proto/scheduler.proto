@@ -35,8 +35,9 @@ message SubmitJobRequest {
 }
 
 message SubmitJobResponse {
+  reserved 2;
+  reserved "status";
   string job_id = 1;
-  string status = 2;
   string message = 3;
 }
 
@@ -186,11 +187,12 @@ message GetClusterHealthRequest {
 }
 
 message GetClusterHealthResponse {
+  reserved 5;
+  reserved "active_worker_count";
   string leader_id = 1;
   string leader_address = 2;      // The leader's gRPC address
   bool is_leader = 3;             // Whether the master that answers is the leader
   int32 worker_count = 4;
-  int32 active_worker_count = 5;
   int32 pending_jobs = 6;
   int32 running_jobs = 7;
   int32 dlq_jobs = 8;
@@ -198,7 +200,8 @@ message GetClusterHealthResponse {
 }
 
 message ListWorkersRequest {
-  string status_filter = 1;
+  reserved 1;
+  reserved "status_filter";
 }
 
 message ListWorkersResponse {
@@ -207,10 +210,11 @@ message ListWorkersResponse {
 }
 
 message WorkerInfo {
+  reserved 5;
+  reserved "status";
   string id = 1;
   string address = 2;
   int32 max_concurrent_jobs = 3;
   int32 active_jobs = 4;                         // Only the leader knows this
-  string status = 5;
   google.protobuf.Timestamp last_heartbeat = 6;  // Only the leader knows this
 }

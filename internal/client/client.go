@@ -158,10 +158,6 @@ func (c *Client) SubmitJobWithTimeout(ctx context.Context, jobType string, paylo
 		return "", fmt.Errorf("failed to submit job: %w", err)
 	}
 
-	if resp.Status != "success" {
-		return "", fmt.Errorf("job submission failed: %s", resp.Message)
-	}
-
 	return resp.JobId, nil
 }
 

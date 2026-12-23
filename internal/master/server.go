@@ -33,8 +33,6 @@ type Scheduler interface {
 	PendingJobCount() int
 }
 
-const workerStatusActive = "active"
-
 type Server struct {
 	proto.UnimplementedMasterServiceServer
 	raftNode    *consensus.RaftNode
@@ -102,7 +100,6 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 
 	return &proto.SubmitJobResponse{
 		JobId:   j.ID,
-		Status:  "success",
 		Message: "Job submitted successfully",
 	}, nil
 }
@@ -471,15 +468,14 @@ func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHeal
 		zap.Int("running_jobs", runningCount))
 
 	return &proto.GetClusterHealthResponse{
-		LeaderId:          leaderID,
-		LeaderAddress:     leaderAddr,
-		IsLeader:          isLeader,
-		WorkerCount:       int32(workerCount),
-		ActiveWorkerCount: int32(workerCount),
-		PendingJobs:       int32(pendingCount),
-		RunningJobs:       int32(runningCount),
-		DlqJobs:           int32(dlqCount),
-		RaftState:         raftState,
+		LeaderId:      leaderID,
+		LeaderAddress: leaderAddr,
+		IsLeader:      isLeader,
+		WorkerCount:   int32(workerCount),
+		PendingJobs:   int32(pendingCount),
+		RunningJobs:   int32(runningCount),
+		DlqJobs:       int32(dlqCount),
+		RaftState:     raftState,
 	}, nil
 }
 
@@ -487,25 +483,20 @@ func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHeal
 // the leader fills in active_jobs and last_heartbeat.
 func (s *Server) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest) (*proto.ListWorkersResponse, error) {
 	var protoWorkers []*proto.WorkerInfo
-	if req.StatusFilter == "" || req.StatusFilter == workerStatusActive {
-		for _, w := range s.fsm.ListWorkers() {
-			info := &proto.WorkerInfo{
-				Id:                w.ID,
-				Address:           w.Address,
-				MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
-				Status:            workerStatusActive,
-			}
-			if activeJobs, lastHeartbeat, ok := s.scheduler.WorkerLoad(w.ID); ok {
-				info.ActiveJobs = int32(activeJobs)
-				info.LastHeartbeat = timestamppb.New(lastHeartbeat)
-			}
-			protoWorkers = append(protoWorkers, info)
+	for _, w := range s.fsm.ListWorkers() {
+		info := &proto.WorkerInfo{
+			Id:                w.ID,
+			Address:           w.Address,
+			MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
 		}
+		if activeJobs, lastHeartbeat, ok := s.scheduler.WorkerLoad(w.ID); ok {
+			info.ActiveJobs = int32(activeJobs)
+			info.LastHeartbeat = timestamppb.New(lastHeartbeat)
+		}
+		protoWorkers = append(protoWorkers, info)
 	}
 
-	s.logger.Debug("Listed workers",
-		zap.Int("total", len(protoWorkers)),
-		zap.String("status_filter", req.StatusFilter))
+	s.logger.Debug("Listed workers", zap.Int("total", len(protoWorkers)))
 
 	return &proto.ListWorkersResponse{
 		Workers: protoWorkers,

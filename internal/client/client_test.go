@@ -75,7 +75,7 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	mock := &MockMasterServer{
 		submitJobFunc: func(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
 			sent = req
-			return &proto.SubmitJobResponse{JobId: "job-test-123", Status: "success"}, nil
+			return &proto.SubmitJobResponse{JobId: "job-test-123"}, nil
 		},
 	}
 	addr := startMockServer(t, mock)
@@ -94,30 +94,6 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	assert.Equal(t, int32(5), sent.Priority)
 	assert.Equal(t, int32(3), sent.MaxAttempts)
 	assert.Equal(t, int64(60), sent.TimeoutSeconds)
-}
-
-func TestClient_SubmitJob_Failure(t *testing.T) {
-	mock := &MockMasterServer{
-		submitJobFunc: func(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
-			return &proto.SubmitJobResponse{
-				JobId:   "",
-				Status:  "error",
-				Message: "Invalid job type",
-			}, nil
-		},
-	}
-	addr := startMockServer(t, mock)
-
-	client, err := New(addr)
-	require.NoError(t, err)
-	defer client.Close()
-
-	ctx := context.Background()
-	jobID, err := client.SubmitJob(ctx, "invalid_type", []byte("test"), 5, 3)
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "job submission failed")
-	assert.Empty(t, jobID)
 }
 
 func TestClient_SubmitJob_RPCError(t *testing.T) {
