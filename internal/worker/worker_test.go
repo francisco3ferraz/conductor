@@ -65,6 +65,25 @@ func TestExecutor_Execute_DataAnalysis(t *testing.T) {
 	assert.Greater(t, result.DurationMs, int64(0))
 }
 
+func TestExecutor_CancelledSleepStopsEarly(t *testing.T) {
+	executor := NewExecutor("worker-1", zap.NewNop())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan *job.Result, 1)
+	go func() {
+		done <- executor.Execute(ctx, job.New(job.TypeTestSleep, nil, 5, 3, 0, "test-node"))
+	}()
+
+	cancel()
+
+	select {
+	case result := <-done:
+		assert.False(t, result.Success)
+		assert.Equal(t, "context canceled", result.Error)
+	case <-time.After(5 * time.Second):
+		t.Fatal("test_sleep kept sleeping after it was cancelled")
+	}
+}
+
 // ========== Registry Tests ==========
 
 func TestRegistry_RegisterAndGet(t *testing.T) {

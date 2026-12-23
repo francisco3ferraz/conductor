@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // newLeaderMaster returns a master on a single-node Raft cluster it leads,
@@ -61,6 +63,27 @@ func TestClusterHealthNamesTheLeader(t *testing.T) {
 	assert.Equal(t, "node-1", resp.LeaderId)
 	assert.Equal(t, "10.0.0.1:9000", resp.LeaderAddress)
 	assert.True(t, resp.IsLeader)
+}
+
+func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+
+	for _, name := range []string{"image_processing", "web_scraping", "data_analysis", "test_sleep"} {
+		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: name})
+		require.NoError(t, err, name)
+		j, err := fsm.GetJob(resp.JobId)
+		require.NoError(t, err, name)
+		assert.Equal(t, name, j.Type.String())
+	}
+}
+
+func TestSubmitJobRejectsUnknownType(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+
+	_, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "mine_bitcoin"})
+
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Empty(t, fsm.ListJobs())
 }
 
 func TestSubmitJobDefaultsMaxRetriesToConfig(t *testing.T) {

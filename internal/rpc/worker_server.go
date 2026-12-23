@@ -8,6 +8,8 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // WorkerServer implements the gRPC WorkerService
@@ -34,12 +36,12 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 		zap.Int32("priority", req.Job.Priority),
 	)
 
-	// Convert proto.Job to job.Job
-	j := protoToJob(req.Job)
+	j, err := protoToJob(req.Job)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
-	// Enqueue job for priority-based execution
-	// Use background context for job execution - the gRPC request context
-	// will be cancelled when AssignJob returns, but jobs need to run longer
+	// Not ctx: it ends when this call returns, and the job runs longer.
 	w.jobQueue.Enqueue(context.Background(), j)
 
 	return &proto.AssignJobResponse{
@@ -70,14 +72,22 @@ func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJob
 	}, nil
 }
 
-// protoToJob converts proto.Job to internal job.Job
-func protoToJob(pj *proto.Job) *job.Job {
+func protoToJob(pj *proto.Job) (*job.Job, error) {
+	jobType, err := job.ParseType(pj.Type)
+	if err != nil {
+		return nil, err
+	}
+	jobStatus, err := job.ParseStatus(pj.Status)
+	if err != nil {
+		return nil, err
+	}
+
 	j := &job.Job{
 		ID:             pj.Id,
-		Type:           parseJobTypeFromString(pj.Type),
+		Type:           jobType,
 		Payload:        pj.Payload,
 		Priority:       int(pj.Priority),
-		Status:         parseStatusFromString(pj.Status),
+		Status:         jobStatus,
 		AssignedTo:     pj.AssignedTo,
 		RetryCount:     int(pj.RetryCount),
 		MaxRetries:     int(pj.MaxRetries),
@@ -95,23 +105,5 @@ func protoToJob(pj *proto.Job) *job.Job {
 		j.CompletedAt = pj.CompletedAt.AsTime()
 	}
 
-	return j
-}
-
-func parseJobTypeFromString(s string) job.Type {
-	switch s {
-	case "image_processing":
-		return job.TypeImageProcessing
-	case "web_scraping":
-		return job.TypeWebScraping
-	case "data_analysis":
-		return job.TypeDataAnalysis
-	default:
-		return job.TypeImageProcessing
-	}
-}
-
-func parseStatusFromString(s string) job.Status {
-	status, _ := job.ParseStatus(s)
-	return status
+	return j, nil
 }

@@ -15,7 +15,9 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -87,6 +89,11 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 		return s.forwarder.ForwardSubmitJob(ctx, leader, req)
 	}
 
+	jobType, err := job.ParseType(req.Type)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
 	// BACKPRESSURE CHECK 1: Check if any workers are available
 	if s.scheduler != nil {
 		workerCount := s.scheduler.GetWorkerCount()
@@ -118,9 +125,6 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 			}, err
 		}
 	}
-
-	// Parse job type
-	jobType := parseJobType(req.Type)
 
 	maxRetries := int(req.MaxRetries)
 	if maxRetries == 0 {
@@ -431,20 +435,6 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 		Success: true,
 		Message: "Result recorded successfully",
 	}, nil
-}
-
-// Helper to parse job type string to enum
-func parseJobType(typeStr string) job.Type {
-	switch typeStr {
-	case "image_processing":
-		return job.TypeImageProcessing
-	case "web_scraping":
-		return job.TypeWebScraping
-	case "data_analysis":
-		return job.TypeDataAnalysis
-	default:
-		return job.TypeImageProcessing
-	}
 }
 
 // Shutdown gracefully shuts down the master server and cleans up resources

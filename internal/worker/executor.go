@@ -64,8 +64,12 @@ func (e *Executor) Execute(ctx context.Context, j *job.Job) *job.Result {
 	case job.TypeDataAnalysis:
 		result = e.executeDataAnalysis(jobCtx, j)
 	case job.TypeTestSleep:
-		time.Sleep(30 * time.Second)
-		result = &job.Result{Success: true}
+		select {
+		case <-time.After(30 * time.Second):
+			result = &job.Result{Success: true}
+		case <-jobCtx.Done():
+			result = job.NewErrorResult(jobCtx.Err(), 0)
+		}
 	default:
 		result = job.NewErrorResult(fmt.Errorf("unknown job type: %s", j.Type), 0)
 	}
