@@ -24,14 +24,7 @@ type MockMasterServer struct {
 }
 
 func (m *MockMasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
-	if m.submitJobFunc != nil {
-		return m.submitJobFunc(ctx, req)
-	}
-	return &proto.SubmitJobResponse{
-		JobId:   "job-test-123",
-		Status:  "success",
-		Message: "Job submitted successfully",
-	}, nil
+	return m.submitJobFunc(ctx, req)
 }
 
 func (m *MockMasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
@@ -50,26 +43,11 @@ func (m *MockMasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobSt
 }
 
 func (m *MockMasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
-	if m.listJobsFunc != nil {
-		return m.listJobsFunc(ctx, req)
-	}
-	return &proto.ListJobsResponse{
-		Jobs: []*proto.Job{
-			{Id: "job-1", Type: "image_processing", Status: "completed"},
-			{Id: "job-2", Type: "web_scraping", Status: "running"},
-		},
-		Total: 2,
-	}, nil
+	return m.listJobsFunc(ctx, req)
 }
 
 func (m *MockMasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
-	if m.cancelJobFunc != nil {
-		return m.cancelJobFunc(ctx, req)
-	}
-	return &proto.CancelJobResponse{
-		Success: true,
-		Message: "Job cancelled successfully",
-	}, nil
+	return m.cancelJobFunc(ctx, req)
 }
 
 func startMockServer(t *testing.T, mock *MockMasterServer) string {
@@ -92,38 +70,14 @@ func startMockServer(t *testing.T, mock *MockMasterServer) string {
 	return lis.Addr().String()
 }
 
-func TestNewClient(t *testing.T) {
-	mock := &MockMasterServer{}
-	addr := startMockServer(t, mock)
-
-	client, err := NewClient(addr)
-	require.NoError(t, err)
-	require.NotNil(t, client)
-	require.NotNil(t, client.conn)
-	require.NotNil(t, client.client)
-
-	err = client.Close()
-	assert.NoError(t, err)
-}
-
-func TestNewClient_ConnectionFailure(t *testing.T) {
-	// grpc.NewClient doesn't fail immediately on bad address
-	// It only fails when you try to make actual RPC calls
-	client, err := NewClient("localhost:99999")
-	// Connection succeeds but RPC will fail
-	assert.NoError(t, err)
-	assert.NotNil(t, client)
-	defer client.Close()
-
-	// Try to use the client - this should fail
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, err = client.GetJobStatus(ctx, "test")
-	assert.Error(t, err)
-}
-
-func TestClient_SubmitJob(t *testing.T) {
-	mock := &MockMasterServer{}
+func TestClient_SubmitJobWithTimeout(t *testing.T) {
+	var sent *proto.SubmitJobRequest
+	mock := &MockMasterServer{
+		submitJobFunc: func(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
+			sent = req
+			return &proto.SubmitJobResponse{JobId: "job-test-123", Status: "success"}, nil
+		},
+	}
 	addr := startMockServer(t, mock)
 
 	client, err := NewClient(addr)
@@ -131,10 +85,15 @@ func TestClient_SubmitJob(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobID, err := client.SubmitJob(ctx, "image_processing", []byte("test payload"), 5, 3)
+	jobID, err := client.SubmitJobWithTimeout(ctx, "image_processing", []byte("test payload"), 5, 3, 60)
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, "job-test-123", jobID)
+	assert.Equal(t, "image_processing", sent.Type)
+	assert.Equal(t, []byte("test payload"), sent.Payload)
+	assert.Equal(t, int32(5), sent.Priority)
+	assert.Equal(t, int32(3), sent.MaxRetries)
+	assert.Equal(t, int64(60), sent.TimeoutSeconds)
 }
 
 func TestClient_SubmitJob_Failure(t *testing.T) {
@@ -220,7 +179,13 @@ func TestClient_GetJobStatus_NotFound(t *testing.T) {
 }
 
 func TestClient_ListJobs(t *testing.T) {
-	mock := &MockMasterServer{}
+	var sent *proto.ListJobsRequest
+	mock := &MockMasterServer{
+		listJobsFunc: func(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
+			sent = req
+			return &proto.ListJobsResponse{Jobs: []*proto.Job{{Id: "job-1"}, {Id: "job-2"}}, Total: 22}, nil
+		},
+	}
 	addr := startMockServer(t, mock)
 
 	client, err := NewClient(addr)
@@ -228,11 +193,13 @@ func TestClient_ListJobs(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobs, total, err := client.ListJobs(ctx, 10, 0)
+	jobs, total, err := client.ListJobs(ctx, 2, 20)
 
-	assert.NoError(t, err)
-	assert.Len(t, jobs, 2)
-	assert.Equal(t, int32(2), total)
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), sent.Limit)
+	assert.Equal(t, int32(20), sent.Offset)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, int32(22), total)
 	assert.Equal(t, "job-1", jobs[0].Id)
 	assert.Equal(t, "job-2", jobs[1].Id)
 }
@@ -258,7 +225,13 @@ func TestClient_ListJobs_Error(t *testing.T) {
 }
 
 func TestClient_CancelJob(t *testing.T) {
-	mock := &MockMasterServer{}
+	var sent *proto.CancelJobRequest
+	mock := &MockMasterServer{
+		cancelJobFunc: func(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
+			sent = req
+			return &proto.CancelJobResponse{Success: true}, nil
+		},
+	}
 	addr := startMockServer(t, mock)
 
 	client, err := NewClient(addr)
@@ -268,7 +241,8 @@ func TestClient_CancelJob(t *testing.T) {
 	ctx := context.Background()
 	err = client.CancelJob(ctx, "job-123")
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	assert.Equal(t, "job-123", sent.JobId)
 }
 
 func TestClient_CancelJob_Failure(t *testing.T) {

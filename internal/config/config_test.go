@@ -12,17 +12,16 @@ import (
 
 func TestLoadDefaults(t *testing.T) {
 	// There is no ./config here, so only the defaults apply.
-	os.Unsetenv("CONDUCTOR_PROFILE")
+	t.Setenv("CONDUCTOR_PROFILE", "")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load("")
 	require.NoError(t, err)
-	assert.NotNil(t, cfg)
 
 	assert.Equal(t, ProfileDevelopment, cfg.Profile)
-	assert.NotEmpty(t, cfg.Cluster.NodeID)
-	assert.NotEmpty(t, cfg.Cluster.BindAddr)
+	assert.Equal(t, "dev-node-1", cfg.Cluster.NodeID)
+	assert.Equal(t, "127.0.0.1:7000", cfg.Cluster.BindAddr)
 	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
-	assert.NotEmpty(t, cfg.Scheduler.SchedulingPolicy)
+	assert.Equal(t, "least-loaded", cfg.Scheduler.SchedulingPolicy)
 }
 
 func TestLoadFromFile(t *testing.T) {
@@ -57,71 +56,35 @@ log:
 }
 
 func TestValidation(t *testing.T) {
-	tests := []struct {
-		name    string
-		cfg     Config
-		wantErr bool
-	}{
-		{
-			name: "valid config",
-			cfg: Config{
-				Profile: ProfileDevelopment,
-				Cluster: ClusterConfig{
-					NodeID:   "node-1",
-					BindAddr: "127.0.0.1:7000",
-					RaftDir:  "/tmp/raft",
-				},
-				GRPC: GRPCConfig{
-					MasterPort: 9000,
-					WorkerPort: 9001,
-				},
-				Worker: WorkerConfig{
-					MaxConcurrentJobs: 10,
-					HeartbeatInterval: 3 * time.Second,
-					HeartbeatTimeout:  10 * time.Second,
-				},
-				Scheduler: SchedulerConfig{
-					SchedulingPolicy: "least-loaded",
-					MaxRetries:       3,
-				},
-				Raft: RaftConfig{
-					HeartbeatTimeout: 1 * time.Second,
-					ElectionTimeout:  3 * time.Second,
-					BarrierTimeout:   7 * time.Second,
-					ApplyTimeout:     10 * time.Second,
-				},
-				Security: SecurityConfig{
-					JWT: JWTConfig{SecretKey: "test-secret"},
-				},
-			},
-			wantErr: false,
+	cfg := Config{
+		Profile: ProfileDevelopment,
+		GRPC: GRPCConfig{
+			MasterPort: 9000,
+			WorkerPort: 9001,
 		},
-		{
-			name: "invalid port",
-			cfg: Config{
-				Cluster: ClusterConfig{
-					NodeID:   "node-1",
-					BindAddr: "127.0.0.1:7000",
-				},
-				GRPC: GRPCConfig{
-					MasterPort: 99999,
-				},
-			},
-			wantErr: true,
+		Worker: WorkerConfig{
+			MaxConcurrentJobs: 10,
+			HeartbeatInterval: 3 * time.Second,
+			HeartbeatTimeout:  10 * time.Second,
+		},
+		Scheduler: SchedulerConfig{
+			SchedulingPolicy: "least-loaded",
+			MaxRetries:       3,
+		},
+		Raft: RaftConfig{
+			HeartbeatTimeout: 1 * time.Second,
+			ElectionTimeout:  3 * time.Second,
+			BarrierTimeout:   7 * time.Second,
+			ApplyTimeout:     10 * time.Second,
+		},
+		Security: SecurityConfig{
+			JWT: JWTConfig{SecretKey: "test-secret"},
 		},
 	}
+	require.NoError(t, cfg.Validate())
 
-	for i := range tests {
-		tt := &tests[i]
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.cfg.Validate()
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
+	cfg.GRPC.MasterPort = 65536
+	assert.EqualError(t, cfg.Validate(), "configuration validation failed:\n  - grpc.master_port: must be between 1 and 65535, got 65536\n")
 }
 
 // Each binary checks only its own settings: a master starts without the
@@ -212,8 +175,7 @@ func TestWorkerAdvertiseHost(t *testing.T) {
 }
 
 func TestRaftConfigParsing(t *testing.T) {
-	os.Setenv("CONDUCTOR_PROFILE", "development")
-	defer os.Unsetenv("CONDUCTOR_PROFILE")
+	t.Setenv("CONDUCTOR_PROFILE", "development")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
 	cfg, err := Load("")

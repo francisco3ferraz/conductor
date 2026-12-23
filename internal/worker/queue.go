@@ -281,9 +281,3 @@ func attemptsToProto[V any](attempts map[job.AttemptID]V) []*proto.JobAttempt {
 	}
 	return list
 }
-
-func (jq *JobQueue) Size() int {
-	jq.mu.Lock()
-	defer jq.mu.Unlock()
-	return len(jq.queue)
-}
