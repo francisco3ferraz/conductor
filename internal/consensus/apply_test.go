@@ -7,7 +7,6 @@ import (
 
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -46,8 +45,8 @@ func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "job not found: job-missing")
 
-	require.NoError(t, apply.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
-	require.NoError(t, apply.RegisterWorker(&storage.WorkerInfo{ID: "worker-2"}))
+	require.NoError(t, apply.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, apply.RegisterWorker(&consensus.WorkerInfo{ID: "worker-2"}))
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, apply.SubmitJob(j))
 	assigned, err := apply.AssignJob(j.ID, "worker-1")

@@ -4,13 +4,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 )
 
 // Worker is a registered worker with the load it last reported.
 type Worker struct {
-	*storage.WorkerInfo
+	*consensus.WorkerInfo
 	ActiveJobs int
 }
 

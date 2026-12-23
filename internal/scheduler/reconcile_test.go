@@ -10,7 +10,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +52,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	s.takeLeadership(context.Background())
 
 	for _, id := range []string{"worker-1", "worker-2"} {
-		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
+		require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
 	}
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, s.applier.SubmitJob(j))

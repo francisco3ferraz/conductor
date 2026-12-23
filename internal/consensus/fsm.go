@@ -1,7 +1,9 @@
+// Package consensus replicates the cluster's jobs and workers through Raft.
 package consensus
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -10,16 +12,25 @@ import (
 
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
 )
+
+var ErrNotFound = errors.New("not found")
+
+// WorkerInfo is a registered worker. It is never changed in place: a worker
+// that registers again gets a new one.
+type WorkerInfo struct {
+	ID                string
+	Address           string
+	MaxConcurrentJobs int
+}
 
 // FSM is the state every master replicates by applying the same Raft log.
 type FSM struct {
 	mu              sync.RWMutex
 	jobs            map[string]*job.Job
-	workers         map[string]*storage.WorkerInfo
+	workers         map[string]*WorkerInfo
 	deadLetterQueue map[string]*job.Job // the same *job.Job as in jobs
 	logger          *zap.Logger
 	metrics         *metrics.Metrics
@@ -100,7 +111,7 @@ type DeleteOldJobsPayload struct {
 }
 
 type RegisterWorkerPayload struct {
-	Worker *storage.WorkerInfo `json:"worker"`
+	Worker *WorkerInfo `json:"worker"`
 }
 
 type RemoveWorkerPayload struct {
@@ -118,7 +129,7 @@ type SetLeaderPayload struct {
 func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	return &FSM{
 		jobs:            make(map[string]*job.Job),
-		workers:         make(map[string]*storage.WorkerInfo),
+		workers:         make(map[string]*WorkerInfo),
 		deadLetterQueue: make(map[string]*job.Job),
 		logger:          logger,
 		metrics:         metrics,
@@ -186,7 +197,7 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 func (f *FSM) jobOnAttempt(jobID string, attempt int64) (*job.Job, error) {
 	j, exists := f.jobs[jobID]
 	if !exists {
-		return nil, fmt.Errorf("job %w: %s", storage.ErrNotFound, jobID)
+		return nil, fmt.Errorf("job %w: %s", ErrNotFound, jobID)
 	}
 	if j.Attempt != attempt {
 		return nil, fmt.Errorf("job %s is on attempt %d, not %d", jobID, j.Attempt, attempt)
@@ -355,7 +366,7 @@ func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
 
 	j, exists := f.jobs[p.JobID]
 	if !exists {
-		return fmt.Errorf("CancelJob: job %w: %s", storage.ErrNotFound, p.JobID)
+		return fmt.Errorf("CancelJob: job %w: %s", ErrNotFound, p.JobID)
 	}
 	if err := j.Cancel(p.At); err != nil {
 		return fmt.Errorf("failed to cancel job %s: %w", p.JobID, err)
@@ -373,7 +384,7 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 
 	j, exists := f.deadLetterQueue[p.JobID]
 	if !exists {
-		return fmt.Errorf("RetryFromDLQ: dead-lettered job %w: %s", storage.ErrNotFound, p.JobID)
+		return fmt.Errorf("RetryFromDLQ: dead-lettered job %w: %s", ErrNotFound, p.JobID)
 	}
 
 	delete(f.deadLetterQueue, p.JobID)
@@ -482,7 +493,7 @@ func (f *FSM) ListJobs() []*job.Job {
 func copyOf(jobs map[string]*job.Job, id string) (*job.Job, error) {
 	j, exists := jobs[id]
 	if !exists {
-		return nil, storage.ErrNotFound
+		return nil, ErrNotFound
 	}
 	c := *j
 	return &c, nil
@@ -513,22 +524,22 @@ func (f *FSM) JobCounts() (pending, active, dead int) {
 	return pending, active, len(f.deadLetterQueue)
 }
 
-func (f *FSM) GetWorker(id string) (*storage.WorkerInfo, error) {
+func (f *FSM) GetWorker(id string) (*WorkerInfo, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
 	w, exists := f.workers[id]
 	if !exists {
-		return nil, storage.ErrNotFound
+		return nil, ErrNotFound
 	}
 	return w, nil
 }
 
-func (f *FSM) ListWorkers() []*storage.WorkerInfo {
+func (f *FSM) ListWorkers() []*WorkerInfo {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	workers := make([]*storage.WorkerInfo, 0, len(f.workers))
+	workers := make([]*WorkerInfo, 0, len(f.workers))
 	for _, w := range f.workers {
 		workers = append(workers, w)
 	}

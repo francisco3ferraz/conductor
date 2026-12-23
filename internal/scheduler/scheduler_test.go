@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/config"
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,7 +55,7 @@ func TestOldJobsAreDeletedAfterTheRetentionTime(t *testing.T) {
 
 	s.deleteOldJobs(j.CompletedAt.Add(24 * time.Hour))
 	_, err = fsm.GetJob(id)
-	assert.ErrorIs(t, err, storage.ErrNotFound)
+	assert.ErrorIs(t, err, consensus.ErrNotFound)
 }
 
 func TestStopEndsTheSchedulingLoop(t *testing.T) {

@@ -7,12 +7,11 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
@@ -76,7 +75,7 @@ func (f fakeLoads) WorkerLoad(id string) (int, time.Time, bool) {
 
 func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
 	s, _ := newLeaderMaster(t)
-	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4}))
+	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4}))
 	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
@@ -101,7 +100,7 @@ func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
 func TestClusterHealthCountsRegisteredWorkers(t *testing.T) {
 	s, _ := newLeaderMaster(t)
 	for _, id := range []string{"worker-1", "worker-2", "worker-3"} {
-		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, MaxConcurrentJobs: 4}))
+		require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, MaxConcurrentJobs: 4}))
 	}
 	require.NoError(t, s.applier.RemoveWorker("worker-3"))
 
@@ -154,7 +153,7 @@ func assignJob(t *testing.T, s *MasterServer) string {
 	t.Helper()
 	resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "test_sleep"})
 	require.NoError(t, err)
-	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	_, err = s.applier.AssignJob(resp.JobId, "worker-1")
 	require.NoError(t, err)
 	return resp.JobId
@@ -242,7 +241,7 @@ func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
 	// job-00 and job-01 are the newest, job-38 and job-39 the oldest; each
 	// pair shares a creation time. All 40 exhaust their one attempt.
 	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	for i := range 40 {
 		id := fmt.Sprintf("job-%02d", i)
 		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxRetries: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))

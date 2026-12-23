@@ -8,7 +8,6 @@ import (
 
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +28,7 @@ func apply(t *testing.T, fsm *consensus.FSM, cmdType string, payload any) error 
 func registerWorker(t *testing.T, fsm *consensus.FSM, id string) {
 	t.Helper()
 	require.NoError(t, apply(t, fsm, consensus.CommandRegisterWorker, consensus.RegisterWorkerPayload{
-		Worker: &storage.WorkerInfo{ID: id, Address: id + ":9001", MaxConcurrentJobs: 4},
+		Worker: &consensus.WorkerInfo{ID: id, Address: id + ":9001", MaxConcurrentJobs: 4},
 	}))
 }
 
@@ -251,7 +250,7 @@ func TestDeleteOldJobsKeepsEverythingStillNeeded(t *testing.T) {
 
 	for _, id := range old {
 		_, err := fsm.GetJob(id)
-		assert.ErrorIs(t, err, storage.ErrNotFound)
+		assert.ErrorIs(t, err, consensus.ErrNotFound)
 	}
 	var left []string
 	for _, j := range fsm.ListJobs() {

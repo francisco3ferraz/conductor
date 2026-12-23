@@ -10,11 +10,10 @@ import (
 	"strings"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -111,7 +110,7 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 // commit is Unavailable, which tells clients and workers to try again.
 func applyError(err error) error {
 	switch {
-	case errors.Is(err, storage.ErrNotFound):
+	case errors.Is(err, consensus.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, consensus.ErrRejected):
 		return status.Error(codes.FailedPrecondition, err.Error())

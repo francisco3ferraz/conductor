@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,7 +56,7 @@ func TestJobQueue_SamePriority_FIFO(t *testing.T) {
 }
 
 func testWorker(id string, activeJobs int) *Worker {
-	return &Worker{WorkerInfo: &storage.WorkerInfo{ID: id, MaxConcurrentJobs: 10}, ActiveJobs: activeJobs}
+	return &Worker{WorkerInfo: &consensus.WorkerInfo{ID: id, MaxConcurrentJobs: 10}, ActiveJobs: activeJobs}
 }
 
 func TestRoundRobinPolicy(t *testing.T) {

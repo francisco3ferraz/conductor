@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 )
 
 // ApplyCommand writes commands to the Raft log. Each method returns once the
@@ -90,7 +89,7 @@ func (a *ApplyCommand) DeleteOldJobs(endedBy time.Time) error {
 	return a.apply(CommandDeleteOldJobs, DeleteOldJobsPayload{EndedBy: endedBy})
 }
 
-func (a *ApplyCommand) RegisterWorker(worker *storage.WorkerInfo) error {
+func (a *ApplyCommand) RegisterWorker(worker *WorkerInfo) error {
 	return a.apply(CommandRegisterWorker, RegisterWorkerPayload{Worker: worker})
 }
 

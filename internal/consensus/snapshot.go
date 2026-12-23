@@ -8,14 +8,13 @@ import (
 	"maps"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
 )
 
 type FSMSnapshot struct {
 	jobs            map[string]*job.Job
-	workers         map[string]*storage.WorkerInfo
+	workers         map[string]*WorkerInfo
 	deadLetterQueue map[string]*job.Job
 	leader          SetLeaderPayload
 }
@@ -82,10 +81,10 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 	defer rc.Close()
 
 	var snapshot struct {
-		Jobs            map[string]*job.Job            `json:"jobs"`
-		Workers         map[string]*storage.WorkerInfo `json:"workers"`
-		DeadLetterQueue map[string]*job.Job            `json:"dead_letter_queue"`
-		Leader          SetLeaderPayload               `json:"leader"`
+		Jobs            map[string]*job.Job    `json:"jobs"`
+		Workers         map[string]*WorkerInfo `json:"workers"`
+		DeadLetterQueue map[string]*job.Job    `json:"dead_letter_queue"`
+		Leader          SetLeaderPayload       `json:"leader"`
 	}
 
 	gzReader, err := gzip.NewReader(rc)

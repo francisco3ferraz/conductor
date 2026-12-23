@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 )
 
@@ -44,7 +44,7 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 	s.loads[id] = workerLoad{lastHeartbeat: time.Now()}
 	s.loadsMu.Unlock()
 
-	if err := s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, Address: address, MaxConcurrentJobs: maxJobs}); err != nil {
+	if err := s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, Address: address, MaxConcurrentJobs: maxJobs}); err != nil {
 		return err
 	}
 

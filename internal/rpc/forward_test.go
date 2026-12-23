@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -60,7 +60,7 @@ func TestFollowerReadsSeeEveryFinishedWrite(t *testing.T) {
 func TestFollowerForwardsDLQCalls(t *testing.T) {
 	leader, _, viaFollower := newPair(t)
 	require.NoError(t, leader.applier.SubmitJob(&job.Job{ID: "job-1", MaxRetries: 1}))
-	require.NoError(t, leader.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, leader.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	assigned, err := leader.applier.AssignJob("job-1", "worker-1")
 	require.NoError(t, err)
 	require.NoError(t, leader.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
