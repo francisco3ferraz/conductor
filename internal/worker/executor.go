@@ -14,12 +14,15 @@ import (
 type Executor struct {
 	workerID string
 	logger   *zap.Logger
+	// Jobs run concurrently, so this must be safe for concurrent use; a *rand.Rand's method is not.
+	randFloat32 func() float32
 }
 
 func NewExecutor(workerID string, logger *zap.Logger) *Executor {
 	return &Executor{
-		workerID: workerID,
-		logger:   logger,
+		workerID:    workerID,
+		logger:      logger,
+		randFloat32: rand.Float32,
 	}
 }
 
@@ -83,7 +86,7 @@ func (e *Executor) executeWebScraping(ctx context.Context, j *job.Job) *job.Resu
 
 	select {
 	case <-time.After(processingTime):
-		if rand.Float32() < 0.9 {
+		if e.randFloat32() < 0.9 {
 			output := fmt.Sprintf("Scraped data from: %s (worker: %s)", string(j.Payload), e.workerID)
 			return job.NewResult([]byte(output), processingTime)
 		}
