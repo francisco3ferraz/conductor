@@ -41,7 +41,9 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 	}
 
 	// Not ctx: it ends when this call returns, and the job runs longer.
-	w.jobQueue.Enqueue(context.Background(), j)
+	if err := w.jobQueue.Enqueue(context.Background(), j); err != nil {
+		return &proto.AssignJobResponse{Accepted: false, Message: err.Error()}, nil
+	}
 
 	return &proto.AssignJobResponse{
 		Accepted: true,

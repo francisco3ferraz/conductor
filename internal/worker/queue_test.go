@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -211,6 +212,55 @@ func TestJobQueue_DropsRefusedResult(t *testing.T) {
 	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
 	queue.Stop()
 	assert.Len(t, reporter.reports, 1)
+}
+
+// sleepAttempt is one attempt of job "j", which runs 30s unless stopped.
+func sleepAttempt(attempt int64) *job.Job {
+	return &job.Job{ID: "j", Attempt: attempt, Type: job.TypeTestSleep, Status: job.StatusAssigned}
+}
+
+func TestJobQueue_NewerAttemptReplacesQueuedOne(t *testing.T) {
+	queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), nil, 1, zap.NewNop()) // not started: jobs stay queued
+
+	require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(1)))
+	require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(3)))
+	assert.Equal(t, []*proto.JobAttempt{{JobId: "j", Attempt: 3}}, queue.Held())
+
+	assert.EqualError(t, queue.Enqueue(context.Background(), sleepAttempt(2)), "already holds attempt 3 of job j, not taking attempt 2")
+	assert.Equal(t, []*proto.JobAttempt{{JobId: "j", Attempt: 3}}, queue.Held())
+	assert.Equal(t, 1, queue.Size())
+}
+
+// Each attempt replaces the one before it at some stage of being queued,
+// started or stopped. Free slots let a new attempt start at once, but it must
+// wait until the old one has stopped.
+func TestJobQueue_NeverRunsTwoAttemptsOfAJobAtOnce(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	queue := NewJobQueue(NewExecutor("test-worker", zap.New(core)), nil, 4, zap.NewNop())
+	queue.Start()
+	defer queue.Stop()
+
+	const last = 300
+	for attempt := int64(1); attempt <= last; attempt++ {
+		require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(attempt)))
+		time.Sleep(time.Duration(attempt%4) * 50 * time.Microsecond)
+	}
+	require.Eventually(t, func() bool {
+		held := queue.Held()
+		return len(held) == 1 && held[0].Attempt == last && len(queue.Running()) == 1
+	}, 5*time.Second, time.Millisecond)
+	require.True(t, queue.Cancel(job.AttemptID{JobID: "j", Attempt: last}))
+	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
+
+	entries := logs.All()
+	require.NotEmpty(t, entries)
+	require.Zero(t, len(entries)%2)
+	for i := 0; i < len(entries); i += 2 {
+		require.Equal(t, "Executing job", entries[i].Message, "entry %d", i)
+		require.Equal(t, "Job execution complete", entries[i+1].Message, "entry %d", i+1)
+		require.Equal(t, entries[i].ContextMap()["attempt"], entries[i+1].ContextMap()["attempt"])
+	}
+	assert.Equal(t, int64(last), entries[len(entries)-1].ContextMap()["attempt"])
 }
 
 func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
