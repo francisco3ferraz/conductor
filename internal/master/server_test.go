@@ -47,7 +47,7 @@ func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 		AdvertiseAddr:     raftAddr,
 		DataDir:           t.TempDir(),
 		Bootstrap:         bootstrap,
-		JoinAddr:          "added by the test",
+		WillJoin:          !bootstrap,
 		HeartbeatTimeout:  500 * time.Millisecond,
 		ElectionTimeout:   time.Second,
 		SnapshotInterval:  time.Hour,

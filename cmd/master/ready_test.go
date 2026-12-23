@@ -31,7 +31,7 @@ func raftNode(t *testing.T, bootstrap bool) *consensus.RaftNode {
 		AdvertiseAddr:     addr,
 		DataDir:           t.TempDir(),
 		Bootstrap:         bootstrap,
-		JoinAddr:          "127.0.0.1:1",
+		WillJoin:          !bootstrap,
 		HeartbeatTimeout:  500 * time.Millisecond,
 		ElectionTimeout:   time.Second,
 		SnapshotInterval:  time.Hour,

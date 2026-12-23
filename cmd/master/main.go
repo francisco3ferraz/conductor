@@ -117,7 +117,7 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		return fmt.Errorf("failed to read cluster membership: %w", err)
 	}
 	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" && !isMember {
-		if err := joinCluster(raftConfig, authManager, peerCreds, logger); err != nil {
+		if err := joinCluster(cfg.Cluster.JoinAddr, raftConfig, authManager, peerCreds, logger); err != nil {
 			return err
 		}
 	}
@@ -219,7 +219,7 @@ func newRaftConfig(cfg *config.Config, logger *zap.Logger) (*consensus.Config, e
 		AdvertiseAddr:     net.JoinHostPort(cfg.Cluster.AdvertiseHost, raftPort),
 		DataDir:           cfg.Cluster.RaftDir,
 		Bootstrap:         cfg.Cluster.Bootstrap,
-		JoinAddr:          cfg.Cluster.JoinAddr,
+		WillJoin:          cfg.Cluster.JoinAddr != "",
 		HeartbeatTimeout:  cfg.Raft.HeartbeatTimeout,
 		ElectionTimeout:   cfg.Raft.ElectionTimeout,
 		SnapshotInterval:  cfg.Raft.SnapshotInterval,
@@ -228,12 +228,12 @@ func newRaftConfig(cfg *config.Config, logger *zap.Logger) (*consensus.Config, e
 	}, nil
 }
 
-func joinCluster(raftConfig *consensus.Config, authManager *security.AuthManager, creds credentials.TransportCredentials, logger *zap.Logger) error {
-	logger.Info("Joining existing cluster", zap.String("join_addr", raftConfig.JoinAddr))
+func joinCluster(joinAddr string, raftConfig *consensus.Config, authManager *security.AuthManager, creds credentials.TransportCredentials, logger *zap.Logger) error {
+	logger.Info("Joining existing cluster", zap.String("join_addr", joinAddr))
 
 	conns := rpc.NewConnPool(creds)
 	defer conns.Close()
-	conn, err := conns.Get(raftConfig.JoinAddr)
+	conn, err := conns.Get(joinAddr)
 	if err != nil {
 		return fmt.Errorf("failed to connect to cluster: %w", err)
 	}
