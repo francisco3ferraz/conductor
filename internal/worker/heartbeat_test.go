@@ -11,8 +11,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// The leader's least-loaded policy reads ActiveJobs, so it must count every
-// job the worker holds, not just the one executing.
 func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 	held := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}, {JobId: "job-b", Attempt: 2}, {JobId: "job-c", Attempt: 1}}
 	running := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}}

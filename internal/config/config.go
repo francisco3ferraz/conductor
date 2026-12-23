@@ -179,7 +179,6 @@ func Load(configPath string) (*Config, error) {
 
 	v.SetConfigFile(configPath)
 	if err := v.ReadInConfig(); err != nil {
-		// Development also runs outside the repository root, on defaults alone.
 		if configPath != devConfigFile || !os.IsNotExist(err) {
 			return nil, fmt.Errorf("failed to read config file '%s': %w", configPath, err)
 		}
@@ -278,8 +277,6 @@ func setCommonDefaults(v *viper.Viper) {
 
 	v.SetDefault("worker.heartbeat_interval", "3s")
 	v.SetDefault("worker.heartbeat_timeout", "10s")
-	// With the 5s for reporting cancelled jobs, under the 30s that Kubernetes
-	// waits before it kills a process.
 	v.SetDefault("worker.shutdown_delay", "20s")
 	v.SetDefault("worker.http_port", 8081)
 
@@ -321,9 +318,7 @@ func setDevDefaults(v *viper.Viper) {
 	v.SetDefault("security.jwt.skip_expiry", true)
 }
 
-// setDeployedDefaults holds what staging and production share. Settings that
-// differ per node or per deployment have no default, so forgetting one fails
-// validation.
+// setDeployedDefaults holds what staging and production share.
 func setDeployedDefaults(v *viper.Viper) {
 	v.SetDefault("cluster.raft_dir", "/var/lib/conductor/raft")
 
@@ -454,8 +449,6 @@ func (c *Config) Validate() error {
 			errors = append(errors, ValidationError{"security.jwt.skip_expiry", "cannot be enabled in production"})
 		}
 	}
-	// Required in every profile: with an empty key, tokens are signed and
-	// checked with no secret at all.
 	if c.Security.JWT.SecretKey == "" {
 		errors = append(errors, ValidationError{"security.jwt.secret_key", "must be set via the JWT_SECRET_KEY environment variable"})
 	}

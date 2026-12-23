@@ -51,8 +51,7 @@ const (
 	commandSetLeader      = "set_leader"
 )
 
-// command is one Raft log entry. Every time in a payload is set by the leader,
-// so all replicas store the same one. An Attempt in a payload, and the WorkerID
+// command is one Raft log entry. An Attempt in a payload, and the WorkerID
 // beside it, must match the job's current ones.
 type command struct {
 	Type    string          `json:"type"`
@@ -118,8 +117,6 @@ type removeWorkerPayload struct {
 	At       time.Time `json:"at"`
 }
 
-// setLeaderPayload records where a leader serves gRPC. Raft only knows each
-// node's Raft address, so followers need this to forward client requests.
 type setLeaderPayload struct {
 	NodeID   string `json:"node_id"`
 	GRPCAddr string `json:"grpc_addr"`
@@ -191,8 +188,6 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) any {
 	return nil
 }
 
-// jobOnAttempt returns a job if attempt is its current one. It is called while
-// applying, not before proposing, because the job can change in between.
 func (f *FSM) jobOnAttempt(jobID string, attempt int64) (*job.Job, error) {
 	j, exists := f.jobs[jobID]
 	if !exists {
@@ -204,8 +199,6 @@ func (f *FSM) jobOnAttempt(jobID string, attempt int64) (*job.Job, error) {
 	return j, nil
 }
 
-// applyAssignJob responds with a copy of the assigned job, so the leader pushes
-// the attempt this command created even if the job has changed since.
 func (f *FSM) applyAssignJob(payload json.RawMessage) any {
 	var p assignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
@@ -217,8 +210,6 @@ func (f *FSM) applyAssignJob(payload json.RawMessage) any {
 		return fmt.Errorf("AssignJob: job not found: %s", p.JobID)
 	}
 
-	// The worker may have been removed after the leader picked it. Its removal
-	// has already failed its jobs, so nothing would ever free this one.
 	if _, exists := f.workers[p.WorkerID]; !exists {
 		return fmt.Errorf("AssignJob: worker not registered: %s", p.WorkerID)
 	}
@@ -292,7 +283,6 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) any {
 		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
 	}
 
-	// A job shorter than a heartbeat can complete before its start was recorded.
 	var duration float64
 	if !job.StartedAt.IsZero() {
 		duration = p.At.Sub(job.StartedAt).Seconds()
@@ -326,15 +316,11 @@ func (f *FSM) applyFailJob(payload json.RawMessage) any {
 	return f.failJob(j, p.Error, p.At)
 }
 
-// failJob spends one attempt of j: it is retried, or dead-lettered if that was
-// its last one.
 func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 	if err := j.Fail(errMsg, at); err != nil {
 		return fmt.Errorf("failed to mark job %s as failed: %w", j.ID, err)
 	}
 
-	// A job out of attempts enters the DLQ in this same log entry, so no
-	// replica ever sees it failed but not dead-lettered.
 	if j.Status == job.StatusFailed {
 		f.deadLetterQueue[j.ID] = j
 		f.logger.Info("Job moved to dead letter queue",
@@ -430,9 +416,6 @@ func (f *FSM) applyRemoveWorker(payload json.RawMessage) any {
 
 	delete(f.workers, p.WorkerID)
 
-	// The jobs fail in this same log entry, so a leader that dies here cannot
-	// leave them assigned to a worker nobody lists. Replicas visit them in
-	// different orders, which is safe because no job's outcome depends on another's.
 	for _, j := range f.jobs {
 		if j.AssignedTo != p.WorkerID || (j.Status != job.StatusAssigned && j.Status != job.StatusRunning) {
 			continue

@@ -18,7 +18,7 @@ import (
 )
 
 // AuthManager issues and checks the JWTs that clients and workers present to
-// the masters. All tokens are signed with one shared HMAC secret.
+// the masters.
 type AuthManager struct {
 	config *JWTConfig
 	logger *zap.Logger
@@ -80,9 +80,7 @@ func (am *AuthManager) GenerateToken(userID string, role Role, expiry time.Durat
 	return token, nil
 }
 
-// NodeToken signs a token for one call from a master or worker. Nodes sign a new
-// one for each call, so it only has to outlast the call and the difference
-// between two nodes' clocks.
+// NodeToken signs a token for one call from a master or worker.
 func (am *AuthManager) NodeToken(nodeID string) (string, error) {
 	return am.GenerateToken(nodeID, RoleNode, 5*time.Minute)
 }

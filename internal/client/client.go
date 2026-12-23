@@ -65,8 +65,6 @@ func New(masterAddr string, opts ...Option) (*Client, error) {
 		opt(options)
 	}
 
-	// Skips a DNS lookup for settings Conductor doesn't publish. It can stall
-	// the first call for seconds when the DNS server is slow.
 	dialOptions := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 
 	if options.tlsConfig != nil {
@@ -137,7 +135,7 @@ func (t tokenAuth) GetRequestMetadata(ctx context.Context, uri ...string) (map[s
 }
 
 func (t tokenAuth) RequireTransportSecurity() bool {
-	return false // development masters serve plaintext
+	return false
 }
 
 func (c *Client) Close() error {
@@ -206,8 +204,6 @@ func (c *Client) CancelJob(ctx context.Context, jobID string) error {
 	return nil
 }
 
-// WaitForJobCompletion returns once the job has completed, failed for good or
-// been cancelled.
 func (c *Client) WaitForJobCompletion(ctx context.Context, jobID string, pollInterval time.Duration) (*proto.Job, error) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()

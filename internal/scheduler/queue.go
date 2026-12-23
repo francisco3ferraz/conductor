@@ -6,8 +6,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 )
 
-// jobHeap puts the highest priority first, and the oldest job among equals. It
-// implements heap.Interface.
 type jobHeap []*job.Job
 
 func (h jobHeap) Len() int { return len(h) }

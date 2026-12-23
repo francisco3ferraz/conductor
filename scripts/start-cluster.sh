@@ -82,7 +82,6 @@ for i in 1 2 3; do
         use_cert "$name"
         export NODE_ID=$name BIND_ADDR=localhost:710$i GRPC_MASTER_PORT=910$i HTTP_PORT=810$i METRICS_PORT=211$i
         export RAFT_DIR="$STATE/data/$name"
-        # The first master starts the cluster; the others join it.
         if [ "$i" -eq 1 ]; then
             export BOOTSTRAP=true JOIN_ADDR=
         else

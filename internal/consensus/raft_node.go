@@ -28,7 +28,7 @@ type Config struct {
 	AdvertiseAddr string // host:port other nodes reach this one at
 	DataDir       string
 	Bootstrap     bool
-	JoinAddr      string // The caller sends the join; here it only tells that one will come
+	JoinAddr      string
 
 	HeartbeatTimeout time.Duration
 	ElectionTimeout  time.Duration
@@ -106,7 +106,6 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 			},
 		}
 		err := raft.BootstrapCluster(raftConfig, logStore, stableStore, snapshotStore, transport, configuration)
-		// A restarted node keeps the bootstrap setting but already has its state.
 		if err != nil && !errors.Is(err, raft.ErrCantBootstrap) {
 			return nil, fmt.Errorf("failed to bootstrap cluster: %w", err)
 		}
@@ -145,7 +144,6 @@ func (rn *RaftNode) IsMember() (bool, error) {
 // sending it again is refused again. Any other Apply error is Raft's own.
 var ErrRejected = errors.New("command rejected by state machine")
 
-// Apply commits a command and returns the FSM's response to it.
 func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) (any, error) {
 	future := rn.raft.Apply(cmd, timeout)
 	if err := future.Error(); err != nil {

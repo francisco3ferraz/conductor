@@ -10,9 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// forwardedKey marks a call that another master already forwarded. Right after
-// an election two masters can each believe the other leads, and would
-// otherwise pass the call back and forth.
+// forwardedKey marks a call that another master already forwarded.
 const forwardedKey = "conductor-forwarded"
 
 // forward sends a client call this master received as a follower to the leader
@@ -32,7 +30,6 @@ func forward[Req, Resp any](ctx context.Context, s *Server, req *Req, call func(
 	}
 
 	out := metadata.Pairs(forwardedKey, "true")
-	// The leader authenticates the original caller, not this follower.
 	out.Set("authorization", in.Get("authorization")...)
 	return call(proto.NewMasterServiceClient(conn), metadata.NewOutgoingContext(ctx, out), req)
 }

@@ -61,8 +61,7 @@ func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, w
 	}
 }
 
-// Start runs the scheduling loop until ctx ends or Stop is called. Only this
-// loop assigns jobs, so two scheduling passes never run at once.
+// Start runs the scheduling loop until ctx ends or Stop is called.
 func (s *Scheduler) Start(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -81,7 +80,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.logger.Info("Scheduler stopped")
 			return
 		case <-ticker.C:
-			// One bad pass must not end scheduling on this master for good.
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
@@ -115,16 +113,11 @@ func (s *Scheduler) watchLeadership(ctx context.Context) {
 }
 
 // leading reports whether this master is the leader and takeLeadership has
-// finished in this term. Checking the term covers a master that loses and wins
-// back leadership: it must not remove workers by the heartbeats of its old term.
+// finished in this term.
 func (s *Scheduler) leading() bool {
 	return s.raftNode.IsLeader() && s.raftNode.Term() == s.readyTerm.Load()
 }
 
-// takeLeadership prepares this master to lead: it catches up with the Raft
-// log, gives every worker a full heartbeat timeout to reach it, then announces
-// its gRPC address so followers start forwarding to it. It retries until it
-// succeeds or leadership is lost, because until then nothing can be scheduled.
 func (s *Scheduler) takeLeadership(ctx context.Context) {
 	grpcAddr := net.JoinHostPort(s.cfg.Cluster.AdvertiseHost, strconv.Itoa(s.cfg.GRPC.MasterPort))
 
@@ -174,8 +167,6 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 				zap.Duration("elapsed", time.Since(j.StartedAt)),
 			)
 
-			// Recorded before the worker is told: once told, the worker reports
-			// "context canceled", which would be recorded instead of the timeout.
 			timeoutErr := fmt.Sprintf("job timed out after %v", j.TimeoutDuration())
 			if err := s.applier.FailJob(j.AttemptID(), j.AssignedTo, timeoutErr); err != nil {
 				s.logger.Error("Failed to timeout job",
@@ -225,15 +216,12 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		j := queue.dequeue()
 
 		start := time.Now()
-		// Read again for each job: the last one took a slot, and a push can
-		// block long enough for its worker to be removed.
 		worker := s.policy.selectWorker(j, s.availableWorkers())
 		if worker == nil {
 			s.logger.Debug("No available workers")
 			break
 		}
 
-		// Recorded before the push, so a new leader knows who may be running the job.
 		assigned, err := s.applier.AssignJob(j.ID, worker.ID)
 		if err != nil {
 			s.logger.Error("Failed to assign job in Raft",
@@ -261,8 +249,6 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			case err == nil:
 				s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
 			case errors.Is(err, consensus.ErrRejected):
-				// The push can time out here and still reach the worker, which
-				// may have started the job by now. That attempt must go on.
 				s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
 			default:
 				s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
@@ -287,7 +273,6 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			zap.Int("priority", j.Priority),
 		)
 
-		// A cancel that reached the worker before the push found nothing to stop.
 		if s.attemptEnded(assigned.AttemptID()) {
 			if err := s.CancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
 				s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
@@ -297,14 +282,10 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 }
 
 // attemptEnded reports whether an attempt is over: finished, cancelled or
-// followed by a newer one. An attempt newer than this master knows of is not
-// over: a deposed leader hears of attempts its successor made.
+// followed by a newer one.
 func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
 	j, err := s.fsm.Job(id.JobID)
 	if err != nil {
-		// Deleted, or assigned by a newer leader this master has not heard from.
-		// Stopping the second would lose work; running the first only wastes some,
-		// because its result is refused.
 		return false
 	}
 	active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
@@ -312,8 +293,7 @@ func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
 }
 
 // recordStarts moves the jobs a worker reports running from assigned to
-// running in Raft, which starts their timeout. The start time is when the
-// leader heard about it, up to one heartbeat after the worker began.
+// running in Raft, which starts their timeout.
 func (s *Scheduler) recordStarts(workerID string, running []*proto.JobAttempt, now time.Time) {
 	for _, a := range running {
 		id := job.AttemptID{JobID: a.JobId, Attempt: a.Attempt}
@@ -328,18 +308,13 @@ func (s *Scheduler) recordStarts(workerID string, running []*proto.JobAttempt, n
 }
 
 // lostAssignmentGrace is how long a job assigned to a worker may be missing
-// from its heartbeats before it is re-queued. It covers a push still in
-// flight (up to the assignment timeout) and a heartbeat built just before the
-// push arrived (the next heartbeat lists it).
+// from its heartbeats before it is re-queued.
 func (s *Scheduler) lostAssignmentGrace() time.Duration {
 	return s.cfg.Scheduler.AssignmentTimeout + 2*s.cfg.Worker.HeartbeatInterval
 }
 
 // reconcileAssignments re-queues jobs that Raft gives to workerID but the
-// worker does not hold. An assigned job was never received (a leader recorded
-// the assignment and died before pushing it), so it is re-queued without
-// counting a failure. A running job was lost by the worker, for example in a
-// restart, so the attempt counts as failed.
+// worker does not hold.
 func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.JobAttempt, now time.Time) {
 	held := make(map[job.AttemptID]bool, len(heldAttempts))
 	for _, a := range heldAttempts {

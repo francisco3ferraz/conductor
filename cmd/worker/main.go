@@ -54,8 +54,6 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		zap.Int("max_jobs", cfg.Worker.MaxConcurrentJobs),
 	)
 
-	// This server checks no token: with mTLS, only a node holding a certificate
-	// from the cluster CA can push or cancel jobs here.
 	var tlsCreds credentials.TransportCredentials
 	serverOpts := []grpc.ServerOption{rpc.ServerInterceptors(logger)}
 	if cfg.Security.TLS.Enabled {
@@ -75,7 +73,6 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		)
 	}
 
-	// Workers share the masters' signing secret and issue their own tokens.
 	authManager := security.NewAuthManager(&security.JWTConfig{
 		SecretKey: cfg.Security.JWT.SecretKey,
 		Issuer:    cfg.Security.JWT.Issuer,
@@ -153,7 +150,6 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		logger.Error("Failed to tell the leader that this worker is stopping", zap.Error(err))
 	}
 	logger.Info("Waiting for held jobs", zap.Duration("at_most", cfg.Worker.ShutdownDelay))
-	// Heartbeats go on meanwhile, or the leader would give these jobs away.
 	jobQueue.Shutdown(jobsCtx)
 	heartbeatCancel()
 
@@ -166,8 +162,6 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	grpcServer.GracefulStop()
 	logger.Info("gRPC server stopped")
 
-	// The worker does not deregister: the leader removes it once it has been
-	// silent for the heartbeat timeout.
 	workerClient.Close()
 	logger.Info("Shutdown complete")
 	return nil

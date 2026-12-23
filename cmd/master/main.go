@@ -116,15 +116,12 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("failed to read cluster membership: %w", err)
 	}
-	// A restarted member must not join again: the node at the join address may
-	// be down or no longer the leader, and the join would fail.
 	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" && !isMember {
 		if err := joinCluster(raftConfig, authManager, peerCreds, logger); err != nil {
 			return err
 		}
 	}
 
-	// Not fatal: after a full restart the leader may need a node that is not up yet.
 	if err := raftNode.WaitForLeader(30 * time.Second); err != nil {
 		logger.Warn("No leader elected yet", zap.Error(err))
 	} else {
@@ -231,7 +228,6 @@ func newRaftConfig(cfg *config.Config, logger *zap.Logger) (*consensus.Config, e
 	}, nil
 }
 
-// joinCluster asks the leader at the join address to add this node.
 func joinCluster(raftConfig *consensus.Config, authManager *security.AuthManager, creds credentials.TransportCredentials, logger *zap.Logger) error {
 	logger.Info("Joining existing cluster", zap.String("join_addr", raftConfig.JoinAddr))
 

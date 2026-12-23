@@ -33,7 +33,6 @@ type Scheduler interface {
 	PendingJobCount() int
 }
 
-// workerStatusActive is the only status: a worker that goes silent is removed.
 const workerStatusActive = "active"
 
 type Server struct {
@@ -121,9 +120,8 @@ func applyError(err error) error {
 	}
 }
 
-// catchUp waits until the FSM has applied every write made before this call, so
-// a client that reads after writing sees its write. It fails on a leader that
-// has lost its majority, whose state may be out of date.
+// catchUp waits until the FSM has applied every write made before this call. It
+// fails on a leader that has lost its majority.
 func (s *Server) catchUp(ctx context.Context) error {
 	timeout := s.cfg.Raft.BarrierTimeout
 	if deadline, ok := ctx.Deadline(); ok {
@@ -217,8 +215,6 @@ func (s *Server) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*p
 
 	s.logger.Info("Cancelling job via gRPC", zap.String("job_id", req.JobId))
 
-	// Recorded before the worker is told: once told, the worker reports the
-	// job as failed, which would retry a job not yet marked cancelled.
 	if err := s.applier.CancelJob(req.JobId); err != nil {
 		return nil, applyError(err)
 	}
@@ -229,7 +225,6 @@ func (s *Server) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*p
 	}
 	if j.AssignedTo != "" {
 		if err := s.scheduler.CancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "user_cancelled"); err != nil {
-			// Still cancelled: the worker stops the job at its next heartbeat.
 			s.logger.Warn("Failed to cancel job on worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", j.AssignedTo),
@@ -311,8 +306,6 @@ func (s *Server) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*p
 		zap.Int32("active_jobs", req.Stats.ActiveJobs),
 	)
 
-	// An acknowledged heartbeat tells the worker it can be given jobs, so one
-	// that was removed must hear that it has to register again.
 	if _, err := s.fsm.Worker(req.WorkerId); err != nil {
 		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
@@ -443,8 +436,6 @@ func (s *Server) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQReques
 	}, nil
 }
 
-// GetClusterHealth is not forwarded: each master describes the cluster as it
-// sees it.
 func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
 	isLeader := s.raftNode.IsLeader()
 	leaderID := s.raftNode.LeaderID()
@@ -484,7 +475,7 @@ func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHeal
 		LeaderAddress:     leaderAddr,
 		IsLeader:          isLeader,
 		WorkerCount:       int32(workerCount),
-		ActiveWorkerCount: int32(workerCount), // see workerStatusActive
+		ActiveWorkerCount: int32(workerCount),
 		PendingJobs:       int32(pendingCount),
 		RunningJobs:       int32(runningCount),
 		DlqJobs:           int32(dlqCount),

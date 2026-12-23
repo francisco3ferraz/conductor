@@ -161,7 +161,7 @@ func TestStoppingWorkerDeliversItsResult(t *testing.T) {
 	if err := workers[stopping].Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond) // the leader has heard that the worker is stopping
+	time.Sleep(500 * time.Millisecond)
 	during := submit(t, m, "image_processing")
 
 	j := waitForTerminal(t, m, id, 30*time.Second)
@@ -357,7 +357,6 @@ func health(m *master) (*proto.GetClusterHealthResponse, error) {
 	return healthWith(m, creds)
 }
 
-// dial skips a DNS lookup that can stall for longer than health waits.
 func dial(m *master, creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
 	return grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(creds), grpc.WithDisableServiceConfig())
 }
@@ -454,7 +453,6 @@ func submit(t *testing.T, m *master, jobType string) string {
 	return id
 }
 
-// waitForAssignment returns the worker a job is assigned to once it is.
 func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
 	t.Helper()
 	return waitForStatus(t, m, jobID, "assigned", timeout)

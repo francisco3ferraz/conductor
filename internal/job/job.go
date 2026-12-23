@@ -69,7 +69,7 @@ type Job struct {
 	CompletedAt    time.Time
 	Result         *Result
 	RetryCount     int
-	MaxRetries     int // failed attempts allowed, counting the first
+	MaxRetries     int
 	ErrorMessage   string
 	TimeoutSeconds int64 // 0 = no timeout
 	// Attempt counts assignments and never goes down, unlike RetryCount, which
@@ -83,7 +83,6 @@ type AttemptID struct {
 	Attempt int64
 }
 
-// AttemptID names the job's latest assignment.
 func (j *Job) AttemptID() AttemptID {
 	return AttemptID{JobID: j.ID, Attempt: j.Attempt}
 }
@@ -111,8 +110,6 @@ func (j *Job) Assign(workerID string) error {
 	return nil
 }
 
-// Start marks the job as running since at. The caller supplies the time so
-// every Raft replica records the same one.
 func (j *Job) Start(at time.Time) error {
 	if j.Status != StatusAssigned {
 		return fmt.Errorf("cannot start job in status %s", j.Status)
@@ -123,7 +120,6 @@ func (j *Job) Start(at time.Time) error {
 }
 
 func (j *Job) Complete(result *Result, at time.Time) error {
-	// A short job can finish before the leader hears that it started.
 	if j.Status != StatusRunning && j.Status != StatusAssigned {
 		return fmt.Errorf("cannot complete job in status %s", j.Status)
 	}
@@ -133,8 +129,6 @@ func (j *Job) Complete(result *Result, at time.Time) error {
 	return nil
 }
 
-// Fail records a failed attempt: the job goes back to pending if it has
-// attempts left, otherwise it is failed for good.
 func (j *Job) Fail(errMsg string, at time.Time) error {
 	if j.Status != StatusAssigned && j.Status != StatusRunning {
 		return fmt.Errorf("cannot fail job in status %s", j.Status)
