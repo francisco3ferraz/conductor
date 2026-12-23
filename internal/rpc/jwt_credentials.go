@@ -8,20 +8,25 @@ import (
 
 // JWTCredentials implements credentials.PerRPCCredentials.
 type JWTCredentials struct {
-	token    string
+	newToken func() (string, error)
 	insecure bool // send the token over a plaintext connection too
 }
 
-func NewJWTCredentials(token string, allowInsecure bool) credentials.PerRPCCredentials {
+// NewJWTCredentials calls newToken for every RPC.
+func NewJWTCredentials(newToken func() (string, error), allowInsecure bool) credentials.PerRPCCredentials {
 	return &JWTCredentials{
-		token:    token,
+		newToken: newToken,
 		insecure: allowInsecure,
 	}
 }
 
 func (j *JWTCredentials) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
+	token, err := j.newToken()
+	if err != nil {
+		return nil, err
+	}
 	return map[string]string{
-		"authorization": "Bearer " + j.token,
+		"authorization": "Bearer " + token,
 	}, nil
 }
 

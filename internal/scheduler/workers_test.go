@@ -79,7 +79,7 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	proto.RegisterMasterServiceServer(srv, rpc.NewMasterServer(s.raftNode, fsm, s, s.cfg, insecure.NewCredentials(), zap.NewNop()))
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
-	client, err := rpc.NewWorkerClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, "")
+	client, err := rpc.NewWorkerClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	queue := worker.NewJobQueue(worker.NewExecutor("worker-1", zap.NewNop()), client, 1, zap.NewNop())

@@ -50,9 +50,9 @@ type reply struct {
 	leaderAddr string
 }
 
-// NewWorkerClient connects in plaintext if tlsCreds is nil, and sends no token
-// if jwtToken is empty.
-func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string, maxJobs int32, logger *zap.Logger, tlsCreds credentials.TransportCredentials, jwtToken string) (*WorkerClient, error) {
+// NewWorkerClient connects in plaintext if tlsCreds is nil. It calls newToken
+// for every call it makes.
+func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string, maxJobs int32, logger *zap.Logger, tlsCreds credentials.TransportCredentials, newToken func() (string, error)) (*WorkerClient, error) {
 	if len(masterAddrs) == 0 {
 		return nil, fmt.Errorf("no master addresses: set MASTER_ADDRS")
 	}
@@ -67,13 +67,8 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 		logger.Warn("Using insecure connection to master - NOT FOR PRODUCTION")
 	}
 
-	if jwtToken != "" {
-		allowInsecure := tlsCreds == nil
-		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(NewJWTCredentials(jwtToken, allowInsecure)))
-		logger.Info("JWT authentication enabled for master connection")
-	} else {
-		logger.Warn("No JWT token provided - masters outside development mode will reject this worker")
-	}
+	allowInsecure := tlsCreds == nil
+	dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(NewJWTCredentials(newToken, allowInsecure)))
 
 	conn, err := grpc.NewClient(masterAddrs[0], dialOpts...)
 	if err != nil {

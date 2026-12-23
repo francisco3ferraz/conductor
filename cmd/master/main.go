@@ -153,7 +153,7 @@ func main() {
 
 		client := proto.NewMasterServiceClient(conn)
 
-		token, err := authManager.GenerateToken("system-node-"+cfg.Cluster.NodeID, 5*time.Minute)
+		token, err := authManager.NodeToken(cfg.Cluster.NodeID)
 		if err != nil {
 			logger.Fatal("Failed to generate token for join", zap.Error(err))
 		}

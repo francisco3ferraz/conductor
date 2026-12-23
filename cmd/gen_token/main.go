@@ -1,5 +1,5 @@
-// Command gen_token prints a JWT that the masters accept, for use with the
-// client's -token flag. It reads the same config as the masters
+// Command gen_token prints a client JWT that the masters accept, for use with
+// the client's -token flag. It reads the same config as the masters
 // (CONDUCTOR_PROFILE, JWT_SECRET_KEY), so the token's secret, issuer and
 // audience always match theirs. Run it from the repository root.
 package main
@@ -30,7 +30,7 @@ func main() {
 		Issuer:    cfg.Security.JWT.Issuer,
 		Audience:  cfg.Security.JWT.Audience,
 	}, zap.NewNop())
-	token, err := auth.GenerateToken(*user, *ttl)
+	token, err := auth.GenerateToken(*user, security.RoleClient, *ttl)
 	if err != nil {
 		log.Fatalf("Failed to sign token: %v", err)
 	}

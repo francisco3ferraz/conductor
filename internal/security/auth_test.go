@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -25,12 +26,13 @@ func newTestAuth(t *testing.T, devMode bool) *AuthManager {
 
 func TestValidateToken(t *testing.T) {
 	auth := newTestAuth(t, false)
-	token, err := auth.GenerateToken("worker-1", time.Hour)
+	token, err := auth.GenerateToken("worker-1", RoleNode, time.Hour)
 	require.NoError(t, err)
 
 	claims, err := auth.ValidateToken(token)
 	require.NoError(t, err)
 	assert.Equal(t, "worker-1", claims.Subject)
+	assert.Equal(t, RoleNode, claims.Role)
 
 	_, err = auth.ValidateToken("Bearer " + token)
 	assert.NoError(t, err, "the Bearer prefix is accepted")
@@ -39,25 +41,30 @@ func TestValidateToken(t *testing.T) {
 func TestValidateTokenRejects(t *testing.T) {
 	auth := newTestAuth(t, false)
 
-	expired, err := auth.GenerateToken("worker-1", -time.Minute)
+	expired, err := auth.GenerateToken("worker-1", RoleNode, -time.Minute)
 	require.NoError(t, err)
 	_, err = auth.ValidateToken(expired)
 	assert.ErrorContains(t, err, "token is expired")
 
 	otherIssuer := NewAuthManager(&JWTConfig{SecretKey: "test-secret", Issuer: "someone-else", Audience: "conductor"}, zaptest.NewLogger(t))
-	wrongIssuer, err := otherIssuer.GenerateToken("worker-1", time.Hour)
+	wrongIssuer, err := otherIssuer.GenerateToken("worker-1", RoleNode, time.Hour)
 	require.NoError(t, err)
 	_, err = auth.ValidateToken(wrongIssuer)
 	assert.ErrorContains(t, err, "invalid issuer")
 
 	otherSecret := NewAuthManager(&JWTConfig{SecretKey: "other-secret", Issuer: "conductor-test", Audience: "conductor"}, zaptest.NewLogger(t))
-	wrongSecret, err := otherSecret.GenerateToken("worker-1", time.Hour)
+	wrongSecret, err := otherSecret.GenerateToken("worker-1", RoleNode, time.Hour)
 	require.NoError(t, err)
 	_, err = auth.ValidateToken(wrongSecret)
 	assert.ErrorContains(t, err, "signature is invalid")
 }
 
 func callIntercepted(t *testing.T, auth *AuthManager, token string) (handled bool, err error) {
+	t.Helper()
+	return callMethod(t, auth, token, "SubmitJob")
+}
+
+func callMethod(t *testing.T, auth *AuthManager, token, method string) (handled bool, err error) {
 	t.Helper()
 	ctx := context.Background()
 	if token != "" {
@@ -67,13 +74,39 @@ func callIntercepted(t *testing.T, auth *AuthManager, token string) (handled boo
 		handled = true
 		return nil, nil
 	}
-	_, err = auth.AuthInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/proto.MasterService/SubmitJob"}, handler)
+	_, err = auth.AuthInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/proto.MasterService/" + method}, handler)
 	return handled, err
+}
+
+func TestEachRoleReachesOnlyItsOwnMethods(t *testing.T) {
+	methods := map[Role][]string{
+		RoleClient: {"SubmitJob", "GetJobStatus", "ListJobs", "CancelJob", "ListDLQ", "RetryFromDLQ", "GetClusterHealth", "ListWorkers"},
+		RoleNode:   {"JoinCluster", "RegisterWorker", "Heartbeat", "ReportResult"},
+	}
+	require.Len(t, proto.MasterService_ServiceDesc.Methods, len(methods[RoleClient])+len(methods[RoleNode]), "a new method must be listed here")
+
+	auth := newTestAuth(t, false)
+	for _, role := range []Role{RoleClient, RoleNode, ""} {
+		token, err := auth.GenerateToken("someone", role, time.Hour)
+		require.NoError(t, err)
+		for owner, names := range methods {
+			for _, method := range names {
+				handled, err := callMethod(t, auth, token, method)
+				if role == owner {
+					assert.NoError(t, err, "%q calls %s", role, method)
+					assert.True(t, handled, "%q calls %s", role, method)
+				} else {
+					assert.Equal(t, codes.PermissionDenied, status.Code(err), "%q calls %s", role, method)
+					assert.False(t, handled, "%q calls %s", role, method)
+				}
+			}
+		}
+	}
 }
 
 func TestAuthInterceptor(t *testing.T) {
 	auth := newTestAuth(t, false)
-	valid, err := auth.GenerateToken("client", time.Hour)
+	valid, err := auth.GenerateToken("client", RoleClient, time.Hour)
 	require.NoError(t, err)
 
 	handled, err := callIntercepted(t, auth, valid)
@@ -99,4 +132,10 @@ func TestAuthInterceptor_DevelopmentMode(t *testing.T) {
 	handled, err = callIntercepted(t, auth, "not-a-jwt")
 	assert.NoError(t, err)
 	assert.True(t, handled, "development mode lets a call with a bad token through")
+
+	client, err := auth.GenerateToken("client", RoleClient, time.Hour)
+	require.NoError(t, err)
+	handled, err = callMethod(t, auth, client, "JoinCluster")
+	assert.NoError(t, err)
+	assert.True(t, handled, "development mode lets a call with the wrong role through")
 }

@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -104,10 +106,38 @@ func deadAddr(t *testing.T) string {
 
 func newTestClient(t *testing.T, masters ...string) *WorkerClient {
 	t.Helper()
-	c, err := NewWorkerClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, "")
+	c, err := NewWorkerClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// A worker runs for longer than any one token is valid.
+func TestWorkerClientSendsANewTokenWithEachCall(t *testing.T) {
+	var tokens []string
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	s := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		tokens = append(tokens, md.Get("authorization")...)
+		return handler(ctx, req)
+	}))
+	proto.RegisterMasterServiceServer(s, &fakeMaster{leader: true})
+	go func() { _ = s.Serve(l) }()
+	t.Cleanup(s.Stop)
+	issued := 0
+	c, err := NewWorkerClient("worker-1", []string{l.Addr().String()}, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) {
+		issued++
+		return fmt.Sprintf("token-%d", issued), nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	require.NoError(t, c.Register(testCtx(t)))
+	_, err = c.sendHeartbeat(testCtx(t), &proto.HeartbeatRequest{WorkerId: "worker-1"})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"Bearer token-1", "Bearer token-2"}, tokens)
 }
 
 func testCtx(t *testing.T) context.Context {
