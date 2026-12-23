@@ -27,7 +27,7 @@ type SubmitJobRequest struct {
 	Type           string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"` // "image_processing", "web_scraping", "data_analysis" or "test_sleep"
 	Payload        []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
 	Priority       int32                  `protobuf:"varint,3,opt,name=priority,proto3" json:"priority,omitempty"`                                   // Higher runs first
-	MaxRetries     int32                  `protobuf:"varint,4,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`             // 0 = the cluster's scheduler.max_retries
+	MaxAttempts    int32                  `protobuf:"varint,4,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`          // 0 = the cluster's scheduler.max_attempts
 	TimeoutSeconds int64                  `protobuf:"varint,5,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"` // 0 = no timeout
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -84,9 +84,9 @@ func (x *SubmitJobRequest) GetPriority() int32 {
 	return 0
 }
 
-func (x *SubmitJobRequest) GetMaxRetries() int32 {
+func (x *SubmitJobRequest) GetMaxAttempts() int32 {
 	if x != nil {
-		return x.MaxRetries
+		return x.MaxAttempts
 	}
 	return 0
 }
@@ -101,7 +101,6 @@ func (x *SubmitJobRequest) GetTimeoutSeconds() int64 {
 type SubmitJobResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
 	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -140,13 +139,6 @@ func (*SubmitJobResponse) Descriptor() ([]byte, []int) {
 func (x *SubmitJobResponse) GetJobId() string {
 	if x != nil {
 		return x.JobId
-	}
-	return ""
-}
-
-func (x *SubmitJobResponse) GetStatus() string {
-	if x != nil {
-		return x.Status
 	}
 	return ""
 }
@@ -466,8 +458,8 @@ type Job struct {
 	StartedAt      *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
 	CompletedAt    *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`
 	Result         *JobResult             `protobuf:"bytes,10,opt,name=result,proto3" json:"result,omitempty"`
-	RetryCount     int32                  `protobuf:"varint,11,opt,name=retry_count,json=retryCount,proto3" json:"retry_count,omitempty"`
-	MaxRetries     int32                  `protobuf:"varint,12,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`
+	FailedAttempts int32                  `protobuf:"varint,11,opt,name=failed_attempts,json=failedAttempts,proto3" json:"failed_attempts,omitempty"`
+	MaxAttempts    int32                  `protobuf:"varint,12,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
 	ErrorMessage   string                 `protobuf:"bytes,13,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	TimeoutSeconds int64                  `protobuf:"varint,14,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	Attempt        int64                  `protobuf:"varint,15,opt,name=attempt,proto3" json:"attempt,omitempty"` // How many times the job has been assigned; names the latest assignment
@@ -575,16 +567,16 @@ func (x *Job) GetResult() *JobResult {
 	return nil
 }
 
-func (x *Job) GetRetryCount() int32 {
+func (x *Job) GetFailedAttempts() int32 {
 	if x != nil {
-		return x.RetryCount
+		return x.FailedAttempts
 	}
 	return 0
 }
 
-func (x *Job) GetMaxRetries() int32 {
+func (x *Job) GetMaxAttempts() int32 {
 	if x != nil {
-		return x.MaxRetries
+		return x.MaxAttempts
 	}
 	return 0
 }
@@ -1532,18 +1524,17 @@ func (*GetClusterHealthRequest) Descriptor() ([]byte, []int) {
 }
 
 type GetClusterHealthResponse struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	LeaderId          string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
-	LeaderAddress     string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"` // The leader's gRPC address
-	IsLeader          bool                   `protobuf:"varint,3,opt,name=is_leader,json=isLeader,proto3" json:"is_leader,omitempty"`               // Whether the master that answers is the leader
-	WorkerCount       int32                  `protobuf:"varint,4,opt,name=worker_count,json=workerCount,proto3" json:"worker_count,omitempty"`
-	ActiveWorkerCount int32                  `protobuf:"varint,5,opt,name=active_worker_count,json=activeWorkerCount,proto3" json:"active_worker_count,omitempty"`
-	PendingJobs       int32                  `protobuf:"varint,6,opt,name=pending_jobs,json=pendingJobs,proto3" json:"pending_jobs,omitempty"`
-	RunningJobs       int32                  `protobuf:"varint,7,opt,name=running_jobs,json=runningJobs,proto3" json:"running_jobs,omitempty"`
-	DlqJobs           int32                  `protobuf:"varint,8,opt,name=dlq_jobs,json=dlqJobs,proto3" json:"dlq_jobs,omitempty"`
-	RaftState         string                 `protobuf:"bytes,9,opt,name=raft_state,json=raftState,proto3" json:"raft_state,omitempty"` // "Leader" or "Follower"
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	LeaderId      string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	LeaderAddress string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"` // The leader's gRPC address
+	IsLeader      bool                   `protobuf:"varint,3,opt,name=is_leader,json=isLeader,proto3" json:"is_leader,omitempty"`               // Whether the master that answers is the leader
+	WorkerCount   int32                  `protobuf:"varint,4,opt,name=worker_count,json=workerCount,proto3" json:"worker_count,omitempty"`
+	PendingJobs   int32                  `protobuf:"varint,6,opt,name=pending_jobs,json=pendingJobs,proto3" json:"pending_jobs,omitempty"`
+	RunningJobs   int32                  `protobuf:"varint,7,opt,name=running_jobs,json=runningJobs,proto3" json:"running_jobs,omitempty"`
+	DlqJobs       int32                  `protobuf:"varint,8,opt,name=dlq_jobs,json=dlqJobs,proto3" json:"dlq_jobs,omitempty"`
+	RaftState     string                 `protobuf:"bytes,9,opt,name=raft_state,json=raftState,proto3" json:"raft_state,omitempty"` // "Leader" or "Follower"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetClusterHealthResponse) Reset() {
@@ -1604,13 +1595,6 @@ func (x *GetClusterHealthResponse) GetWorkerCount() int32 {
 	return 0
 }
 
-func (x *GetClusterHealthResponse) GetActiveWorkerCount() int32 {
-	if x != nil {
-		return x.ActiveWorkerCount
-	}
-	return 0
-}
-
 func (x *GetClusterHealthResponse) GetPendingJobs() int32 {
 	if x != nil {
 		return x.PendingJobs
@@ -1641,7 +1625,6 @@ func (x *GetClusterHealthResponse) GetRaftState() string {
 
 type ListWorkersRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	StatusFilter  string                 `protobuf:"bytes,1,opt,name=status_filter,json=statusFilter,proto3" json:"status_filter,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1674,13 +1657,6 @@ func (x *ListWorkersRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use ListWorkersRequest.ProtoReflect.Descriptor instead.
 func (*ListWorkersRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{26}
-}
-
-func (x *ListWorkersRequest) GetStatusFilter() string {
-	if x != nil {
-		return x.StatusFilter
-	}
-	return ""
 }
 
 type ListWorkersResponse struct {
@@ -1740,8 +1716,7 @@ type WorkerInfo struct {
 	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Address           string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	MaxConcurrentJobs int32                  `protobuf:"varint,3,opt,name=max_concurrent_jobs,json=maxConcurrentJobs,proto3" json:"max_concurrent_jobs,omitempty"`
-	ActiveJobs        int32                  `protobuf:"varint,4,opt,name=active_jobs,json=activeJobs,proto3" json:"active_jobs,omitempty"` // Only the leader knows this
-	Status            string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
+	ActiveJobs        int32                  `protobuf:"varint,4,opt,name=active_jobs,json=activeJobs,proto3" json:"active_jobs,omitempty"`         // Only the leader knows this
 	LastHeartbeat     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=last_heartbeat,json=lastHeartbeat,proto3" json:"last_heartbeat,omitempty"` // Only the leader knows this
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -1805,13 +1780,6 @@ func (x *WorkerInfo) GetActiveJobs() int32 {
 	return 0
 }
 
-func (x *WorkerInfo) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
 func (x *WorkerInfo) GetLastHeartbeat() *timestamppb.Timestamp {
 	if x != nil {
 		return x.LastHeartbeat
@@ -1823,18 +1791,16 @@ var File_api_proto_scheduler_proto protoreflect.FileDescriptor
 
 const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\n" +
-	"\x19api/proto/scheduler.proto\x12\x05proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x01\n" +
+	"\x19api/proto/scheduler.proto\x12\x05proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa8\x01\n" +
 	"\x10SubmitJobRequest\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12\x1a\n" +
-	"\bpriority\x18\x03 \x01(\x05R\bpriority\x12\x1f\n" +
-	"\vmax_retries\x18\x04 \x01(\x05R\n" +
-	"maxRetries\x12'\n" +
-	"\x0ftimeout_seconds\x18\x05 \x01(\x03R\x0etimeoutSeconds\"\\\n" +
+	"\bpriority\x18\x03 \x01(\x05R\bpriority\x12!\n" +
+	"\fmax_attempts\x18\x04 \x01(\x05R\vmaxAttempts\x12'\n" +
+	"\x0ftimeout_seconds\x18\x05 \x01(\x03R\x0etimeoutSeconds\"R\n" +
 	"\x11SubmitJobResponse\x12\x15\n" +
-	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\",\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessageJ\x04\b\x02\x10\x03R\x06status\",\n" +
 	"\x13GetJobStatusRequest\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"4\n" +
 	"\x14GetJobStatusResponse\x12\x1c\n" +
@@ -1852,7 +1818,7 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"G\n" +
 	"\x11CancelJobResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xa1\x04\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xab\x04\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x18\n" +
@@ -1867,11 +1833,9 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"started_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12=\n" +
 	"\fcompleted_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\x12(\n" +
 	"\x06result\x18\n" +
-	" \x01(\v2\x10.proto.JobResultR\x06result\x12\x1f\n" +
-	"\vretry_count\x18\v \x01(\x05R\n" +
-	"retryCount\x12\x1f\n" +
-	"\vmax_retries\x18\f \x01(\x05R\n" +
-	"maxRetries\x12#\n" +
+	" \x01(\v2\x10.proto.JobResultR\x06result\x12'\n" +
+	"\x0ffailed_attempts\x18\v \x01(\x05R\x0efailedAttempts\x12!\n" +
+	"\fmax_attempts\x18\f \x01(\x05R\vmaxAttempts\x12#\n" +
 	"\rerror_message\x18\r \x01(\tR\ferrorMessage\x12'\n" +
 	"\x0ftimeout_seconds\x18\x0e \x01(\x03R\x0etimeoutSeconds\x12\x18\n" +
 	"\aattempt\x18\x0f \x01(\x03R\aattempt\"=\n" +
@@ -1942,32 +1906,29 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\x14RetryFromDLQResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"\x19\n" +
-	"\x17GetClusterHealthRequest\"\xce\x02\n" +
+	"\x17GetClusterHealthRequest\"\xb9\x02\n" +
 	"\x18GetClusterHealthResponse\x12\x1b\n" +
 	"\tleader_id\x18\x01 \x01(\tR\bleaderId\x12%\n" +
 	"\x0eleader_address\x18\x02 \x01(\tR\rleaderAddress\x12\x1b\n" +
 	"\tis_leader\x18\x03 \x01(\bR\bisLeader\x12!\n" +
-	"\fworker_count\x18\x04 \x01(\x05R\vworkerCount\x12.\n" +
-	"\x13active_worker_count\x18\x05 \x01(\x05R\x11activeWorkerCount\x12!\n" +
+	"\fworker_count\x18\x04 \x01(\x05R\vworkerCount\x12!\n" +
 	"\fpending_jobs\x18\x06 \x01(\x05R\vpendingJobs\x12!\n" +
 	"\frunning_jobs\x18\a \x01(\x05R\vrunningJobs\x12\x19\n" +
 	"\bdlq_jobs\x18\b \x01(\x05R\adlqJobs\x12\x1d\n" +
 	"\n" +
-	"raft_state\x18\t \x01(\tR\traftState\"9\n" +
-	"\x12ListWorkersRequest\x12#\n" +
-	"\rstatus_filter\x18\x01 \x01(\tR\fstatusFilter\"X\n" +
+	"raft_state\x18\t \x01(\tR\traftStateJ\x04\b\x05\x10\x06R\x13active_worker_count\")\n" +
+	"\x12ListWorkersRequestJ\x04\b\x01\x10\x02R\rstatus_filter\"X\n" +
 	"\x13ListWorkersResponse\x12+\n" +
 	"\aworkers\x18\x01 \x03(\v2\x11.proto.WorkerInfoR\aworkers\x12\x14\n" +
-	"\x05total\x18\x02 \x01(\x05R\x05total\"\xe2\x01\n" +
+	"\x05total\x18\x02 \x01(\x05R\x05total\"\xd8\x01\n" +
 	"\n" +
 	"WorkerInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12.\n" +
 	"\x13max_concurrent_jobs\x18\x03 \x01(\x05R\x11maxConcurrentJobs\x12\x1f\n" +
 	"\vactive_jobs\x18\x04 \x01(\x05R\n" +
-	"activeJobs\x12\x16\n" +
-	"\x06status\x18\x05 \x01(\tR\x06status\x12A\n" +
-	"\x0elast_heartbeat\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastHeartbeat2\xd1\x06\n" +
+	"activeJobs\x12A\n" +
+	"\x0elast_heartbeat\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastHeartbeatJ\x04\b\x05\x10\x06R\x06status2\xd1\x06\n" +
 	"\rMasterService\x12>\n" +
 	"\tSubmitJob\x12\x17.proto.SubmitJobRequest\x1a\x18.proto.SubmitJobResponse\x12G\n" +
 	"\fGetJobStatus\x12\x1a.proto.GetJobStatusRequest\x1a\x1b.proto.GetJobStatusResponse\x12;\n" +

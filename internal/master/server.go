@@ -33,8 +33,6 @@ type Scheduler interface {
 	PendingJobCount() int
 }
 
-const workerStatusActive = "active"
-
 type Server struct {
 	proto.UnimplementedMasterServiceServer
 	raftNode    *consensus.RaftNode
@@ -83,12 +81,12 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit reached (%d/%d)", pending, limit)
 	}
 
-	maxRetries := int(req.MaxRetries)
-	if maxRetries == 0 {
-		maxRetries = s.cfg.Scheduler.MaxRetries
+	maxAttempts := int(req.MaxAttempts)
+	if maxAttempts == 0 {
+		maxAttempts = s.cfg.Scheduler.MaxAttempts
 	}
 
-	j := job.New(jobType, req.Payload, int(req.Priority), maxRetries, req.GetTimeoutSeconds(), s.raftNode.NodeID())
+	j := job.New(jobType, req.Payload, int(req.Priority), maxAttempts, req.GetTimeoutSeconds(), s.raftNode.NodeID())
 
 	s.logger.Info("Submitting job via gRPC",
 		zap.String("job_id", j.ID),
@@ -102,7 +100,6 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 
 	return &proto.SubmitJobResponse{
 		JobId:   j.ID,
-		Status:  "success",
 		Message: "Job submitted successfully",
 	}, nil
 }
@@ -375,17 +372,17 @@ func (s *Server) Shutdown() error {
 // jobToProto leaves out the timeout and result: only GetJobStatus returns those.
 func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
-		Id:           j.ID,
-		Type:         j.Type.String(),
-		Payload:      j.Payload,
-		Priority:     int32(j.Priority),
-		Status:       j.Status.String(),
-		AssignedTo:   j.AssignedTo,
-		CreatedAt:    timestamppb.New(j.CreatedAt),
-		RetryCount:   int32(j.RetryCount),
-		MaxRetries:   int32(j.MaxRetries),
-		ErrorMessage: j.ErrorMessage,
-		Attempt:      j.Attempt,
+		Id:             j.ID,
+		Type:           j.Type.String(),
+		Payload:        j.Payload,
+		Priority:       int32(j.Priority),
+		Status:         j.Status.String(),
+		AssignedTo:     j.AssignedTo,
+		CreatedAt:      timestamppb.New(j.CreatedAt),
+		FailedAttempts: int32(j.FailedAttempts),
+		MaxAttempts:    int32(j.MaxAttempts),
+		ErrorMessage:   j.ErrorMessage,
+		Attempt:        j.Attempt,
 	}
 
 	if !j.StartedAt.IsZero() {
@@ -471,15 +468,14 @@ func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHeal
 		zap.Int("running_jobs", runningCount))
 
 	return &proto.GetClusterHealthResponse{
-		LeaderId:          leaderID,
-		LeaderAddress:     leaderAddr,
-		IsLeader:          isLeader,
-		WorkerCount:       int32(workerCount),
-		ActiveWorkerCount: int32(workerCount),
-		PendingJobs:       int32(pendingCount),
-		RunningJobs:       int32(runningCount),
-		DlqJobs:           int32(dlqCount),
-		RaftState:         raftState,
+		LeaderId:      leaderID,
+		LeaderAddress: leaderAddr,
+		IsLeader:      isLeader,
+		WorkerCount:   int32(workerCount),
+		PendingJobs:   int32(pendingCount),
+		RunningJobs:   int32(runningCount),
+		DlqJobs:       int32(dlqCount),
+		RaftState:     raftState,
 	}, nil
 }
 
@@ -487,25 +483,20 @@ func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHeal
 // the leader fills in active_jobs and last_heartbeat.
 func (s *Server) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest) (*proto.ListWorkersResponse, error) {
 	var protoWorkers []*proto.WorkerInfo
-	if req.StatusFilter == "" || req.StatusFilter == workerStatusActive {
-		for _, w := range s.fsm.ListWorkers() {
-			info := &proto.WorkerInfo{
-				Id:                w.ID,
-				Address:           w.Address,
-				MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
-				Status:            workerStatusActive,
-			}
-			if activeJobs, lastHeartbeat, ok := s.scheduler.WorkerLoad(w.ID); ok {
-				info.ActiveJobs = int32(activeJobs)
-				info.LastHeartbeat = timestamppb.New(lastHeartbeat)
-			}
-			protoWorkers = append(protoWorkers, info)
+	for _, w := range s.fsm.ListWorkers() {
+		info := &proto.WorkerInfo{
+			Id:                w.ID,
+			Address:           w.Address,
+			MaxConcurrentJobs: int32(w.MaxConcurrentJobs),
 		}
+		if activeJobs, lastHeartbeat, ok := s.scheduler.WorkerLoad(w.ID); ok {
+			info.ActiveJobs = int32(activeJobs)
+			info.LastHeartbeat = timestamppb.New(lastHeartbeat)
+		}
+		protoWorkers = append(protoWorkers, info)
 	}
 
-	s.logger.Debug("Listed workers",
-		zap.Int("total", len(protoWorkers)),
-		zap.String("status_filter", req.StatusFilter))
+	s.logger.Debug("Listed workers", zap.Int("total", len(protoWorkers)))
 
 	return &proto.ListWorkersResponse{
 		Workers: protoWorkers,

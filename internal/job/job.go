@@ -68,12 +68,12 @@ type Job struct {
 	StartedAt      time.Time
 	CompletedAt    time.Time
 	Result         *Result
-	RetryCount     int
-	MaxRetries     int
+	FailedAttempts int
+	MaxAttempts    int
 	ErrorMessage   string
 	TimeoutSeconds int64 // 0 = no timeout
-	// Attempt counts assignments and never goes down, unlike RetryCount, which
-	// a retry from the dead letter queue resets.
+	// Attempt counts assignments and never goes down, unlike FailedAttempts,
+	// which a retry from the dead letter queue resets.
 	Attempt int64
 }
 
@@ -87,7 +87,7 @@ func (j *Job) AttemptID() AttemptID {
 	return AttemptID{JobID: j.ID, Attempt: j.Attempt}
 }
 
-func New(jobType Type, payload []byte, priority int, maxRetries int, timeoutSeconds int64, nodeID string) *Job {
+func New(jobType Type, payload []byte, priority int, maxAttempts int, timeoutSeconds int64, nodeID string) *Job {
 	return &Job{
 		ID:             generateID(nodeID),
 		Type:           jobType,
@@ -95,7 +95,7 @@ func New(jobType Type, payload []byte, priority int, maxRetries int, timeoutSeco
 		Priority:       priority,
 		Status:         StatusPending,
 		CreatedAt:      time.Now(),
-		MaxRetries:     maxRetries,
+		MaxAttempts:    maxAttempts,
 		TimeoutSeconds: timeoutSeconds,
 	}
 }
@@ -133,11 +133,11 @@ func (j *Job) Fail(errMsg string, at time.Time) error {
 	if j.Status != StatusAssigned && j.Status != StatusRunning {
 		return fmt.Errorf("cannot fail job in status %s", j.Status)
 	}
-	j.RetryCount++
+	j.FailedAttempts++
 	j.ErrorMessage = errMsg
 	j.CompletedAt = at
 
-	if j.RetryCount >= j.MaxRetries {
+	if j.FailedAttempts >= j.MaxAttempts {
 		j.Status = StatusFailed
 		return nil
 	}
@@ -217,8 +217,8 @@ func (j *Job) Clone() *Job {
 		StartedAt:      j.StartedAt,
 		CompletedAt:    j.CompletedAt,
 		Result:         resultCopy,
-		RetryCount:     j.RetryCount,
-		MaxRetries:     j.MaxRetries,
+		FailedAttempts: j.FailedAttempts,
+		MaxAttempts:    j.MaxAttempts,
 		ErrorMessage:   j.ErrorMessage,
 		TimeoutSeconds: j.TimeoutSeconds,
 		Attempt:        j.Attempt,

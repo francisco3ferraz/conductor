@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"compress/gzip"
 	"crypto/tls"
 	"io"
 	"net"
@@ -102,6 +103,40 @@ func TestRaftNodeAdvertisesItsAddress(t *testing.T) {
 func TestNewRaftNodeRefusesToWaitForever(t *testing.T) {
 	_, err := NewRaftNode(nodeConfig(t), newFSM(), zap.NewNop())
 	assert.EqualError(t, err, "node has no Raft state, does not bootstrap a cluster and has no join address, so it can never become part of one")
+}
+
+func TestNewRaftNodeRefusesDataWithMaxRetries(t *testing.T) {
+	const oldJob = `{"ID":"job-1","RetryCount":0,"MaxRetries":3}`
+	for name, write := range map[string]func(t *testing.T, cfg *Config){
+		"log": func(t *testing.T, cfg *Config) {
+			logs, err := raftboltdb.NewBoltStore(filepath.Join(cfg.DataDir, "raft-log.db"))
+			require.NoError(t, err)
+			defer logs.Close()
+			require.NoError(t, logs.StoreLog(&raft.Log{Index: 2, Term: 1, Type: raft.LogCommand,
+				Data: []byte(`{"type":"submit_job","payload":{"job":` + oldJob + `}}`)}))
+		},
+		"snapshot": func(t *testing.T, cfg *Config) {
+			snapshots, err := raft.NewFileSnapshotStore(cfg.DataDir, 2, io.Discard)
+			require.NoError(t, err)
+			sink, err := snapshots.Create(1, 1, 1, raft.Configuration{}, 1, nil)
+			require.NoError(t, err)
+			gz := gzip.NewWriter(sink)
+			_, err = gz.Write([]byte(`{"jobs":{"job-1":` + oldJob + `},"workers":{},"dead_letter_queue":{}}`))
+			require.NoError(t, err)
+			require.NoError(t, gz.Close())
+			require.NoError(t, sink.Close())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := nodeConfig(t)
+			cfg.Bootstrap = true
+			writeState(t, cfg)
+			write(t, cfg)
+
+			_, err := NewRaftNode(cfg, newFSM(), zap.NewNop())
+			assert.EqualError(t, err, "data directory "+cfg.DataDir+" holds jobs stored with MaxRetries, which is now MaxAttempts, and cannot be migrated: stop every master and delete its data directory, which deletes all jobs")
+		})
+	}
 }
 
 func TestNewRaftNodeReturnsBootstrapError(t *testing.T) {

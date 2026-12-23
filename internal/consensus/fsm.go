@@ -325,15 +325,15 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 		f.deadLetterQueue[j.ID] = j
 		f.logger.Info("Job moved to dead letter queue",
 			zap.String("job_id", j.ID),
-			zap.Int("retry_count", j.RetryCount),
-			zap.Int("max_retries", j.MaxRetries))
+			zap.Int("failed_attempts", j.FailedAttempts),
+			zap.Int("max_attempts", j.MaxAttempts))
 	}
 
 	f.logger.Debug("Job failed",
 		zap.String("job_id", j.ID),
 		zap.String("error", errMsg),
-		zap.Int("retry_count", j.RetryCount),
-		zap.Int("max_retries", j.MaxRetries))
+		zap.Int("failed_attempts", j.FailedAttempts),
+		zap.Int("max_attempts", j.MaxAttempts))
 
 	f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
 	if j.Status == job.StatusFailed {
@@ -378,7 +378,7 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) any {
 	j.AssignedTo = ""
 	j.ErrorMessage = ""
 	j.Result = nil
-	j.RetryCount = 0
+	j.FailedAttempts = 0
 
 	f.logger.Info("Job removed from DLQ and reset for retry",
 		zap.String("job_id", p.JobID))

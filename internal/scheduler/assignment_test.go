@@ -129,7 +129,7 @@ func TestPushThatTimedOutButStartedKeepsRunning(t *testing.T) {
 	assert.Equal(t, job.StatusRunning, j.Status)
 	assert.Equal(t, "worker-2", j.AssignedTo)
 	assert.Equal(t, int64(1), j.Attempt)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 0, j.FailedAttempts)
 	assert.Equal(t, attempts(id, 1), queue.Held())
 	assert.Equal(t, 1, logs.FilterMessage("Job moved on, assignment not rolled back").Len())
 	assert.Zero(t, logs.FilterMessage("Rolled back job assignment").Len())

@@ -60,7 +60,7 @@ func TestFollowerReadsSeeEveryFinishedWrite(t *testing.T) {
 
 func TestFollowerForwardsDLQCalls(t *testing.T) {
 	leader, _, viaFollower := newPair(t)
-	require.NoError(t, leader.applier.SubmitJob(&job.Job{ID: "job-1", MaxRetries: 1}))
+	require.NoError(t, leader.applier.SubmitJob(&job.Job{ID: "job-1", MaxAttempts: 1}))
 	require.NoError(t, leader.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	assigned, err := leader.applier.AssignJob("job-1", "worker-1")
 	require.NoError(t, err)

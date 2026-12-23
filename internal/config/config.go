@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -97,7 +98,7 @@ type WorkerConfig struct {
 type SchedulerConfig struct {
 	SchedulingPolicy  string        `mapstructure:"scheduling_policy"`  // round-robin or least-loaded
 	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
-	MaxRetries        int           `mapstructure:"max_retries"`
+	MaxAttempts       int           `mapstructure:"max_attempts"`
 	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Submissions beyond this are refused; 0 = no limit
 	JobRetention      time.Duration `mapstructure:"job_retention"`    // How long completed and cancelled jobs are kept
 }
@@ -186,6 +187,11 @@ func Load(configPath string) (*Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	bindEnvVars(v)
 
+	v.BindEnv("scheduler.max_retries", "SCHEDULER_MAX_RETRIES")
+	if v.IsSet("scheduler.max_retries") {
+		return nil, errors.New("scheduler.max_retries is now scheduler.max_attempts, and SCHEDULER_MAX_RETRIES is SCHEDULER_MAX_ATTEMPTS: rename the setting")
+	}
+
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
@@ -236,7 +242,7 @@ func bindEnvVars(v *viper.Viper) {
 
 	v.BindEnv("scheduler.scheduling_policy", "SCHEDULER_POLICY")
 	v.BindEnv("scheduler.assignment_timeout", "SCHEDULER_ASSIGNMENT_TIMEOUT")
-	v.BindEnv("scheduler.max_retries", "SCHEDULER_MAX_RETRIES")
+	v.BindEnv("scheduler.max_attempts", "SCHEDULER_MAX_ATTEMPTS")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
 	v.BindEnv("scheduler.job_retention", "SCHEDULER_JOB_RETENTION")
 
@@ -278,7 +284,7 @@ func setCommonDefaults(v *viper.Viper) {
 
 	v.SetDefault("scheduler.scheduling_policy", "least-loaded")
 	v.SetDefault("scheduler.assignment_timeout", "5s")
-	v.SetDefault("scheduler.max_retries", 3)
+	v.SetDefault("scheduler.max_attempts", 3)
 	v.SetDefault("scheduler.max_pending_jobs", 10000)
 	v.SetDefault("scheduler.job_retention", "24h")
 
@@ -406,8 +412,8 @@ func (c *Config) Validate() error {
 		errors = append(errors, ValidationError{"worker.heartbeat_timeout", "must be greater than heartbeat_interval"})
 	}
 
-	if c.Scheduler.MaxRetries < 0 {
-		errors = append(errors, ValidationError{"scheduler.max_retries", fmt.Sprintf("must be non-negative, got %d", c.Scheduler.MaxRetries)})
+	if c.Scheduler.MaxAttempts < 0 {
+		errors = append(errors, ValidationError{"scheduler.max_attempts", fmt.Sprintf("must be non-negative, got %d", c.Scheduler.MaxAttempts)})
 	}
 	if c.Scheduler.JobRetention <= 0 {
 		errors = append(errors, ValidationError{"scheduler.job_retention", "must be positive duration"})

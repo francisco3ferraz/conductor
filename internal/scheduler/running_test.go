@@ -60,7 +60,7 @@ func TestReconcileFailsRunningJobTheWorkerLost(t *testing.T) {
 	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, j.Status)
-	assert.Equal(t, 1, j.RetryCount, "the lost run counts as a failed attempt")
+	assert.Equal(t, 1, j.FailedAttempts, "the lost run counts as a failed attempt")
 }
 
 // A cancelled worker reports "context canceled" as a failure, and that report
@@ -88,7 +88,7 @@ func TestTimeoutIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
-	assert.Equal(t, 1, got.RetryCount)
+	assert.Equal(t, 1, got.FailedAttempts)
 	assert.Equal(t, "job timed out after 1s", got.ErrorMessage)
 }
 
@@ -105,6 +105,6 @@ func TestRunningJobPastItsTimeoutIsFailed(t *testing.T) {
 	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
-	assert.Equal(t, 1, got.RetryCount)
+	assert.Equal(t, 1, got.FailedAttempts)
 	assert.Equal(t, "job timed out after 1s", got.ErrorMessage)
 }

@@ -1,9 +1,12 @@
 package consensus
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -71,6 +74,14 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 		return nil, fmt.Errorf("failed to create snapshot store: %w", err)
 	}
 
+	old, err := storesMaxRetries(logStore, snapshotStore)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check the format of the stored jobs: %w", err)
+	}
+	if old {
+		return nil, fmt.Errorf("data directory %s holds jobs stored with MaxRetries, which is now MaxAttempts, and cannot be migrated: stop every master and delete its data directory, which deletes all jobs", cfg.DataDir)
+	}
+
 	advertise, err := net.ResolveTCPAddr("tcp", cfg.AdvertiseAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve advertised address: %w", err)
@@ -126,6 +137,59 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 	rn.raft = ra
 
 	return rn, nil
+}
+
+// storesMaxRetries reports whether any stored job uses the old name of
+// MaxAttempts. Such a job would load with no attempts allowed.
+func storesMaxRetries(logs raft.LogStore, snapshots raft.SnapshotStore) (bool, error) {
+	// Quotes inside a JSON string are escaped, so only a field name matches.
+	field := []byte(`"MaxRetries":`)
+
+	first, err := logs.FirstIndex()
+	if err != nil {
+		return false, err
+	}
+	last, err := logs.LastIndex()
+	if err != nil {
+		return false, err
+	}
+	for i := max(first, 1); i <= last; i++ { // both are 0 in an empty log
+		var entry raft.Log
+		if err := logs.GetLog(i, &entry); err != nil {
+			return false, fmt.Errorf("log entry %d: %w", i, err)
+		}
+		if bytes.Contains(entry.Data, field) {
+			return true, nil
+		}
+	}
+
+	metas, err := snapshots.List()
+	if err != nil {
+		return false, err
+	}
+	for _, meta := range metas {
+		state, err := readSnapshot(snapshots, meta.ID)
+		if err != nil {
+			return false, fmt.Errorf("snapshot %s: %w", meta.ID, err)
+		}
+		if bytes.Contains(state, field) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func readSnapshot(snapshots raft.SnapshotStore, id string) ([]byte, error) {
+	_, rc, err := snapshots.Open(id)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	gz, err := gzip.NewReader(rc)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(gz)
 }
 
 // IsMember reports whether the cluster membership this node last stored lists

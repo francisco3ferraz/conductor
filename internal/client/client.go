@@ -158,24 +158,20 @@ func (c *Client) Close() error {
 	return c.conn.Close()
 }
 
-func (c *Client) SubmitJob(ctx context.Context, jobType string, payload []byte, priority, maxRetries int32) (string, error) {
-	return c.SubmitJobWithTimeout(ctx, jobType, payload, priority, maxRetries, 0)
+func (c *Client) SubmitJob(ctx context.Context, jobType string, payload []byte, priority, maxAttempts int32) (string, error) {
+	return c.SubmitJobWithTimeout(ctx, jobType, payload, priority, maxAttempts, 0)
 }
 
-func (c *Client) SubmitJobWithTimeout(ctx context.Context, jobType string, payload []byte, priority, maxRetries int32, timeoutSeconds int64) (string, error) {
+func (c *Client) SubmitJobWithTimeout(ctx context.Context, jobType string, payload []byte, priority, maxAttempts int32, timeoutSeconds int64) (string, error) {
 	resp, err := c.client.SubmitJob(ctx, &proto.SubmitJobRequest{
 		Type:           jobType,
 		Payload:        payload,
 		Priority:       priority,
-		MaxRetries:     maxRetries,
+		MaxAttempts:    maxAttempts,
 		TimeoutSeconds: timeoutSeconds,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to submit job: %w", err)
-	}
-
-	if resp.Status != "success" {
-		return "", fmt.Errorf("job submission failed: %s", resp.Message)
 	}
 
 	return resp.JobId, nil

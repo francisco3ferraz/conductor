@@ -430,12 +430,12 @@ func waitForWorkers(t *testing.T, m *master, want int32, timeout time.Duration) 
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if h, err := health(m); err == nil && h.ActiveWorkerCount == want {
+		if h, err := health(m); err == nil && h.WorkerCount == want {
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatalf("%s did not see %d active workers after %v", m.nodeID, want, timeout)
+	t.Fatalf("%s did not see %d workers after %v", m.nodeID, want, timeout)
 }
 
 // waitForStopping waits until the leader has heard that a worker is stopping,

@@ -58,7 +58,7 @@ func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 
 	cfg := &config.Config{
 		Raft:      config.RaftConfig{ApplyTimeout: time.Second, BarrierTimeout: time.Second},
-		Scheduler: config.SchedulerConfig{MaxRetries: 4},
+		Scheduler: config.SchedulerConfig{MaxAttempts: 4},
 	}
 	return NewServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
 }
@@ -121,9 +121,9 @@ func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
 		want      *proto.WorkerInfo
 	}{
 		{"leader", fakeLoads{activeJobs: map[string]int{"worker-1": 3}, heartbeat: at},
-			&proto.WorkerInfo{Id: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4, Status: "active", ActiveJobs: 3, LastHeartbeat: timestamppb.New(at)}},
+			&proto.WorkerInfo{Id: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4, ActiveJobs: 3, LastHeartbeat: timestamppb.New(at)}},
 		{"follower", fakeLoads{},
-			&proto.WorkerInfo{Id: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4, Status: "active"}},
+			&proto.WorkerInfo{Id: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4}},
 	} {
 		s.scheduler = tc.scheduler
 		resp, err := s.ListWorkers(context.Background(), &proto.ListWorkersRequest{})
@@ -145,7 +145,6 @@ func TestClusterHealthCountsRegisteredWorkers(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, int32(2), resp.WorkerCount)
-	assert.Equal(t, int32(2), resp.ActiveWorkerCount)
 }
 
 // The leader's address must be the gRPC one clients can call, not its Raft
@@ -249,7 +248,7 @@ func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 0, j.FailedAttempts)
 	assert.Empty(t, j.ErrorMessage)
 }
 
@@ -281,7 +280,7 @@ func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
 	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	for i := range 40 {
 		id := fmt.Sprintf("job-%02d", i)
-		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxRetries: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
+		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxAttempts: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
 		assigned, err := s.applier.AssignJob(id, "worker-1")
 		require.NoError(t, err)
 		require.NoError(t, s.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
@@ -424,18 +423,18 @@ func TestSubmitJobRejectsUnknownType(t *testing.T) {
 	assert.Empty(t, fsm.ListJobs())
 }
 
-func TestSubmitJobDefaultsMaxRetriesToConfig(t *testing.T) {
+func TestSubmitJobDefaultsMaxAttemptsToConfig(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
 
 	for _, tc := range []struct {
 		requested int32
 		want      int
 	}{{0, 4}, {2, 2}} {
-		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "data_analysis", MaxRetries: tc.requested})
+		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "data_analysis", MaxAttempts: tc.requested})
 		require.NoError(t, err)
 
 		j, err := fsm.Job(resp.JobId)
 		require.NoError(t, err)
-		assert.Equal(t, tc.want, j.MaxRetries, "requested %d", tc.requested)
+		assert.Equal(t, tc.want, j.MaxAttempts, "requested %d", tc.requested)
 	}
 }
