@@ -122,13 +122,45 @@ func TestWorkerFailover(t *testing.T) {
 	first := waitForAssignment(t, m, id, 10*time.Second)
 	stop(t, workers[first])
 
-	// Failure detection takes up to 3 heartbeat timeouts (30s in dev), then the retry delay.
-	j := waitForTerminal(t, m, id, 60*time.Second)
+	// The worker is removed 10-11s after its last heartbeat (dev timeout), and
+	// the retry may then wait 2s for a scheduling pass and run for 5s.
+	j := waitForTerminal(t, m, id, 30*time.Second)
 	if j.Status != "completed" {
 		t.Fatalf("job %s ended %q, want \"completed\"", id, j.Status)
 	}
 	if j.AssignedTo == first {
 		t.Errorf("job %s completed on %s, the worker that was killed", id, first)
+	}
+}
+
+// TestPausedWorkerGetsWorkAgain suspends the only worker until the leader
+// removes it, then resumes it: it must register again by itself and run a job.
+func TestPausedWorkerGetsWorkAgain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and a worker")
+	}
+	t.Setenv("WORKER_HEARTBEAT_INTERVAL", "500ms")
+	t.Setenv("WORKER_HEARTBEAT_TIMEOUT", "2s")
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	m := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{m}, 15*time.Second)
+	worker := startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil)
+	waitForWorkers(t, m, 1, 15*time.Second)
+
+	if err := worker.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkers(t, m, 0, 15*time.Second)
+	if err := worker.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkers(t, m, 1, 10*time.Second)
+
+	id := submit(t, m, "image_processing")
+	if got := waitForTerminal(t, m, id, 20*time.Second); got.Status != "completed" {
+		t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 	}
 }
 

@@ -41,6 +41,7 @@ make run-worker    # terminal 2
 - The end-to-end tests in `test/` build the real binaries and run them as separate processes:
   - `TestLeaderFailover` kills the leader of a 3-master cluster. The job submitted just before the kill, and new jobs submitted to either survivor, must all complete.
   - `TestWorkerFailover` kills the worker running a job. The job must complete on the other worker.
+  - `TestPausedWorkerGetsWorkAgain` suspends the only worker until the leader drops it. Once resumed, it must register again by itself and complete a new job.
   - `TestClusterWithMutualTLS` runs the cluster with mTLS on gRPC and Raft. A job submitted to a follower must complete, and masters, workers and the Raft port must refuse a caller without a CA-signed certificate.
 
 ## Limitations
