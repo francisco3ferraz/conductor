@@ -132,6 +132,32 @@ func TestWorkerFailover(t *testing.T) {
 	}
 }
 
+// TestClusterRestart kills a whole cluster and restarts it with the same
+// settings, the joined node first: its join address is down, but it is already
+// a member, so it must come up and wait for the other one.
+func TestClusterRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a 2-master cluster twice")
+	}
+
+	bin := buildBinaries(t)
+	logDir := keptOnFailure(t)
+	first := startMaster(t, bin, logDir, 1, "", nil)
+	waitForLeader(t, []*master{first}, 15*time.Second)
+	second := startMaster(t, bin, logDir, 2, first.grpcAddr, nil)
+	masters := []*master{first, second}
+	waitForJoined(t, masters, 15*time.Second)
+
+	stop(t, first.cmd)
+	stop(t, second.cmd)
+	for _, m := range []*master{second, first} {
+		m.cmd = start(t, m.cmd.Path, filepath.Join(logDir, m.nodeID+"-restarted.log"), m.cmd.Env)
+	}
+
+	waitForLeader(t, masters, 15*time.Second)
+	waitForJoined(t, masters, 15*time.Second)
+}
+
 func buildBinaries(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

@@ -30,6 +30,7 @@ func raftNode(t *testing.T, bootstrap bool) *consensus.RaftNode {
 		BindAddr:          addr,
 		DataDir:           t.TempDir(),
 		Bootstrap:         bootstrap,
+		JoinAddr:          "127.0.0.1:1", // required without bootstrap; main sends the join, so nothing dials it
 		HeartbeatTimeout:  500 * time.Millisecond,
 		ElectionTimeout:   time.Second,
 		SnapshotInterval:  time.Hour,

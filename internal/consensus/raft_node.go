@@ -2,10 +2,12 @@ package consensus
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -112,14 +114,6 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 	}
 	rn.transport = transport
 
-	// Create the Raft instance
-	ra, err := raft.NewRaft(raftConfig, fsm, logStore, stableStore, snapshotStore, transport)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create raft: %w", err)
-	}
-	rn.raft = ra
-
-	// Bootstrap cluster if this is the first node
 	if cfg.Bootstrap {
 		configuration := raft.Configuration{
 			Servers: []raft.Server{
@@ -129,19 +123,40 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 				},
 			},
 		}
-		rn.raft.BootstrapCluster(configuration)
-		logger.Info("Bootstrapped Raft cluster", zap.String("node_id", cfg.NodeID))
-	} else if cfg.JoinAddr != "" {
-		// Join existing cluster
-		logger.Info("Attempting to join existing cluster",
-			zap.String("node_id", cfg.NodeID),
-			zap.String("join_addr", cfg.JoinAddr),
-		)
-		// The actual join happens via RPC call to the existing cluster
-		// This is handled externally after node creation
+		err := raft.BootstrapCluster(raftConfig, logStore, stableStore, snapshotStore, transport, configuration)
+		// A restarted node keeps the bootstrap setting but already has its state.
+		if err != nil && !errors.Is(err, raft.ErrCantBootstrap) {
+			return nil, fmt.Errorf("failed to bootstrap cluster: %w", err)
+		}
+	} else if cfg.JoinAddr == "" {
+		hasState, err := raft.HasExistingState(logStore, stableStore, snapshotStore)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check for existing Raft state: %w", err)
+		}
+		if !hasState {
+			return nil, errors.New("node has no Raft state, does not bootstrap a cluster and has no join address, so it can never become part of one")
+		}
 	}
 
+	ra, err := raft.NewRaft(raftConfig, fsm, logStore, stableStore, snapshotStore, transport)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create raft: %w", err)
+	}
+	rn.raft = ra
+
 	return rn, nil
+}
+
+// IsMember reports whether the cluster membership this node last stored lists
+// it at its current address. If so, it needs no join after a restart.
+func (rn *RaftNode) IsMember() (bool, error) {
+	configuration, err := rn.GetConfiguration()
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(configuration.Servers, func(s raft.Server) bool {
+		return s.ID == raft.ServerID(rn.config.NodeID) && s.Address == raft.ServerAddress(rn.config.BindAddr)
+	}), nil
 }
 
 // Apply applies a command to the Raft log

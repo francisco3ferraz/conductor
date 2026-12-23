@@ -143,8 +143,13 @@ func main() {
 		zap.Bool("bootstrap", raftConfig.Bootstrap),
 	)
 
-	// If joining existing cluster, send join request
-	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" {
+	isMember, err := raftNode.IsMember()
+	if err != nil {
+		logger.Fatal("Failed to read cluster membership", zap.Error(err))
+	}
+	// A restarted member must not join again: the node at the join address may
+	// be down or no longer the leader, and the join would fail.
+	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" && !isMember {
 		logger.Info("Joining existing cluster",
 			zap.String("join_addr", cfg.Cluster.JoinAddr),
 		)
