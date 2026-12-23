@@ -23,224 +23,72 @@ func NewApplyCommand(raftNode *RaftNode, applyTimeout time.Duration) *ApplyComma
 	}
 }
 
-// SubmitJob submits a new job to the cluster
-func (a *ApplyCommand) SubmitJob(j *job.Job) error {
-	payload, err := json.Marshal(SubmitJobPayload{Job: j})
+// apply writes one command to the Raft log and waits for the FSM's answer
+func (a *ApplyCommand) apply(cmdType string, payload any) error {
+	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("failed to marshal job: %w", err)
+		return fmt.Errorf("failed to marshal %s payload: %w", cmdType, err)
 	}
 
-	cmd := Command{
-		Type:    CommandSubmitJob,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
+	cmdBytes, err := json.Marshal(Command{Type: cmdType, Payload: payloadBytes})
 	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
+		return fmt.Errorf("failed to marshal %s command: %w", cmdType, err)
 	}
 
 	return a.raft.Apply(cmdBytes, a.applyTimeout)
+}
+
+// SubmitJob submits a new job to the cluster
+func (a *ApplyCommand) SubmitJob(j *job.Job) error {
+	return a.apply(CommandSubmitJob, SubmitJobPayload{Job: j})
 }
 
 // AssignJob assigns a job to a worker
 func (a *ApplyCommand) AssignJob(jobID, workerID string) error {
-	payload, err := json.Marshal(AssignJobPayload{
-		JobID:    jobID,
-		WorkerID: workerID,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandAssignJob,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandAssignJob, AssignJobPayload{JobID: jobID, WorkerID: workerID})
 }
 
 // StartJob records that workerID began executing a job at startedAt
 func (a *ApplyCommand) StartJob(jobID, workerID string, startedAt time.Time) error {
-	payload, err := json.Marshal(StartJobPayload{JobID: jobID, WorkerID: workerID, StartedAt: startedAt})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmdBytes, err := json.Marshal(Command{Type: CommandStartJob, Payload: payload})
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandStartJob, StartJobPayload{JobID: jobID, WorkerID: workerID, StartedAt: startedAt})
 }
 
 // UnassignJob unassigns a job from a worker (rollback operation)
 func (a *ApplyCommand) UnassignJob(jobID string) error {
-	payload, err := json.Marshal(UnassignJobPayload{
-		JobID: jobID,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandUnassignJob,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandUnassignJob, UnassignJobPayload{JobID: jobID})
 }
 
 // CompleteJob marks a job as completed by workerID's attempt
 func (a *ApplyCommand) CompleteJob(jobID, workerID string, result *job.Result) error {
-	payload, err := json.Marshal(CompleteJobPayload{
-		JobID:    jobID,
-		WorkerID: workerID,
-		Result:   result,
-		At:       time.Now(),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandCompleteJob,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandCompleteJob, CompleteJobPayload{JobID: jobID, WorkerID: workerID, Result: result, At: time.Now()})
 }
 
 // FailJob records that workerID's attempt at a job failed
 func (a *ApplyCommand) FailJob(jobID, workerID, errorMsg string) error {
-	payload, err := json.Marshal(FailJobPayload{
-		JobID:    jobID,
-		WorkerID: workerID,
-		Error:    errorMsg,
-		At:       time.Now(),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandFailJob,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandFailJob, FailJobPayload{JobID: jobID, WorkerID: workerID, Error: errorMsg, At: time.Now()})
 }
 
 // CancelJob marks a job as cancelled; it is never retried
 func (a *ApplyCommand) CancelJob(jobID string) error {
-	payload, err := json.Marshal(CancelJobPayload{JobID: jobID, At: time.Now()})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmdBytes, err := json.Marshal(Command{Type: CommandCancelJob, Payload: payload})
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandCancelJob, CancelJobPayload{JobID: jobID, At: time.Now()})
 }
 
 // RetryFromDLQ retries a job from the dead letter queue
 func (a *ApplyCommand) RetryFromDLQ(jobID string) error {
-	payload, err := json.Marshal(RetryFromDLQPayload{
-		JobID: jobID,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandRetryFromDLQ,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandRetryFromDLQ, RetryFromDLQPayload{JobID: jobID})
 }
 
 // RegisterWorker registers a new worker
 func (a *ApplyCommand) RegisterWorker(worker *storage.WorkerInfo) error {
-	payload, err := json.Marshal(RegisterWorkerPayload{Worker: worker})
-	if err != nil {
-		return fmt.Errorf("failed to marshal worker: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandRegisterWorker,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandRegisterWorker, RegisterWorkerPayload{Worker: worker})
 }
 
 // SetLeader announces the gRPC address of the leader with this node ID
 func (a *ApplyCommand) SetLeader(nodeID, grpcAddr string) error {
-	payload, err := json.Marshal(SetLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmdBytes, err := json.Marshal(Command{Type: CommandSetLeader, Payload: payload})
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandSetLeader, SetLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
 }
 
 // RemoveWorker removes a worker from the cluster
 func (a *ApplyCommand) RemoveWorker(workerID string) error {
-	payload, err := json.Marshal(RemoveWorkerPayload{WorkerID: workerID})
-	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
-	}
-
-	cmd := Command{
-		Type:    CommandRemoveWorker,
-		Payload: payload,
-	}
-
-	cmdBytes, err := json.Marshal(cmd)
-	if err != nil {
-		return fmt.Errorf("failed to marshal command: %w", err)
-	}
-
-	return a.raft.Apply(cmdBytes, a.applyTimeout)
+	return a.apply(CommandRemoveWorker, RemoveWorkerPayload{WorkerID: workerID})
 }
