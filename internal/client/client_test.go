@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"net"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -50,11 +53,11 @@ func (m *MockMasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRe
 	return m.cancelJobFunc(ctx, req)
 }
 
-func startMockServer(t *testing.T, mock *MockMasterServer) string {
+func startMockServer(t *testing.T, mock *MockMasterServer, opts ...grpc.ServerOption) string {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	server := grpc.NewServer()
+	server := grpc.NewServer(opts...)
 	proto.RegisterMasterServiceServer(server, mock)
 
 	go func() {
@@ -68,6 +71,48 @@ func startMockServer(t *testing.T, mock *MockMasterServer) string {
 	})
 
 	return lis.Addr().String()
+}
+
+func TestNew_RefusesTokenWithoutTLS(t *testing.T) {
+	client, err := New("localhost:9000", WithToken("secret-token"))
+
+	require.EqualError(t, err, "refusing to send the token over a plaintext connection: use WithTLS, or AllowPlaintextToken to accept the risk")
+	assert.Nil(t, client)
+}
+
+func TestClient_SendsToken(t *testing.T) {
+	// Borrow httptest's built-in certificate.
+	httpsServer := httptest.NewTLSServer(nil)
+	defer httpsServer.Close()
+	serverTLS := grpc.Creds(credentials.NewServerTLSFromCert(&httpsServer.TLS.Certificates[0]))
+
+	tests := []struct {
+		name          string
+		serverOptions []grpc.ServerOption
+		clientOption  Option
+	}{
+		{"over TLS", []grpc.ServerOption{serverTLS}, WithTLS("", "", "", true)},
+		{"over plaintext when allowed", nil, AllowPlaintextToken()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var authorization []string
+			mock := &MockMasterServer{
+				cancelJobFunc: func(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
+					authorization = metadata.ValueFromIncomingContext(ctx, "authorization")
+					return &proto.CancelJobResponse{Success: true}, nil
+				},
+			}
+			addr := startMockServer(t, mock, tt.serverOptions...)
+
+			client, err := New(addr, WithToken("secret-token"), tt.clientOption)
+			require.NoError(t, err)
+			defer client.Close()
+
+			require.NoError(t, client.CancelJob(context.Background(), "job-123"))
+			assert.Equal(t, []string{"Bearer secret-token"}, authorization)
+		})
+	}
 }
 
 func TestClient_SubmitJobWithTimeout(t *testing.T) {

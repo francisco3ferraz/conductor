@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -26,8 +27,9 @@ type Client struct {
 type Option func(*clientOptions)
 
 type clientOptions struct {
-	tlsConfig *tlsConfig
-	token     string
+	tlsConfig           *tlsConfig
+	token               string
+	allowPlaintextToken bool
 }
 
 type tlsConfig struct {
@@ -40,6 +42,14 @@ type tlsConfig struct {
 func WithToken(token string) Option {
 	return func(o *clientOptions) {
 		o.token = token
+	}
+}
+
+// AllowPlaintextToken lets New combine WithToken with a connection without TLS,
+// where anyone on the network path can read the token and reuse it.
+func AllowPlaintextToken() Option {
+	return func(o *clientOptions) {
+		o.allowPlaintextToken = true
 	}
 }
 
@@ -56,13 +66,18 @@ func WithTLS(caFile, certFile, keyFile string, skipVerify bool) Option {
 	}
 }
 
-// New uses plaintext without WithTLS. It does not connect yet: an unreachable
-// master shows up in the first call.
+// New uses plaintext without WithTLS, and then refuses a token unless
+// AllowPlaintextToken is given. It does not connect yet: an unreachable master
+// shows up in the first call.
 func New(masterAddr string, opts ...Option) (*Client, error) {
 	options := &clientOptions{}
 
 	for _, opt := range opts {
 		opt(options)
+	}
+
+	if options.token != "" && options.tlsConfig == nil && !options.allowPlaintextToken {
+		return nil, errors.New("refusing to send the token over a plaintext connection: use WithTLS, or AllowPlaintextToken to accept the risk")
 	}
 
 	dialOptions := []grpc.DialOption{grpc.WithDisableServiceConfig()}
@@ -110,7 +125,7 @@ func New(masterAddr string, opts ...Option) (*Client, error) {
 	}
 
 	if options.token != "" {
-		dialOptions = append(dialOptions, grpc.WithPerRPCCredentials(tokenAuth{token: options.token}))
+		dialOptions = append(dialOptions, grpc.WithPerRPCCredentials(tokenAuth{token: options.token, insecure: options.allowPlaintextToken}))
 	}
 
 	conn, err := grpc.NewClient(masterAddr, dialOptions...)
@@ -125,7 +140,8 @@ func New(masterAddr string, opts ...Option) (*Client, error) {
 }
 
 type tokenAuth struct {
-	token string
+	token    string
+	insecure bool // send the token over a plaintext connection too
 }
 
 func (t tokenAuth) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
@@ -135,7 +151,7 @@ func (t tokenAuth) GetRequestMetadata(ctx context.Context, uri ...string) (map[s
 }
 
 func (t tokenAuth) RequireTransportSecurity() bool {
-	return false
+	return !t.insecure
 }
 
 func (c *Client) Close() error {
