@@ -1,9 +1,13 @@
 package rpc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 	"time"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
@@ -198,29 +202,38 @@ func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest)
 	}
 
 	jobs := s.fsm.ListJobs()
-
-	pbJobs := make([]*proto.Job, 0)
-	for _, j := range jobs {
-		if req.StatusFilter != "" && j.Status.String() != req.StatusFilter {
-			continue
-		}
-
-		pbJobs = append(pbJobs, jobToProto(j))
+	if req.StatusFilter != "" {
+		jobs = slices.DeleteFunc(jobs, func(j *job.Job) bool { return j.Status.String() != req.StatusFilter })
 	}
 
-	start := int(req.Offset)
-	end := start + int(req.Limit)
-	if req.Limit == 0 || end > len(pbJobs) {
-		end = len(pbJobs)
+	limit := req.Limit
+	if limit == 0 {
+		limit = math.MaxInt32
 	}
-	if start > len(pbJobs) {
-		start = len(pbJobs)
+	page, err := jobPage(jobs, limit, req.Offset)
+	if err != nil {
+		return nil, err
 	}
+	return &proto.ListJobsResponse{Jobs: page, Total: int32(len(jobs))}, nil
+}
 
-	return &proto.ListJobsResponse{
-		Jobs:  pbJobs[start:end],
-		Total: int32(len(pbJobs)),
-	}, nil
+// jobPage sorts jobs oldest first, because the FSM lists them in random order
+// and pages must not overlap, and returns one page of them.
+func jobPage(jobs []*job.Job, limit, offset int32) ([]*proto.Job, error) {
+	if limit < 0 || offset < 0 {
+		return nil, status.Errorf(codes.InvalidArgument, "limit (%d) and offset (%d) must not be negative", limit, offset)
+	}
+	slices.SortFunc(jobs, func(a, b *job.Job) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
+
+	start := min(int(offset), len(jobs))
+	end := min(start+int(limit), len(jobs))
+	page := make([]*proto.Job, 0, end-start)
+	for _, j := range jobs[start:end] {
+		page = append(page, jobToProto(j))
+	}
+	return page, nil
 }
 
 // CancelJob cancels a running or pending job
@@ -475,40 +488,17 @@ func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (
 		zap.Int32("limit", req.Limit),
 		zap.Int32("offset", req.Offset))
 
-	// Read from FSM (no Raft consensus needed for reads)
-	dlqJobs := s.fsm.ListDLQJobs()
+	jobs := s.fsm.ListDLQJobs()
 
-	// Apply pagination
-	offset := int(req.GetOffset())
-	limit := int(req.GetLimit())
+	limit := req.Limit
 	if limit == 0 {
-		limit = 100 // Default limit
+		limit = 100
 	}
-
-	total := len(dlqJobs)
-	start := offset
-	if start >= total {
-		return &proto.ListDLQResponse{
-			Jobs:  []*proto.Job{},
-			Total: int32(total),
-		}, nil
+	page, err := jobPage(jobs, limit, req.Offset)
+	if err != nil {
+		return nil, err
 	}
-
-	end := start + limit
-	if end > total {
-		end = total
-	}
-
-	// Convert jobs to proto format
-	protoJobs := make([]*proto.Job, 0, end-start)
-	for i := start; i < end; i++ {
-		protoJobs = append(protoJobs, jobToProto(dlqJobs[i]))
-	}
-
-	return &proto.ListDLQResponse{
-		Jobs:  protoJobs,
-		Total: int32(total),
-	}, nil
+	return &proto.ListDLQResponse{Jobs: page, Total: int32(len(jobs))}, nil
 }
 
 // RetryFromDLQ retries a job from the dead letter queue

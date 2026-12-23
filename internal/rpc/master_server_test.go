@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -131,6 +132,64 @@ func TestCancelSucceedsWhenTheWorkerCannotBeReached(t *testing.T) {
 	j, err := fsm.GetJob(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
+}
+
+func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	// job-00 and job-01 are the newest, job-38 and job-39 the oldest; each
+	// pair shares a creation time. All 40 exhaust their one attempt.
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	for i := range 40 {
+		id := fmt.Sprintf("job-%02d", i)
+		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxRetries: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
+		require.NoError(t, s.applier.AssignJob(id, "worker-1"))
+		require.NoError(t, s.applier.FailJob(id, "worker-1", "boom"))
+	}
+	var want []string
+	for pair := 19; pair >= 0; pair-- {
+		want = append(want, fmt.Sprintf("job-%02d", 2*pair), fmt.Sprintf("job-%02d", 2*pair+1))
+	}
+
+	lists := map[string]func(limit, offset int32) ([]*proto.Job, int32, error){
+		"ListJobs": func(limit, offset int32) ([]*proto.Job, int32, error) {
+			resp, err := s.ListJobs(context.Background(), &proto.ListJobsRequest{Limit: limit, Offset: offset})
+			return resp.GetJobs(), resp.GetTotal(), err
+		},
+		"ListDLQ": func(limit, offset int32) ([]*proto.Job, int32, error) {
+			resp, err := s.ListDLQ(context.Background(), &proto.ListDLQRequest{Limit: limit, Offset: offset})
+			return resp.GetJobs(), resp.GetTotal(), err
+		},
+	}
+	for name, list := range lists {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for offset := int32(0); offset < 40; offset += 10 {
+				page, total, err := list(10, offset)
+				require.NoError(t, err)
+				assert.Equal(t, int32(40), total)
+				assert.Len(t, page, 10)
+				for _, j := range page {
+					got = append(got, j.Id)
+				}
+			}
+			assert.Equal(t, want, got)
+
+			page, _, err := list(10, 35)
+			require.NoError(t, err)
+			assert.Len(t, page, 5, "last, partial page")
+			page, _, err = list(10, 41)
+			require.NoError(t, err)
+			assert.Empty(t, page, "past the end")
+			page, _, err = list(0, 0)
+			require.NoError(t, err)
+			assert.Len(t, page, 40, "no limit given")
+
+			_, _, err = list(-1, 0)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "negative limit")
+			assert.NotPanics(t, func() { _, _, err = list(10, -1) })
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "negative offset")
+		})
+	}
 }
 
 func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
