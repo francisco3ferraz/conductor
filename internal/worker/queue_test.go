@@ -203,6 +203,24 @@ func TestJobQueue_NewerAttemptReplacesQueuedOne(t *testing.T) {
 	assert.Len(t, queue.queue, 1)
 }
 
+// Stopping right after starting catches workers about to wait for a job.
+func TestJobQueue_StopAlwaysReturns(t *testing.T) {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for range 20000 {
+			queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), nil, 4, zap.NewNop())
+			queue.Start()
+			queue.Stop()
+		}
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Stop is stuck")
+	}
+}
+
 // Each attempt replaces the one before it at some stage of being queued,
 // started or stopped. Free slots let a new attempt start at once, but it must
 // wait until the old one has stopped.

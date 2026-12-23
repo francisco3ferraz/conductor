@@ -102,8 +102,12 @@ func (jq *JobQueue) Start() {
 // Stop runs every job this worker still holds to its end, but their results are
 // lost: reporting ends with jq.ctx.
 func (jq *JobQueue) Stop() {
+	// Under the lock, or a worker between its check of ctx and its wait would
+	// miss the wake-up and never return.
+	jq.mu.Lock()
 	jq.cancel()
 	jq.notEmpty.Broadcast()
+	jq.mu.Unlock()
 	jq.wg.Wait()
 	jq.logger.Info("Job queue stopped")
 }
