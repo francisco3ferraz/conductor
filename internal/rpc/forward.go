@@ -2,71 +2,37 @@ package rpc
 
 import (
 	"context"
-	"fmt"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
-	"go.uber.org/zap"
-	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
-type ClientForwarder struct {
-	conns  *ConnPool
-	logger *zap.Logger
-}
+// forwardedKey marks a call that another master already forwarded. Right after
+// an election two masters can each believe the other leads, and would
+// otherwise pass the call back and forth.
+const forwardedKey = "conductor-forwarded"
 
-func NewClientForwarder(creds credentials.TransportCredentials, logger *zap.Logger) *ClientForwarder {
-	return &ClientForwarder{conns: NewConnPool(creds), logger: logger}
-}
-
-func (f *ClientForwarder) ForwardSubmitJob(ctx context.Context, leaderAddr string, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
-	f.logger.Info("Forwarding SubmitJob to leader",
-		zap.String("leader", leaderAddr),
-		zap.String("job_type", req.Type),
-	)
-
-	conn, err := f.conns.Get(leaderAddr)
+// forward sends a client call this master received as a follower to the leader
+// and returns the leader's answer, with its error code.
+func forward[Req, Resp any](ctx context.Context, s *MasterServer, req *Req, call func(proto.MasterServiceClient, context.Context, *Req, ...grpc.CallOption) (*Resp, error)) (*Resp, error) {
+	in, _ := metadata.FromIncomingContext(ctx)
+	if len(in.Get(forwardedKey)) > 0 {
+		return nil, status.Error(codes.Unavailable, "leader changed while the call was being forwarded")
+	}
+	leader := s.leaderGRPCAddr()
+	if leader == "" {
+		return nil, status.Error(codes.Unavailable, "no leader available")
+	}
+	conn, err := s.masterConns.Get(leader)
 	if err != nil {
-		return nil, fmt.Errorf("cannot forward SubmitJob: %w", err)
+		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 
-	client := proto.NewMasterServiceClient(conn)
-	resp, err := client.SubmitJob(withCallerToken(ctx), req)
-	if err != nil {
-		return nil, fmt.Errorf("leader SubmitJob request failed: %w", err)
-	}
-	return resp, nil
-}
-
-func (f *ClientForwarder) ForwardCancelJob(ctx context.Context, leaderAddr string, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
-	f.logger.Info("Forwarding CancelJob to leader",
-		zap.String("leader", leaderAddr),
-		zap.String("job_id", req.JobId),
-	)
-
-	conn, err := f.conns.Get(leaderAddr)
-	if err != nil {
-		return nil, fmt.Errorf("cannot forward CancelJob: %w", err)
-	}
-
-	client := proto.NewMasterServiceClient(conn)
-	resp, err := client.CancelJob(withCallerToken(ctx), req)
-	if err != nil {
-		return nil, fmt.Errorf("leader CancelJob request failed: %w", err)
-	}
-	return resp, nil
-}
-
-// withCallerToken passes the caller's token on to the leader, so the leader
-// authenticates and authorizes the original caller, not this follower.
-func withCallerToken(ctx context.Context) context.Context {
-	md, _ := metadata.FromIncomingContext(ctx)
-	if tokens := md.Get("authorization"); len(tokens) > 0 {
-		return metadata.AppendToOutgoingContext(ctx, "authorization", tokens[0])
-	}
-	return ctx
-}
-
-func (f *ClientForwarder) Close() error {
-	return f.conns.Close()
+	out := metadata.Pairs(forwardedKey, "true")
+	// The leader authenticates the original caller, not this follower.
+	out.Set("authorization", in.Get("authorization")...)
+	return call(proto.NewMasterServiceClient(conn), metadata.NewOutgoingContext(ctx, out), req)
 }

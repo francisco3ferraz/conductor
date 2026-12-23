@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
-	"sync"
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
@@ -13,39 +12,20 @@ import (
 
 // Executor executes jobs
 type Executor struct {
-	workerID  string
-	logger    *zap.Logger
-	executing map[string]context.CancelFunc // job ID -> cancel func
-	mu        sync.Mutex                    // protects executing map
+	workerID string
+	logger   *zap.Logger
 }
 
 // NewExecutor creates a new job executor
 func NewExecutor(workerID string, logger *zap.Logger) *Executor {
 	return &Executor{
-		workerID:  workerID,
-		logger:    logger,
-		executing: make(map[string]context.CancelFunc),
+		workerID: workerID,
+		logger:   logger,
 	}
 }
 
-// Execute runs a job and returns the result
+// Execute runs a job and returns the result. Cancelling ctx fails the job.
 func (e *Executor) Execute(ctx context.Context, j *job.Job) *job.Result {
-	// Create cancellable context for this job
-	jobCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	// Register cancel function so job can be cancelled externally
-	e.mu.Lock()
-	e.executing[j.ID] = cancel
-	e.mu.Unlock()
-
-	// Ensure cleanup on exit
-	defer func() {
-		e.mu.Lock()
-		delete(e.executing, j.ID)
-		e.mu.Unlock()
-	}()
-
 	e.logger.Info("Executing job",
 		zap.String("job_id", j.ID),
 		zap.String("type", j.Type.String()),
@@ -58,14 +38,18 @@ func (e *Executor) Execute(ctx context.Context, j *job.Job) *job.Result {
 	var result *job.Result
 	switch j.Type {
 	case job.TypeImageProcessing:
-		result = e.executeImageProcessing(jobCtx, j)
+		result = e.executeImageProcessing(ctx, j)
 	case job.TypeWebScraping:
-		result = e.executeWebScraping(jobCtx, j)
+		result = e.executeWebScraping(ctx, j)
 	case job.TypeDataAnalysis:
-		result = e.executeDataAnalysis(jobCtx, j)
+		result = e.executeDataAnalysis(ctx, j)
 	case job.TypeTestSleep:
-		time.Sleep(30 * time.Second)
-		result = &job.Result{Success: true}
+		select {
+		case <-time.After(30 * time.Second):
+			result = &job.Result{Success: true}
+		case <-ctx.Done():
+			result = job.NewErrorResult(ctx.Err(), 0)
+		}
 	default:
 		result = job.NewErrorResult(fmt.Errorf("unknown job type: %s", j.Type), 0)
 	}
@@ -129,18 +113,4 @@ func (e *Executor) executeDataAnalysis(ctx context.Context, j *job.Job) *job.Res
 	case <-ctx.Done():
 		return job.NewErrorResult(ctx.Err(), processingTime)
 	}
-}
-
-// Cancel cancels a running job
-func (e *Executor) Cancel(jobID string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if cancel, ok := e.executing[jobID]; ok {
-		cancel()
-		delete(e.executing, jobID)
-		e.logger.Info("Cancelled job", zap.String("job_id", jobID))
-		return true
-	}
-	return false
 }

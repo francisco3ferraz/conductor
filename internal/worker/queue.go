@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -63,8 +64,8 @@ func (pq *PriorityJobQueue) Pop() interface{} {
 // JobQueue manages a priority queue of jobs for worker execution
 type JobQueue struct {
 	queue    PriorityJobQueue
-	held     map[string]struct{} // job IDs from enqueue until the result is delivered
-	running  map[string]struct{} // the held jobs that have started executing
+	held     map[string]struct{}           // job IDs from enqueue until the result is delivered
+	running  map[string]context.CancelFunc // the held jobs that have started executing
 	mu       sync.Mutex
 	notEmpty *sync.Cond
 	executor *Executor
@@ -82,7 +83,7 @@ func NewJobQueue(executor *Executor, reporter ResultReporter, concurrency int, l
 	jq := &JobQueue{
 		queue:    make(PriorityJobQueue, 0),
 		held:     make(map[string]struct{}),
-		running:  make(map[string]struct{}),
+		running:  make(map[string]context.CancelFunc),
 		executor: executor,
 		reporter: reporter,
 		logger:   logger,
@@ -158,18 +159,23 @@ func (jq *JobQueue) worker(id int) {
 			}
 		}
 
-		// Get highest priority job
+		// Unqueue and start under one lock, so Cancel always finds a job
+		// either queued or running.
 		item := heap.Pop(&jq.queue).(*JobQueueItem)
+		jobCtx, cancel := context.WithCancel(item.Context)
+		err := item.Job.Start(time.Now())
+		if err == nil {
+			jq.running[item.Job.ID] = cancel
+		}
 		jq.mu.Unlock()
 
-		// Execute the job
 		jq.logger.Info("Processing job from queue",
 			zap.String("job_id", item.Job.ID),
 			zap.Int("priority", item.Job.Priority),
 			zap.Int("worker_id", id))
 
-		// Mark job as running
-		if err := item.Job.Start(time.Now()); err != nil {
+		if err != nil {
+			cancel()
 			jq.logger.Error("Failed to start job",
 				zap.String("job_id", item.Job.ID),
 				zap.Error(err))
@@ -186,12 +192,9 @@ func (jq *JobQueue) worker(id int) {
 			jq.release(item.Job.ID)
 			continue
 		}
-		jq.mu.Lock()
-		jq.running[item.Job.ID] = struct{}{}
-		jq.mu.Unlock()
 
-		// Execute with the job's context
-		result := jq.executor.Execute(item.Context, item.Job)
+		result := jq.executor.Execute(jobCtx, item.Job)
+		cancel()
 
 		// Report result
 		if jq.reporter != nil {
@@ -203,6 +206,25 @@ func (jq *JobQueue) worker(id int) {
 		}
 		jq.release(item.Job.ID)
 	}
+}
+
+// Cancel drops a queued job, so it never runs and reports no result, or stops
+// a running one. It returns false if this worker does not hold the job.
+func (jq *JobQueue) Cancel(jobID string) bool {
+	jq.mu.Lock()
+	defer jq.mu.Unlock()
+
+	if cancel, ok := jq.running[jobID]; ok {
+		cancel()
+		return true
+	}
+	i := slices.IndexFunc(jq.queue, func(item *JobQueueItem) bool { return item.Job.ID == jobID })
+	if i < 0 {
+		return false
+	}
+	heap.Remove(&jq.queue, i)
+	delete(jq.held, jobID)
+	return true
 }
 
 // release forgets a job once its result has been delivered (or given up on).

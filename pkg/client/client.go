@@ -10,8 +10,10 @@ import (
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // Client provides a high-level interface to interact with the Conductor master node
@@ -230,6 +232,9 @@ func (c *Client) WaitForJobCompletion(ctx context.Context, jobID string, pollInt
 			return nil, ctx.Err()
 		case <-ticker.C:
 			job, err := c.GetJobStatus(ctx, jobID)
+			if status.Code(err) == codes.Unavailable {
+				continue // the masters may be electing a leader
+			}
 			if err != nil {
 				return nil, err
 			}

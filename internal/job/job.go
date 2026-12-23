@@ -147,8 +147,11 @@ func (j *Job) Fail(errMsg string, at time.Time) error {
 	return nil
 }
 
-// Cancel marks the job as cancelled at at
+// Cancel marks the job as cancelled at at. Cancelling it again changes nothing.
 func (j *Job) Cancel(at time.Time) error {
+	if j.Status == StatusCancelled {
+		return nil
+	}
 	if j.Status == StatusCompleted || j.Status == StatusFailed {
 		return fmt.Errorf("cannot cancel job in status %s", j.Status)
 	}

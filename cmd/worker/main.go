@@ -126,7 +126,7 @@ func main() {
 	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue.HeldJobIDs, jobQueue.RunningJobIDs)
 
 	grpcServer := grpc.NewServer(append(serverOpts, rpc.GetServerInterceptors(logger)...)...)
-	workerSvc := rpc.NewWorkerServer(exec, jobQueue, logger)
+	workerSvc := rpc.NewWorkerServer(jobQueue, logger)
 	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
 
 	workerAddr := fmt.Sprintf(":%d", cfg.GRPC.WorkerPort)

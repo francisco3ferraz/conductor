@@ -160,6 +160,10 @@ func (rn *RaftNode) IsMember() (bool, error) {
 	}), nil
 }
 
+// ErrRejected marks a command that Raft committed but the FSM refused, so
+// sending it again is refused again. Any other Apply error is Raft's own.
+var ErrRejected = errors.New("command rejected by state machine")
+
 // Apply applies a command to the Raft log
 func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) error {
 	future := rn.raft.Apply(cmd, timeout)
@@ -169,7 +173,7 @@ func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) error {
 	// Raft committed the entry; the FSM reports a refused command (unknown
 	// job, invalid state change) through its response.
 	if err, ok := future.Response().(error); ok {
-		return fmt.Errorf("command rejected by state machine: %w", err)
+		return fmt.Errorf("%w: %w", ErrRejected, err)
 	}
 	return nil
 }

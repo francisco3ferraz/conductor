@@ -103,9 +103,7 @@ func TestJobEntersDLQOnlyOnLastFailedAttempt(t *testing.T) {
 	j, err := fsm.GetJob(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusFailed, j.Status)
-	dlq, err := fsm.GetDLQJob(id)
-	require.NoError(t, err)
-	assert.Same(t, j, dlq)
+	assert.Equal(t, []*job.Job{j}, fsm.ListDLQJobs())
 }
 
 func TestRetryFromDLQAfterSnapshotRestore(t *testing.T) {
@@ -259,6 +257,22 @@ func TestAssignToRemovedWorkerIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, j.Status)
 	assert.Equal(t, "", j.AssignedTo)
+}
+
+func TestCancellingAgainLeavesTheJobUnchanged(t *testing.T) {
+	fsm := newFSM()
+	id := assignedJob(t, fsm)
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: id, At: at}))
+	first, err := fsm.GetJob(id)
+	require.NoError(t, err)
+
+	require.NoError(t, apply(t, fsm, consensus.CommandCancelJob, consensus.CancelJobPayload{JobID: id, At: at.Add(time.Hour)}))
+
+	second, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.True(t, at.Equal(second.CompletedAt), "CompletedAt = %v, want %v", second.CompletedAt, at)
+	assert.Equal(t, first, second)
 }
 
 func TestCancelCompletedJobIsRejected(t *testing.T) {
