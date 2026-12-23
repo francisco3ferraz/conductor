@@ -15,53 +15,51 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/francisco3ferraz/conductor/internal/config"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/credentials"
 )
 
-type TLSConfig struct {
-	CertFile     string
-	KeyFile      string
-	CAFile       string
-	ServerName   string
-	SkipVerify   bool
-	AutoGenerate bool // Write a self-signed certificate if the files are missing
-}
-
 type CertManager struct {
-	config *TLSConfig
+	config config.TLSConfig
 	logger *zap.Logger
 }
 
-func NewCertManager(config *TLSConfig, logger *zap.Logger) *CertManager {
-	return &CertManager{
-		config: config,
-		logger: logger,
-	}
+func NewCertManager(cfg config.TLSConfig, logger *zap.Logger) *CertManager {
+	return &CertManager{config: cfg, logger: logger}
 }
 
-func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentials, error) {
+// load reads this node's certificate and the CAs it trusts.
+func (cm *CertManager) load() (tls.Certificate, *x509.CertPool, error) {
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		cm.logger.Info("Auto-generating self-signed certificates for development")
-		if err := cm.GenerateSelfSignedCert(); err != nil {
-			return nil, fmt.Errorf("failed to generate certificates: %w", err)
+		if err := cm.generateSelfSignedCert(); err != nil {
+			return tls.Certificate{}, nil, fmt.Errorf("failed to generate certificates: %w", err)
 		}
 	}
 
 	cert, err := tls.LoadX509KeyPair(cm.config.CertFile, cm.config.KeyFile)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load server certificate: %w", err)
+		return tls.Certificate{}, nil, fmt.Errorf("failed to load certificate: %w", err)
 	}
 
 	certPool := x509.NewCertPool()
 	if cm.config.CAFile != "" {
 		ca, err := os.ReadFile(cm.config.CAFile)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read CA certificate: %w", err)
+			return tls.Certificate{}, nil, fmt.Errorf("failed to read CA certificate: %w", err)
 		}
 		if !certPool.AppendCertsFromPEM(ca) {
-			return nil, fmt.Errorf("failed to append CA certificate")
+			return tls.Certificate{}, nil, fmt.Errorf("failed to append CA certificate")
 		}
+	}
+	return cert, certPool, nil
+}
+
+func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentials, error) {
+	cert, certPool, err := cm.load()
+	if err != nil {
+		return nil, err
 	}
 
 	tlsConfig := &tls.Config{
@@ -80,27 +78,9 @@ func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentia
 }
 
 func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentials, error) {
-	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
-		cm.logger.Info("Auto-generating self-signed certificates for development")
-		if err := cm.GenerateSelfSignedCert(); err != nil {
-			return nil, fmt.Errorf("failed to generate certificates: %w", err)
-		}
-	}
-
-	cert, err := tls.LoadX509KeyPair(cm.config.CertFile, cm.config.KeyFile)
+	cert, certPool, err := cm.load()
 	if err != nil {
-		return nil, fmt.Errorf("failed to load client certificate: %w", err)
-	}
-
-	certPool := x509.NewCertPool()
-	if cm.config.CAFile != "" {
-		ca, err := os.ReadFile(cm.config.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read CA certificate: %w", err)
-		}
-		if !certPool.AppendCertsFromPEM(ca) {
-			return nil, fmt.Errorf("failed to append CA certificate")
-		}
+		return nil, err
 	}
 
 	tlsConfig := &tls.Config{
@@ -118,7 +98,7 @@ func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentia
 	return credentials.NewTLS(tlsConfig), nil
 }
 
-func (cm *CertManager) GenerateSelfSignedCert() error {
+func (cm *CertManager) generateSelfSignedCert() error {
 	certDir := filepath.Dir(cm.config.CertFile)
 	if err := os.MkdirAll(certDir, 0755); err != nil {
 		return fmt.Errorf("failed to create cert directory: %w", err)
@@ -202,26 +182,9 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 }
 
 func (cm *CertManager) LoadRaftTLSConfig() (*tls.Config, error) {
-	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
-		if err := cm.GenerateSelfSignedCert(); err != nil {
-			return nil, fmt.Errorf("failed to generate certificates: %w", err)
-		}
-	}
-
-	cert, err := tls.LoadX509KeyPair(cm.config.CertFile, cm.config.KeyFile)
+	cert, certPool, err := cm.load()
 	if err != nil {
-		return nil, fmt.Errorf("failed to load Raft certificate: %w", err)
-	}
-
-	certPool := x509.NewCertPool()
-	if cm.config.CAFile != "" {
-		ca, err := os.ReadFile(cm.config.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read CA certificate: %w", err)
-		}
-		if !certPool.AppendCertsFromPEM(ca) {
-			return nil, fmt.Errorf("failed to append CA certificate")
-		}
+		return nil, err
 	}
 
 	// No ServerName: tls.Dial checks each peer against the host it dials.

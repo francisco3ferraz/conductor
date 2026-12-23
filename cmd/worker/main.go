@@ -1,7 +1,10 @@
+// Command worker runs one worker node: it registers with the leading master and
+// runs the jobs it is given.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,10 +19,9 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/security"
 	"github.com/francisco3ferraz/conductor/internal/worker"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-
-	"go.uber.org/zap"
 )
 
 func main() {
@@ -39,8 +41,13 @@ func main() {
 	}
 	defer logger.Sync()
 
-	ctx := context.Background()
+	if err := run(cfg, logger); err != nil {
+		logger.Fatal("Worker node failed", zap.Error(err))
+	}
+}
 
+// run returns once the node has been told to stop and has shut down.
+func run(cfg *config.Config, logger *zap.Logger) error {
 	logger.Info("Starting worker node",
 		zap.String("worker_id", cfg.Worker.WorkerID),
 		zap.Strings("master_addrs", cfg.Worker.MasterAddrs),
@@ -50,24 +57,16 @@ func main() {
 	// This server checks no token: with mTLS, only a node holding a certificate
 	// from the cluster CA can push or cancel jobs here.
 	var tlsCreds credentials.TransportCredentials
-	var serverOpts []grpc.ServerOption
+	serverOpts := []grpc.ServerOption{rpc.ServerInterceptors(logger)}
 	if cfg.Security.TLS.Enabled {
-		tlsConfig := &security.TLSConfig{
-			CertFile:     cfg.Security.TLS.CertFile,
-			KeyFile:      cfg.Security.TLS.KeyFile,
-			CAFile:       cfg.Security.TLS.CAFile,
-			ServerName:   cfg.Security.TLS.ServerName,
-			SkipVerify:   cfg.Security.TLS.SkipVerify,
-			AutoGenerate: cfg.Security.TLS.AutoGenerate,
-		}
-		certManager := security.NewCertManager(tlsConfig, logger)
-		tlsCreds, err = certManager.LoadOrGenerateClientTLS()
-		if err != nil {
-			logger.Fatal("Failed to load TLS credentials", zap.Error(err))
+		certManager := security.NewCertManager(cfg.Security.TLS, logger)
+		var err error
+		if tlsCreds, err = certManager.LoadOrGenerateClientTLS(); err != nil {
+			return fmt.Errorf("failed to load TLS client credentials: %w", err)
 		}
 		serverCreds, err := certManager.LoadOrGenerateServerTLS()
 		if err != nil {
-			logger.Fatal("Failed to load TLS server credentials", zap.Error(err))
+			return fmt.Errorf("failed to load TLS server credentials: %w", err)
 		}
 		serverOpts = append(serverOpts, grpc.Creds(serverCreds))
 		logger.Info("TLS enabled for master connection",
@@ -83,8 +82,6 @@ func main() {
 		Audience:  cfg.Security.JWT.Audience,
 	}, logger)
 
-	exec := worker.NewExecutor(cfg.Worker.WorkerID, logger)
-
 	workerClient, err := worker.NewClient(
 		cfg.Worker.WorkerID,
 		cfg.Worker.MasterAddrs,
@@ -95,38 +92,33 @@ func main() {
 		func() (string, error) { return authManager.NodeToken(cfg.Worker.WorkerID) },
 	)
 	if err != nil {
-		logger.Fatal("Failed to create worker client", zap.Error(err))
+		return fmt.Errorf("failed to create worker client: %w", err)
 	}
 	defer workerClient.Close()
 
 	// Long enough for an election to finish.
-	regCtx, regCancel := context.WithTimeout(ctx, 30*time.Second)
+	regCtx, regCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer regCancel()
 	if err := workerClient.Register(regCtx); err != nil {
-		logger.Fatal("Failed to register with master", zap.Error(err))
+		return fmt.Errorf("failed to register with master: %w", err)
 	}
-	regCancel()
 
-	jobQueue := worker.NewJobQueue(exec, workerClient, cfg.Worker.MaxConcurrentJobs, logger)
+	jobQueue := worker.NewJobQueue(worker.NewExecutor(cfg.Worker.WorkerID, logger), workerClient, cfg.Worker.MaxConcurrentJobs, logger)
 	jobQueue.Start()
 	defer jobQueue.Stop()
 
-	heartbeatCtx, heartbeatCancel := context.WithCancel(ctx)
+	heartbeatCtx, heartbeatCancel := context.WithCancel(context.Background())
 	defer heartbeatCancel()
-
 	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue)
 
-	grpcServer := grpc.NewServer(append(serverOpts, rpc.ServerInterceptors(logger))...)
-	workerSvc := worker.NewServer(jobQueue, logger)
-	proto.RegisterWorkerServiceServer(grpcServer, workerSvc)
-
-	workerAddr := fmt.Sprintf(":%d", cfg.GRPC.WorkerPort)
-	grpcListener, err := net.Listen("tcp", workerAddr)
+	grpcServer := grpc.NewServer(serverOpts...)
+	proto.RegisterWorkerServiceServer(grpcServer, worker.NewServer(jobQueue, logger))
+	grpcListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPC.WorkerPort))
 	if err != nil {
-		logger.Fatal("Failed to create gRPC listener", zap.Error(err))
+		return fmt.Errorf("failed to create gRPC listener: %w", err)
 	}
-
 	go func() {
-		logger.Info("Starting gRPC server", zap.String("addr", workerAddr))
+		logger.Info("Starting gRPC server", zap.Stringer("addr", grpcListener.Addr()))
 		if err := grpcServer.Serve(grpcListener); err != nil {
 			logger.Error("gRPC server error", zap.Error(err))
 		}
@@ -135,25 +127,21 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, workerClient.Registered))
-
 	httpServer := &http.Server{
 		Addr:    fmt.Sprintf(":%d", cfg.Worker.HTTPPort),
 		Handler: mux,
 	}
-
 	go func() {
 		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP server error", zap.Error(err))
 		}
 	}()
 
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	logger.Info("Worker node is running. Press Ctrl+C to stop.")
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
-
+	<-sigChan
 	logger.Info("Shutting down worker node...")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -176,6 +164,7 @@ func main() {
 	// silent for the heartbeat timeout.
 	workerClient.Close()
 	logger.Info("Shutdown complete")
+	return nil
 }
 
 func healthHandler(logger *zap.Logger) http.HandlerFunc {

@@ -1,3 +1,5 @@
+// Package security loads TLS certificates, and issues and checks the tokens that
+// callers of a master present.
 package security
 
 import (
