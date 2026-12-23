@@ -1,4 +1,3 @@
-# Binaries
 bin/
 *.exe
 *.exe~
@@ -6,37 +5,30 @@ bin/
 *.so
 *.dylib
 
-# Test binary
 *.test
 *.out
+/coverage.html
 
-# Go workspace file
 go.work
 
-# Dependency directories
 vendor/
 
-# IDE files
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# Raft data
 /raft-data/
 
 # Local cluster from scripts/start-cluster.sh: certificates, data, logs
 /.cluster/
 *.db
 
-# Logs
 *.log
 
-# Environment
 .env
 !.env.example
 
-# OS files
 .DS_Store
 Thumbs.db

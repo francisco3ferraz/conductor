@@ -10,10 +10,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// General-purpose gRPC interceptors.
-// For authentication and authorization, see internal/security/
-
-// LoggingInterceptor logs all incoming gRPC requests
 func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
@@ -39,7 +35,6 @@ func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-// RecoveryInterceptor recovers from panics in gRPC handlers
 func RecoveryInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
@@ -62,8 +57,6 @@ func RecoveryInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-// GetServerInterceptors returns the standard gRPC server options: request
-// logging and panic recovery.
 func GetServerInterceptors(logger *zap.Logger) []grpc.ServerOption {
 	return []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -19,7 +20,6 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-// Scheduler assigns jobs to workers
 type Scheduler struct {
 	raftNode *consensus.RaftNode
 	fsm      *consensus.FSM
@@ -32,7 +32,6 @@ type Scheduler struct {
 
 	workerConns *rpc.ConnPool
 
-	// Metrics
 	metrics *metrics.Metrics
 
 	loads   map[string]workerLoad // by worker ID
@@ -44,8 +43,7 @@ type Scheduler struct {
 	stopCh chan struct{}
 }
 
-// NewScheduler creates a new job scheduler. workerCreds secure the calls
-// that push and cancel jobs on workers.
+// NewScheduler uses workerCreds for the calls that push and cancel jobs on workers.
 func NewScheduler(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
 	return &Scheduler{
 		raftNode:    raftNode,
@@ -53,7 +51,7 @@ func NewScheduler(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.
 		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
 		logger:      logger,
 		cfg:         cfg,
-		policy:      NewLeastLoadedPolicy(), // Default to least-loaded policy
+		policy:      NewLeastLoadedPolicy(),
 		workerConns: rpc.NewConnPool(workerCreds),
 		metrics:     metrics,
 		loads:       make(map[string]workerLoad),
@@ -81,7 +79,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.logger.Info("Scheduler stopped")
 			return
 		case <-ticker.C:
-			// Wrap scheduler operations in panic recovery to prevent loop from dying
+			// One bad pass must not end scheduling on this master for good.
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
@@ -100,7 +98,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 }
 
-// watchLeadership runs the setup this master needs each time it becomes leader.
 func (s *Scheduler) watchLeadership(ctx context.Context) {
 	for {
 		select {
@@ -151,7 +148,6 @@ func (s *Scheduler) takeLeadership(ctx context.Context) {
 	}
 }
 
-// Stop stops the scheduler
 func (s *Scheduler) Stop() {
 	s.logger.Info("Stopping scheduler")
 
@@ -163,7 +159,6 @@ func (s *Scheduler) Stop() {
 	s.logger.Info("Scheduler stopped")
 }
 
-// checkJobTimeouts checks for timed out jobs and fails them
 func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 	jobs := s.fsm.ListJobs()
 
@@ -197,12 +192,9 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 	}
 }
 
-// schedulePendingJobs finds pending jobs and assigns them to workers
 func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
-	// Get all jobs from FSM
 	jobs := s.fsm.ListJobs()
 
-	// Find pending jobs and add to priority queue
 	queue := NewJobQueue()
 	for _, j := range jobs {
 		if j.Status == job.StatusPending {
@@ -216,41 +208,23 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 
 	s.logger.Debug("Scheduling pending jobs", zap.Int("count", queue.Size()))
 
-	// Process jobs from priority queue using configured scheduling policy
 	for !queue.IsEmpty() {
 		j := queue.Dequeue()
 
-		// Read again for each job: the last one took a slot, and a push can
-		// block long enough for its worker to be removed.
-		availableWorkers := s.availableWorkers()
-		if len(availableWorkers) == 0 {
-			s.logger.Debug("No available workers")
-			break
-		}
-
-		// Use configured policy to select best worker for this job
-		// Acquire read lock to safely access policy field
 		s.mu.RLock()
 		policy := s.policy
 		s.mu.RUnlock()
 
 		start := time.Now()
-		worker := policy.SelectWorker(j, availableWorkers)
-		schedulingLatency := time.Since(start).Seconds()
-
+		// Read again for each job: the last one took a slot, and a push can
+		// block long enough for its worker to be removed.
+		worker := policy.SelectWorker(j, s.availableWorkers())
 		if worker == nil {
-			s.logger.Warn("Policy returned no worker for job", zap.String("job_id", j.ID))
-			if s.metrics != nil {
-				policyName := "unknown"
-				if policy != nil {
-					policyName = policy.Name()
-				}
-				s.metrics.RecordSchedulingAttempt(policyName, "no_worker", schedulingLatency)
-			}
-			continue
+			s.logger.Debug("No available workers")
+			break
 		}
 
-		// First mark as assigned in Raft so it won't be picked up again
+		// Recorded before the push, so a new leader knows who may be running the job.
 		assigned, err := s.applier.AssignJob(j.ID, worker.ID)
 		if err != nil {
 			s.logger.Error("Failed to assign job in Raft",
@@ -258,56 +232,37 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
 			)
-			if s.metrics != nil {
-				policyName := "unknown"
-				if policy != nil {
-					policyName = policy.Name()
-				}
-				s.metrics.RecordSchedulingAttempt(policyName, "raft_error", schedulingLatency)
-				s.metrics.AssignmentFailures.WithLabelValues("raft_error").Inc()
-			}
+			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "raft_error").Inc()
+			s.metrics.AssignmentFailures.WithLabelValues("raft_error").Inc()
 			continue
 		}
 
-		// Now actually send the job to the worker via gRPC
 		if err := s.sendJobToWorker(ctx, assigned, worker.WorkerInfo); err != nil {
-			s.logger.Error("Failed to send job to worker, rolling back assignment",
+			s.logger.Error("Failed to send job to worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
 			)
 
-			if s.metrics != nil {
-				policyName := "unknown"
-				if policy != nil {
-					policyName = policy.Name()
-				}
-				s.metrics.RecordSchedulingAttempt(policyName, "send_error", schedulingLatency)
-				s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
-			}
+			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "send_error").Inc()
+			s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
 
-			// CRITICAL: Rollback the Raft assignment to prevent orphaned jobs
-			if rollbackErr := s.applier.UnassignJob(assigned.AttemptID()); rollbackErr != nil {
-				s.logger.Error("Failed to rollback job assignment",
-					zap.String("job_id", j.ID),
-					zap.Error(rollbackErr),
-				)
-			} else {
-				s.logger.Debug("Successfully rolled back job assignment",
-					zap.String("job_id", j.ID),
-				)
+			err := s.applier.UnassignJob(assigned.AttemptID())
+			switch {
+			case err == nil:
+				s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
+			case errors.Is(err, consensus.ErrRejected):
+				// The push can time out here and still reach the worker, which
+				// may have started the job by now. That attempt must go on.
+				s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
+			default:
+				s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
 			}
 			continue
 		}
 
-		// Record successful scheduling
-		if s.metrics != nil {
-			policyName := "unknown"
-			if policy != nil {
-				policyName = policy.Name()
-			}
-			s.metrics.RecordSchedulingAttempt(policyName, "success", schedulingLatency)
-		}
+		s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "success").Inc()
+		s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
 
 		// The worker's next heartbeat corrects this; until then later jobs in
 		// this pass must see the slot as taken.
@@ -344,12 +299,10 @@ func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
 	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && !active
 }
 
-// CancelJobOnWorker cancels a running job on a worker (exposed for master server)
 func (s *Scheduler) CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error {
 	return s.cancelJobOnWorker(ctx, id, workerID, reason)
 }
 
-// SetSchedulingPolicy sets the scheduling policy for job assignment
 func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,6 +372,10 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 		} else {
 			err = s.applier.FailJob(id, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
 		}
+		if errors.Is(err, consensus.ErrRejected) {
+			s.logger.Info("Job moved on, not re-queued", zap.String("job_id", j.ID), zap.Error(err))
+			continue
+		}
 		if err != nil {
 			s.logger.Error("Failed to re-queue lost job", zap.String("job_id", j.ID), zap.Error(err))
 			missing[id] = since
@@ -439,12 +396,10 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 	s.loadsMu.Unlock()
 }
 
-// GetWorkerCount returns the number of registered workers
 func (s *Scheduler) GetWorkerCount() int {
 	return len(s.fsm.ListWorkers())
 }
 
-// GetPendingJobCount returns the number of pending jobs
 func (s *Scheduler) GetPendingJobCount() int {
 	jobs := s.fsm.ListJobs()
 	count := 0

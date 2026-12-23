@@ -2,7 +2,6 @@ package job
 
 import "time"
 
-// Result represents the result of a job execution
 type Result struct {
 	Success    bool
 	Output     []byte
@@ -10,7 +9,6 @@ type Result struct {
 	DurationMs int64
 }
 
-// NewResult creates a new successful result
 func NewResult(output []byte, duration time.Duration) *Result {
 	return &Result{
 		Success:    true,
@@ -19,7 +17,6 @@ func NewResult(output []byte, duration time.Duration) *Result {
 	}
 }
 
-// NewErrorResult creates a new error result
 func NewErrorResult(err error, duration time.Duration) *Result {
 	return &Result{
 		Success:    false,

@@ -1,20 +1,15 @@
 package scheduler
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/config"
-	"github.com/francisco3ferraz/conductor/internal/consensus"
-	"github.com/francisco3ferraz/conductor/internal/metrics"
-	"github.com/prometheus/client_golang/prometheus"
+	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
-	"go.uber.org/zap"
-	"google.golang.org/grpc/credentials/insecure"
+	"github.com/stretchr/testify/require"
 )
 
-// Helper function to create test config
 func testConfig() *config.Config {
 	return &config.Config{
 		Scheduler: config.SchedulerConfig{
@@ -29,41 +24,34 @@ func testConfig() *config.Config {
 	}
 }
 
-func TestScheduler_NewScheduler(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(m, logger)
-	cfg := testConfig()
+func TestJobStaysPendingWhileEveryWorkerIsFull(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	s.loads["worker-1"] = workerLoad{activeJobs: 10}
+	s.loads["worker-2"] = workerLoad{activeJobs: 10}
+	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+	require.NoError(t, s.applier.SubmitJob(j))
 
-	scheduler := NewScheduler(nil, fsm, cfg, insecure.NewCredentials(), m, logger)
+	s.schedulePendingJobs(t.Context())
 
-	assert.NotNil(t, scheduler)
-	assert.NotNil(t, scheduler.stopCh)
-	assert.NotNil(t, scheduler.logger)
-	assert.Equal(t, fsm, scheduler.fsm)
+	got, err := fsm.GetJob(j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusPending, got.Status)
+	assert.Equal(t, int64(0), got.Attempt)
 }
 
-func TestScheduler_SchedulePendingJobs_NoWorkers(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(m, logger)
-	cfg := testConfig()
-	scheduler := NewScheduler(nil, fsm, cfg, insecure.NewCredentials(), m, logger)
+func TestStopEndsTheSchedulingLoop(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t)
+	ended := make(chan struct{})
+	go func() {
+		s.Start(t.Context())
+		close(ended)
+	}()
 
-	// Schedule without workers - should not crash
-	ctx := context.Background()
-	scheduler.schedulePendingJobs(ctx)
+	s.Stop()
 
-	// No jobs to schedule, just verifying it doesn't crash
-}
-
-func TestScheduler_Stop(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(m, logger)
-	cfg := testConfig()
-	scheduler := NewScheduler(nil, fsm, cfg, insecure.NewCredentials(), m, logger)
-
-	// Stop should not panic
-	scheduler.Stop()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return after Stop")
+	}
 }

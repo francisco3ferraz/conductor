@@ -47,14 +47,12 @@ func main() {
 		zap.Int("max_jobs", cfg.Worker.MaxConcurrentJobs),
 	)
 
-	// Load TLS credentials for connecting to master (if TLS is enabled), and
-	// for serving the leader: with mTLS, only a node holding a certificate
+	// This server checks no token: with mTLS, only a node holding a certificate
 	// from the cluster CA can push or cancel jobs here.
 	var tlsCreds credentials.TransportCredentials
 	var serverOpts []grpc.ServerOption
 	if cfg.Security.TLS.Enabled {
 		tlsConfig := &security.TLSConfig{
-			Enabled:      cfg.Security.TLS.Enabled,
 			CertFile:     cfg.Security.TLS.CertFile,
 			KeyFile:      cfg.Security.TLS.KeyFile,
 			CAFile:       cfg.Security.TLS.CAFile,
@@ -89,17 +87,15 @@ func main() {
 		logger.Fatal("Failed to generate JWT token", zap.Error(err))
 	}
 
-	// Create job executor
 	exec := worker.NewExecutor(cfg.Worker.WorkerID, logger)
 
-	// Create worker client with TLS and JWT credentials
 	workerClient, err := rpc.NewWorkerClient(
 		cfg.Worker.WorkerID,
 		cfg.Worker.MasterAddrs,
 		net.JoinHostPort(cfg.Worker.AdvertiseHost, strconv.Itoa(cfg.GRPC.WorkerPort)),
 		int32(cfg.Worker.MaxConcurrentJobs),
 		logger,
-		tlsCreds, // nil for insecure, or valid credentials for TLS
+		tlsCreds,
 		jwtToken,
 	)
 	if err != nil {
@@ -107,19 +103,17 @@ func main() {
 	}
 	defer workerClient.Close()
 
-	// Register with the leader, waiting long enough for an election to finish
+	// Long enough for an election to finish.
 	regCtx, regCancel := context.WithTimeout(ctx, 30*time.Second)
 	if err := workerClient.Register(regCtx); err != nil {
 		logger.Fatal("Failed to register with master", zap.Error(err))
 	}
 	regCancel()
 
-	// Create priority job queue
 	jobQueue := worker.NewJobQueue(exec, workerClient, cfg.Worker.MaxConcurrentJobs, logger)
 	jobQueue.Start()
 	defer jobQueue.Stop()
 
-	// Start heartbeat goroutine
 	heartbeatCtx, heartbeatCancel := context.WithCancel(ctx)
 	defer heartbeatCancel()
 
@@ -142,7 +136,6 @@ func main() {
 		}
 	}()
 
-	// Create HTTP server for health checks
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, workerClient.Registered))
@@ -152,7 +145,6 @@ func main() {
 		Handler: mux,
 	}
 
-	// Start HTTP server
 	go func() {
 		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -162,35 +154,30 @@ func main() {
 
 	logger.Info("Worker node is running. Press Ctrl+C to stop.")
 
-	// Wait for interrupt signal
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 
-	// Graceful shutdown
 	logger.Info("Shutting down worker node...")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Stop accepting new jobs by stopping heartbeat first
 	heartbeatCancel()
 	logger.Info("Stopped heartbeat - no new jobs will be assigned")
 
-	// Give some time for current jobs to complete
 	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", cfg.Worker.ShutdownDelay))
 	time.Sleep(cfg.Worker.ShutdownDelay)
 
-	// Stop HTTP server
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown error", zap.Error(err))
 	}
 
-	// Stop gRPC server
 	grpcServer.GracefulStop()
 	logger.Info("gRPC server stopped")
 
-	// Close worker client (will deregister from master)
+	// The worker does not deregister: the leader removes it once it has been
+	// silent for the heartbeat timeout.
 	workerClient.Close()
 	logger.Info("Shutdown complete")
 }

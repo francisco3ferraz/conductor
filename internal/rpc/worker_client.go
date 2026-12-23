@@ -50,9 +50,8 @@ type reply struct {
 	leaderAddr string
 }
 
-// NewWorkerClient creates a new worker client with optional TLS and JWT credentials
-// If tlsCreds is nil, insecure connection is used
-// If jwtToken is non-empty, JWT authentication is enabled
+// NewWorkerClient connects in plaintext if tlsCreds is nil, and sends no token
+// if jwtToken is empty.
 func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string, maxJobs int32, logger *zap.Logger, tlsCreds credentials.TransportCredentials, jwtToken string) (*WorkerClient, error) {
 	if len(masterAddrs) == 0 {
 		return nil, fmt.Errorf("no master addresses: set MASTER_ADDRS")
@@ -69,7 +68,6 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 	}
 
 	if jwtToken != "" {
-		// Allow insecure only when TLS is not enabled (dev mode)
 		allowInsecure := tlsCreds == nil
 		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(NewJWTCredentials(jwtToken, allowInsecure)))
 		logger.Info("JWT authentication enabled for master connection")
@@ -94,14 +92,14 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 	}, nil
 }
 
-// Close closes the connection to master
 func (w *WorkerClient) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.conn.Close()
 }
 
-// Register finds the leader and registers this worker with it.
+// Register finds the leader and registers this worker with it, which call does
+// before any call, so there is nothing left to send.
 func (w *WorkerClient) Register(ctx context.Context) error {
 	return w.call(ctx, "register", func(context.Context, proto.MasterServiceClient) (reply, error) {
 		return reply{}, nil
@@ -124,9 +122,8 @@ func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duratio
 	worker.NewHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger).Start(ctx)
 }
 
-// ReportResult delivers a job's result to the leader. It keeps trying across
-// leader changes until ctx ends, because a result that is not delivered
-// leaves the job assigned to this worker for good.
+// ReportResult keeps trying across leader changes until ctx ends, because
+// without its result the leader would fail the job and run it again.
 func (w *WorkerClient) ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error {
 	w.logger.Info("Reporting job result",
 		zap.String("job_id", id.JobID),
@@ -269,8 +266,8 @@ func (w *WorkerClient) current() (addr string, client proto.MasterServiceClient,
 	return w.addr, proto.NewMasterServiceClient(w.conn), w.registeredAt == w.addr
 }
 
-// Registered reports whether the master the worker currently talks to has
-// accepted its registration, so it can be assigned jobs.
+// Registered is false from a switch to another master until that one has
+// accepted this worker.
 func (w *WorkerClient) Registered() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

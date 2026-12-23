@@ -2,7 +2,6 @@ package job
 
 import "fmt"
 
-// Type represents the type of job to execute
 type Type int
 
 const (
@@ -12,7 +11,6 @@ const (
 	TypeTestSleep
 )
 
-// String returns the string representation of the job type
 func (t Type) String() string {
 	switch t {
 	case TypeImageProcessing:
@@ -28,7 +26,6 @@ func (t Type) String() string {
 	}
 }
 
-// ParseType parses a string into a Type
 func ParseType(s string) (Type, error) {
 	switch s {
 	case "image_processing":

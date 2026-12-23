@@ -15,7 +15,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// RaftNode wraps the HashiCorp Raft implementation
 type RaftNode struct {
 	raft      *raft.Raft
 	config    *Config
@@ -23,7 +22,6 @@ type RaftNode struct {
 	transport *raft.NetworkTransport
 }
 
-// Config holds Raft node configuration
 type Config struct {
 	NodeID        string
 	BindAddr      string
@@ -32,30 +30,21 @@ type Config struct {
 	Bootstrap     bool
 	JoinAddr      string // The caller sends the join; here it only tells that one will come
 
-	// Raft timeouts
 	HeartbeatTimeout time.Duration
 	ElectionTimeout  time.Duration
 
-	// Snapshot config
 	SnapshotInterval  time.Duration
 	SnapshotThreshold uint64
 
-	// TLS config for Raft communication
-	TLSConfig *tls.Config
+	TLSConfig *tls.Config // nil: plain TCP
 }
 
-// NewRaftNode creates a new Raft node
 func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
-	if logger == nil {
-		return nil, fmt.Errorf("logger is required")
-	}
-
 	rn := &RaftNode{
 		config: cfg,
 		logger: logger,
 	}
 
-	// Set up Raft configuration
 	raftConfig := raft.DefaultConfig()
 	raftConfig.LocalID = raft.ServerID(cfg.NodeID)
 	raftConfig.HeartbeatTimeout = cfg.HeartbeatTimeout
@@ -63,30 +52,25 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 	raftConfig.SnapshotInterval = cfg.SnapshotInterval
 	raftConfig.SnapshotThreshold = cfg.SnapshotThreshold
 
-	// Create data directory
 	if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create data directory: %w", err)
 	}
 
-	// Set up log store using BoltDB
 	logStore, err := raftboltdb.NewBoltStore(filepath.Join(cfg.DataDir, "raft-log.db"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create log store: %w", err)
 	}
 
-	// Set up stable store (also BoltDB)
 	stableStore, err := raftboltdb.NewBoltStore(filepath.Join(cfg.DataDir, "raft-stable.db"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create stable store: %w", err)
 	}
 
-	// Set up snapshot store
 	snapshotStore, err := raft.NewFileSnapshotStore(cfg.DataDir, 2, os.Stderr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create snapshot store: %w", err)
 	}
 
-	// Set up transport with TLS support
 	advertise, err := net.ResolveTCPAddr("tcp", cfg.AdvertiseAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve advertised address: %w", err)
@@ -96,18 +80,15 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 	if cfg.TLSConfig != nil {
 		logger.Info("Raft: TLS encryption configured for cluster communication")
 
-		// Create TLS stream layer
 		streamLayer, err := newTLSStreamLayer(cfg.BindAddr, advertise, cfg.TLSConfig)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create TLS stream layer: %w", err)
 		}
 
-		// Create network transport with TLS stream layer
 		transport = raft.NewNetworkTransport(streamLayer, 3, 10*time.Second, os.Stderr)
 	} else {
 		logger.Warn("Raft: TLS encryption DISABLED - NOT FOR PRODUCTION")
 
-		// Create standard TCP transport
 		transport, err = raft.NewTCPTransport(cfg.BindAddr, advertise, 3, 10*time.Second, os.Stderr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create transport: %w", err)
@@ -164,21 +145,18 @@ func (rn *RaftNode) IsMember() (bool, error) {
 // sending it again is refused again. Any other Apply error is Raft's own.
 var ErrRejected = errors.New("command rejected by state machine")
 
-// Apply applies a command to the Raft log and returns the FSM's response
+// Apply commits a command and returns the FSM's response to it.
 func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) (any, error) {
 	future := rn.raft.Apply(cmd, timeout)
 	if err := future.Error(); err != nil {
 		return nil, fmt.Errorf("failed to apply command: %w", err)
 	}
-	// Raft committed the entry; the FSM reports a refused command (unknown
-	// job, invalid state change) through its response.
 	if err, ok := future.Response().(error); ok {
 		return nil, fmt.Errorf("%w: %w", ErrRejected, err)
 	}
 	return future.Response(), nil
 }
 
-// IsLeader returns true if this node is the leader
 func (rn *RaftNode) IsLeader() bool {
 	return rn.raft.State() == raft.Leader
 }
@@ -189,12 +167,13 @@ func (rn *RaftNode) Term() uint64 {
 	return rn.raft.CurrentTerm()
 }
 
-// Leader returns the address of the current leader
+// Leader returns the leader's Raft address, not its gRPC one, or "" if none is
+// known.
 func (rn *RaftNode) Leader() string {
 	return string(rn.raft.Leader())
 }
 
-// LeaderID returns the node ID of the current leader, or "" if none is known
+// LeaderID returns "" if no leader is known.
 func (rn *RaftNode) LeaderID() string {
 	_, id := rn.raft.LeaderWithID()
 	return string(id)
@@ -206,12 +185,10 @@ func (rn *RaftNode) LeaderCh() <-chan bool {
 	return rn.raft.LeaderCh()
 }
 
-// NodeID returns the node ID of this Raft node
 func (rn *RaftNode) NodeID() string {
 	return rn.config.NodeID
 }
 
-// Shutdown gracefully shuts down the Raft node
 func (rn *RaftNode) Shutdown() error {
 	rn.logger.Info("Shutting down Raft node")
 
@@ -220,21 +197,17 @@ func (rn *RaftNode) Shutdown() error {
 		return fmt.Errorf("failed to shutdown raft: %w", err)
 	}
 
-	if rn.transport != nil {
-		if err := rn.transport.Close(); err != nil {
-			return fmt.Errorf("failed to close transport: %w", err)
-		}
+	if err := rn.transport.Close(); err != nil {
+		return fmt.Errorf("failed to close transport: %w", err)
 	}
 
 	return nil
 }
 
-// Stats returns Raft statistics
 func (rn *RaftNode) Stats() map[string]string {
 	return rn.raft.Stats()
 }
 
-// WaitForLeader waits for a leader to be elected
 func (rn *RaftNode) WaitForLeader(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 
@@ -248,7 +221,6 @@ func (rn *RaftNode) WaitForLeader(timeout time.Duration) error {
 	return fmt.Errorf("no leader elected within timeout")
 }
 
-// AddVoter adds a new voting member to the Raft cluster
 func (rn *RaftNode) AddVoter(id, address string, prevIndex uint64, timeout time.Duration) error {
 	rn.logger.Info("Adding voter to cluster",
 		zap.String("node_id", id),
@@ -263,7 +235,6 @@ func (rn *RaftNode) AddVoter(id, address string, prevIndex uint64, timeout time.
 	return nil
 }
 
-// GetConfiguration returns the current Raft cluster configuration
 func (rn *RaftNode) GetConfiguration() (raft.Configuration, error) {
 	future := rn.raft.GetConfiguration()
 	if err := future.Error(); err != nil {
@@ -273,13 +244,12 @@ func (rn *RaftNode) GetConfiguration() (raft.Configuration, error) {
 	return future.Configuration(), nil
 }
 
-// State returns the current Raft state
 func (rn *RaftNode) State() raft.RaftState {
 	return rn.raft.State()
 }
 
-// Barrier ensures all preceding operations are applied before returning
-// This is useful for read-your-writes consistency
+// Barrier waits until this leader's FSM has applied every write made before the
+// call.
 func (rn *RaftNode) Barrier(timeout time.Duration) error {
 	future := rn.raft.Barrier(timeout)
 	if err := future.Error(); err != nil {
@@ -288,21 +258,19 @@ func (rn *RaftNode) Barrier(timeout time.Duration) error {
 	return nil
 }
 
-// tlsStreamLayer implements raft.StreamLayer with TLS support
+// tlsStreamLayer implements raft.StreamLayer.
 type tlsStreamLayer struct {
 	listener  net.Listener
 	advertise net.Addr
 	tlsConfig *tls.Config
 }
 
-// newTLSStreamLayer creates a new TLS-enabled stream layer
 func newTLSStreamLayer(bindAddr string, advertise net.Addr, tlsConfig *tls.Config) (*tlsStreamLayer, error) {
 	listener, err := net.Listen("tcp", bindAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create listener: %w", err)
 	}
 
-	// Wrap with TLS listener
 	tlsListener := tls.NewListener(listener, tlsConfig)
 
 	return &tlsStreamLayer{
@@ -312,12 +280,10 @@ func newTLSStreamLayer(bindAddr string, advertise net.Addr, tlsConfig *tls.Confi
 	}, nil
 }
 
-// Accept waits for and returns the next connection to the listener
 func (t *tlsStreamLayer) Accept() (net.Conn, error) {
 	return t.listener.Accept()
 }
 
-// Close closes the listener
 func (t *tlsStreamLayer) Close() error {
 	return t.listener.Close()
 }
@@ -327,7 +293,6 @@ func (t *tlsStreamLayer) Addr() net.Addr {
 	return t.advertise
 }
 
-// Dial creates an outgoing TLS connection
 func (t *tlsStreamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: timeout}
 	return tls.DialWithDialer(dialer, "tcp", string(address), t.tlsConfig)

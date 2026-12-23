@@ -19,24 +19,20 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-// TLSConfig holds TLS configuration paths and settings
 type TLSConfig struct {
-	Enabled      bool
 	CertFile     string
 	KeyFile      string
 	CAFile       string
 	ServerName   string
-	SkipVerify   bool // Only for development
-	AutoGenerate bool // Auto-generate self-signed certs for development
+	SkipVerify   bool
+	AutoGenerate bool // Write a self-signed certificate if the files are missing
 }
 
-// CertManager manages TLS certificates for mTLS
 type CertManager struct {
 	config *TLSConfig
 	logger *zap.Logger
 }
 
-// NewCertManager creates a new certificate manager
 func NewCertManager(config *TLSConfig, logger *zap.Logger) *CertManager {
 	return &CertManager{
 		config: config,
@@ -44,13 +40,7 @@ func NewCertManager(config *TLSConfig, logger *zap.Logger) *CertManager {
 	}
 }
 
-// LoadOrGenerateServerTLS loads or generates server TLS credentials
 func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentials, error) {
-	if !cm.config.Enabled {
-		return nil, nil
-	}
-
-	// Auto-generate certificates if enabled and files don't exist
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		cm.logger.Info("Auto-generating self-signed certificates for development")
 		if err := cm.GenerateSelfSignedCert(); err != nil {
@@ -58,13 +48,11 @@ func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentia
 		}
 	}
 
-	// Load server certificate and key
 	cert, err := tls.LoadX509KeyPair(cm.config.CertFile, cm.config.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load server certificate: %w", err)
 	}
 
-	// Create certificate pool for client verification (mTLS)
 	certPool := x509.NewCertPool()
 	if cm.config.CAFile != "" {
 		ca, err := os.ReadFile(cm.config.CAFile)
@@ -76,15 +64,13 @@ func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentia
 		}
 	}
 
-	// Configure mTLS
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		ClientCAs:    certPool,
-		ClientAuth:   tls.RequireAndVerifyClientCert, // mTLS: require client certificates
-		MinVersion:   tls.VersionTLS13,               // Use TLS 1.3
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		MinVersion:   tls.VersionTLS13,
 	}
 
-	// For development, allow skipping client verification
 	if cm.config.SkipVerify {
 		cm.logger.Warn("TLS client verification disabled - NOT FOR PRODUCTION")
 		tlsConfig.ClientAuth = tls.NoClientCert
@@ -93,13 +79,7 @@ func (cm *CertManager) LoadOrGenerateServerTLS() (credentials.TransportCredentia
 	return credentials.NewTLS(tlsConfig), nil
 }
 
-// LoadOrGenerateClientTLS loads or generates client TLS credentials
 func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentials, error) {
-	if !cm.config.Enabled {
-		return nil, nil
-	}
-
-	// Auto-generate certificates if enabled and files don't exist
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		cm.logger.Info("Auto-generating self-signed certificates for development")
 		if err := cm.GenerateSelfSignedCert(); err != nil {
@@ -107,13 +87,11 @@ func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentia
 		}
 	}
 
-	// Load client certificate and key
 	cert, err := tls.LoadX509KeyPair(cm.config.CertFile, cm.config.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load client certificate: %w", err)
 	}
 
-	// Create certificate pool for server verification
 	certPool := x509.NewCertPool()
 	if cm.config.CAFile != "" {
 		ca, err := os.ReadFile(cm.config.CAFile)
@@ -125,7 +103,6 @@ func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentia
 		}
 	}
 
-	// Configure client TLS
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		RootCAs:      certPool,
@@ -133,7 +110,6 @@ func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentia
 		MinVersion:   tls.VersionTLS13,
 	}
 
-	// For development, allow insecure skip verify
 	if cm.config.SkipVerify {
 		cm.logger.Warn("TLS server verification disabled - NOT FOR PRODUCTION")
 		tlsConfig.InsecureSkipVerify = true
@@ -142,21 +118,17 @@ func (cm *CertManager) LoadOrGenerateClientTLS() (credentials.TransportCredentia
 	return credentials.NewTLS(tlsConfig), nil
 }
 
-// GenerateSelfSignedCert generates a self-signed certificate for development
 func (cm *CertManager) GenerateSelfSignedCert() error {
-	// Ensure directory exists
 	certDir := filepath.Dir(cm.config.CertFile)
 	if err := os.MkdirAll(certDir, 0755); err != nil {
 		return fmt.Errorf("failed to create cert directory: %w", err)
 	}
 
-	// Generate private key
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("failed to generate private key: %w", err)
 	}
 
-	// Create certificate template
 	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return fmt.Errorf("failed to generate serial number: %w", err)
@@ -169,7 +141,7 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 			CommonName:   "localhost",
 		},
 		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(365 * 24 * time.Hour), // Valid for 1 year
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
@@ -177,13 +149,11 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
 
-	// Create self-signed certificate
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
 	if err != nil {
 		return fmt.Errorf("failed to create certificate: %w", err)
 	}
 
-	// Write certificate to file
 	certOut, err := os.Create(cm.config.CertFile)
 	if err != nil {
 		return fmt.Errorf("failed to create cert file: %w", err)
@@ -196,7 +166,6 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 
 	cm.logger.Info("Generated certificate", zap.String("file", cm.config.CertFile))
 
-	// Write private key to file
 	keyOut, err := os.OpenFile(cm.config.KeyFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to create key file: %w", err)
@@ -214,7 +183,7 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 
 	cm.logger.Info("Generated private key", zap.String("file", cm.config.KeyFile))
 
-	// Also use cert as CA for development
+	// A self-signed certificate is its own CA.
 	if cm.config.CAFile != "" {
 		caOut, err := os.Create(cm.config.CAFile)
 		if err != nil {
@@ -232,26 +201,18 @@ func (cm *CertManager) GenerateSelfSignedCert() error {
 	return nil
 }
 
-// LoadRaftTLSConfig loads TLS configuration for Raft communication
 func (cm *CertManager) LoadRaftTLSConfig() (*tls.Config, error) {
-	if !cm.config.Enabled {
-		return nil, nil
-	}
-
-	// Auto-generate if needed
 	if cm.config.AutoGenerate && (!fileExists(cm.config.CertFile) || !fileExists(cm.config.KeyFile)) {
 		if err := cm.GenerateSelfSignedCert(); err != nil {
 			return nil, fmt.Errorf("failed to generate certificates: %w", err)
 		}
 	}
 
-	// Load certificate
 	cert, err := tls.LoadX509KeyPair(cm.config.CertFile, cm.config.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load Raft certificate: %w", err)
 	}
 
-	// Load CA for peer verification
 	certPool := x509.NewCertPool()
 	if cm.config.CAFile != "" {
 		ca, err := os.ReadFile(cm.config.CAFile)
@@ -263,7 +224,7 @@ func (cm *CertManager) LoadRaftTLSConfig() (*tls.Config, error) {
 		}
 	}
 
-	// Configure TLS for Raft
+	// No ServerName: tls.Dial checks each peer against the host it dials.
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		ClientCAs:    certPool,

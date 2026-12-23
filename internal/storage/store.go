@@ -4,7 +4,6 @@ import (
 	"errors"
 )
 
-// ErrNotFound is returned when a resource is not found
 var ErrNotFound = errors.New("not found")
 
 // WorkerInfo is a registered worker as replicated by Raft. It is never

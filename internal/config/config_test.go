@@ -11,24 +11,20 @@ import (
 )
 
 func TestLoadDefaults(t *testing.T) {
-	// Tests run from internal/config/, so config files won't be found
-	// This is fine - we test that defaults are set correctly
-	os.Unsetenv("CONDUCTOR_PROFILE")
+	// There is no ./config here, so only the defaults apply.
+	t.Setenv("CONDUCTOR_PROFILE", "")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load("")
 	require.NoError(t, err)
-	assert.NotNil(t, cfg)
 
-	// Check defaults are properly set
 	assert.Equal(t, ProfileDevelopment, cfg.Profile)
-	assert.NotEmpty(t, cfg.Cluster.NodeID)
-	assert.NotEmpty(t, cfg.Cluster.BindAddr)
+	assert.Equal(t, "dev-node-1", cfg.Cluster.NodeID)
+	assert.Equal(t, "127.0.0.1:7000", cfg.Cluster.BindAddr)
 	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
-	assert.NotEmpty(t, cfg.Scheduler.SchedulingPolicy)
+	assert.Equal(t, "least-loaded", cfg.Scheduler.SchedulingPolicy)
 }
 
 func TestLoadFromFile(t *testing.T) {
-	// Create a temporary config file
 	configContent := `
 cluster:
   node_id: "test-node"
@@ -60,71 +56,35 @@ log:
 }
 
 func TestValidation(t *testing.T) {
-	tests := []struct {
-		name    string
-		cfg     Config
-		wantErr bool
-	}{
-		{
-			name: "valid config",
-			cfg: Config{
-				Profile: ProfileDevelopment,
-				Cluster: ClusterConfig{
-					NodeID:   "node-1",
-					BindAddr: "127.0.0.1:7000",
-					RaftDir:  "/tmp/raft",
-				},
-				GRPC: GRPCConfig{
-					MasterPort: 9000,
-					WorkerPort: 9001,
-				},
-				Worker: WorkerConfig{
-					MaxConcurrentJobs: 10,
-					HeartbeatInterval: 3 * time.Second,
-					HeartbeatTimeout:  10 * time.Second,
-				},
-				Scheduler: SchedulerConfig{
-					SchedulingPolicy: "least-loaded",
-					MaxRetries:       3,
-				},
-				Raft: RaftConfig{
-					HeartbeatTimeout: 1 * time.Second,
-					ElectionTimeout:  3 * time.Second,
-					BarrierTimeout:   7 * time.Second,
-					ApplyTimeout:     10 * time.Second,
-				},
-				Security: SecurityConfig{
-					JWT: JWTConfig{SecretKey: "test-secret"},
-				},
-			},
-			wantErr: false,
+	cfg := Config{
+		Profile: ProfileDevelopment,
+		GRPC: GRPCConfig{
+			MasterPort: 9000,
+			WorkerPort: 9001,
 		},
-		{
-			name: "invalid port",
-			cfg: Config{
-				Cluster: ClusterConfig{
-					NodeID:   "node-1",
-					BindAddr: "127.0.0.1:7000",
-				},
-				GRPC: GRPCConfig{
-					MasterPort: 99999,
-				},
-			},
-			wantErr: true,
+		Worker: WorkerConfig{
+			MaxConcurrentJobs: 10,
+			HeartbeatInterval: 3 * time.Second,
+			HeartbeatTimeout:  10 * time.Second,
+		},
+		Scheduler: SchedulerConfig{
+			SchedulingPolicy: "least-loaded",
+			MaxRetries:       3,
+		},
+		Raft: RaftConfig{
+			HeartbeatTimeout: 1 * time.Second,
+			ElectionTimeout:  3 * time.Second,
+			BarrierTimeout:   7 * time.Second,
+			ApplyTimeout:     10 * time.Second,
+		},
+		Security: SecurityConfig{
+			JWT: JWTConfig{SecretKey: "test-secret"},
 		},
 	}
+	require.NoError(t, cfg.Validate())
 
-	for i := range tests {
-		tt := &tests[i]
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.cfg.Validate()
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
+	cfg.GRPC.MasterPort = 65536
+	assert.EqualError(t, cfg.Validate(), "configuration validation failed:\n  - grpc.master_port: must be between 1 and 65535, got 65536\n")
 }
 
 // Each binary checks only its own settings: a master starts without the
@@ -215,15 +175,12 @@ func TestWorkerAdvertiseHost(t *testing.T) {
 }
 
 func TestRaftConfigParsing(t *testing.T) {
-	// Set development profile and test defaults are applied
-	os.Setenv("CONDUCTOR_PROFILE", "development")
-	defer os.Unsetenv("CONDUCTOR_PROFILE")
+	t.Setenv("CONDUCTOR_PROFILE", "development")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
 	cfg, err := Load("")
 	require.NoError(t, err)
 
-	// Dev profile has faster timeouts for quick iteration
 	assert.Equal(t, 500*time.Millisecond, cfg.Raft.HeartbeatTimeout)
 	assert.Equal(t, 1*time.Second, cfg.Raft.ElectionTimeout)
 	assert.Equal(t, 30*time.Second, cfg.Raft.SnapshotInterval)
@@ -240,17 +197,32 @@ func TestProductionApplyTimeout(t *testing.T) {
 	assert.Equal(t, 10*time.Second, cfg.Raft.ApplyTimeout)
 }
 
-// The IDs differ on every production node, so an unset one must stop the node
+// The IDs differ on every deployed node, so an unset one must stop the node
 // instead of falling back to an ID another node also has.
-func TestProductionRequiresNodeIDs(t *testing.T) {
+func TestDeployedProfilesRequireNodeIDs(t *testing.T) {
 	t.Chdir("../..")
-	t.Setenv("CONDUCTOR_PROFILE", "production")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	for _, profile := range []string{"staging", "production"} {
+		t.Run(profile, func(t *testing.T) {
+			t.Setenv("CONDUCTOR_PROFILE", profile)
+
+			cfg, err := Load("")
+			require.NoError(t, err)
+			assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
+			assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
+		})
+	}
+}
+
+func TestStagingJoinsAtTheMasterGRPCPort(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("CONDUCTOR_PROFILE", "staging")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
 	cfg, err := Load("")
 	require.NoError(t, err)
-	assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
-	assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
+	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
+	assert.Equal(t, "staging-master-1.conductor.svc:9000", cfg.Cluster.JoinAddr)
 }
 
 func TestProductionJoinAddrFromEnv(t *testing.T) {
