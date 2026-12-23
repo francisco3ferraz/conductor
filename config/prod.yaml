@@ -5,7 +5,6 @@ cluster:
   node_id: ${NODE_ID}
   bind_addr: 0.0.0.0:7000
   raft_dir: /var/lib/conductor/raft
-  data_dir: /var/lib/conductor/data
   bootstrap: false
   join_addr: ${CLUSTER_JOIN_ADDR}
 
@@ -19,35 +18,25 @@ raft:
 grpc:
   master_port: 9000
   worker_port: 9001
-  max_msg_size: 4194304
-  dial_timeout: 5s
-  connection_wait: 5s
 
 worker:
   worker_id: ${WORKER_ID}
   master_addrs: [conductor-master.production.svc:9000]
   heartbeat_interval: 3s
   heartbeat_timeout: 10s
-  result_timeout: 30s
   max_concurrent_jobs: 50
 
 scheduler:
   scheduling_policy: least-loaded
-  job_timeout: 10m
   assignment_timeout: 10s
   max_retries: 5
-  retry_delay: 60s
-  rebalance_interval: 5m
 
 log:
   level: warn
-  format: json
-  output: /var/log/conductor/master.log
+
 metrics:
-  enabled: true
   port: 9090
-  path: /metrics
-  collect_interval: 30s
+
 security:
   tls:
     enabled: true

@@ -5,7 +5,6 @@ cluster:
   node_id: dev-node-1
   bind_addr: 127.0.0.1:7000
   raft_dir: /tmp/conductor/raft
-  data_dir: /tmp/conductor/data
   bootstrap: true
   join_addr: ""
 
@@ -19,36 +18,24 @@ raft:
 grpc:
   master_port: 9000
   worker_port: 9001
-  max_msg_size: 4194304
-  dial_timeout: 2s
-  connection_wait: 2s
 
 worker:
   worker_id: dev-worker-1
   master_addrs: [localhost:9000]
   heartbeat_interval: 3s
   heartbeat_timeout: 10s
-  result_timeout: 10s
   max_concurrent_jobs: 5
 
 scheduler:
   scheduling_policy: least-loaded
-  job_timeout: 2m
   assignment_timeout: 5s
   max_retries: 3
-  retry_delay: 10s
-  rebalance_interval: 30s
 
 log:
   level: debug
-  format: json
-  output: stdout
 
 metrics:
-  enabled: true
   port: 9090
-  path: /metrics
-  collect_interval: 15s
 
 security:
   tls:

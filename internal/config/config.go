@@ -56,7 +56,6 @@ type ClusterConfig struct {
 	NodeID    string `mapstructure:"node_id"`
 	BindAddr  string `mapstructure:"bind_addr"`
 	RaftDir   string `mapstructure:"raft_dir"`
-	DataDir   string `mapstructure:"data_dir"`
 	Bootstrap bool   `mapstructure:"bootstrap"`
 	JoinAddr  string `mapstructure:"join_addr"` // Address of existing cluster member to join
 	HTTPPort  int    `mapstructure:"http_port"`
@@ -72,11 +71,8 @@ type RaftConfig struct {
 }
 
 type GRPCConfig struct {
-	MasterPort     int           `mapstructure:"master_port"`
-	WorkerPort     int           `mapstructure:"worker_port"`
-	MaxMsgSize     int           `mapstructure:"max_msg_size"`
-	DialTimeout    time.Duration `mapstructure:"dial_timeout"`    // Timeout for establishing gRPC connections
-	ConnectionWait time.Duration `mapstructure:"connection_wait"` // Timeout for waiting on connection state changes
+	MasterPort int `mapstructure:"master_port"`
+	WorkerPort int `mapstructure:"worker_port"`
 }
 
 type WorkerConfig struct {
@@ -84,33 +80,24 @@ type WorkerConfig struct {
 	MasterAddrs       []string      `mapstructure:"master_addrs"` // Every master; the worker finds the leader among them
 	HeartbeatInterval time.Duration `mapstructure:"heartbeat_interval"`
 	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"`
-	ResultTimeout     time.Duration `mapstructure:"result_timeout"` // Timeout for reporting job results
 	MaxConcurrentJobs int           `mapstructure:"max_concurrent_jobs"`
 	ShutdownDelay     time.Duration `mapstructure:"shutdown_delay"` // Grace period for in-flight jobs during shutdown
 	HTTPPort          int           `mapstructure:"http_port"`      // /health and /ready
 }
 
 type SchedulerConfig struct {
-	SchedulingPolicy  string        `mapstructure:"scheduling_policy"` // round-robin or least-loaded
-	JobTimeout        time.Duration `mapstructure:"job_timeout"`
+	SchedulingPolicy  string        `mapstructure:"scheduling_policy"`  // round-robin or least-loaded
 	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Timeout for assigning job to worker
 	MaxRetries        int           `mapstructure:"max_retries"`
-	RetryDelay        time.Duration `mapstructure:"retry_delay"`
-	RebalanceInterval time.Duration `mapstructure:"rebalance_interval"`
 	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Maximum number of pending jobs allowed (backpressure)
 }
 
 type LogConfig struct {
-	Level  string `mapstructure:"level"`
-	Format string `mapstructure:"format"`
-	Output string `mapstructure:"output"`
+	Level string `mapstructure:"level"`
 }
 
 type MetricsConfig struct {
-	Enabled         bool          `mapstructure:"enabled"`
-	Port            int           `mapstructure:"port"`
-	Path            string        `mapstructure:"path"`
-	CollectInterval time.Duration `mapstructure:"collect_interval"`
+	Port int `mapstructure:"port"`
 }
 
 // SecurityConfig holds all security-related configuration
@@ -223,7 +210,6 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("cluster.bind_addr", "BIND_ADDR")
 	v.BindEnv("cluster.http_port", "HTTP_PORT")
 	v.BindEnv("cluster.raft_dir", "RAFT_DIR")
-	v.BindEnv("cluster.data_dir", "DATA_DIR")
 	v.BindEnv("cluster.bootstrap", "BOOTSTRAP")
 	v.BindEnv("cluster.join_addr", "JOIN_ADDR")
 
@@ -238,39 +224,27 @@ func bindEnvVars(v *viper.Viper) {
 	// gRPC
 	v.BindEnv("grpc.master_port", "GRPC_MASTER_PORT")
 	v.BindEnv("grpc.worker_port", "GRPC_WORKER_PORT")
-	v.BindEnv("grpc.max_msg_size", "GRPC_MAX_MSG_SIZE")
-	v.BindEnv("grpc.dial_timeout", "GRPC_DIAL_TIMEOUT")
-	v.BindEnv("grpc.connection_wait", "GRPC_CONNECTION_WAIT")
 
 	// Worker
 	v.BindEnv("worker.worker_id", "WORKER_ID")
 	v.BindEnv("worker.master_addrs", "MASTER_ADDRS", "MASTER_ADDR") // comma-separated
 	v.BindEnv("worker.heartbeat_interval", "WORKER_HEARTBEAT_INTERVAL")
 	v.BindEnv("worker.heartbeat_timeout", "WORKER_HEARTBEAT_TIMEOUT")
-	v.BindEnv("worker.result_timeout", "WORKER_RESULT_TIMEOUT")
 	v.BindEnv("worker.max_concurrent_jobs", "WORKER_MAX_CONCURRENT_JOBS")
 	v.BindEnv("worker.shutdown_delay", "WORKER_SHUTDOWN_DELAY")
 	v.BindEnv("worker.http_port", "WORKER_HTTP_PORT")
 
 	// Scheduler
 	v.BindEnv("scheduler.scheduling_policy", "SCHEDULER_POLICY")
-	v.BindEnv("scheduler.job_timeout", "SCHEDULER_JOB_TIMEOUT")
 	v.BindEnv("scheduler.assignment_timeout", "SCHEDULER_ASSIGNMENT_TIMEOUT")
 	v.BindEnv("scheduler.max_retries", "SCHEDULER_MAX_RETRIES")
-	v.BindEnv("scheduler.retry_delay", "SCHEDULER_RETRY_DELAY")
-	v.BindEnv("scheduler.rebalance_interval", "SCHEDULER_REBALANCE_INTERVAL")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
 
 	// Logging
 	v.BindEnv("log.level", "LOG_LEVEL")
-	v.BindEnv("log.format", "LOG_FORMAT")
-	v.BindEnv("log.output", "LOG_OUTPUT")
 
 	// Metrics
-	v.BindEnv("metrics.enabled", "METRICS_ENABLED")
 	v.BindEnv("metrics.port", "METRICS_PORT")
-	v.BindEnv("metrics.path", "METRICS_PATH")
-	v.BindEnv("metrics.collect_interval", "METRICS_COLLECT_INTERVAL")
 
 	// Security - TLS
 	v.BindEnv("security.tls.enabled", "SECURITY_TLS_ENABLED")
@@ -324,39 +298,27 @@ func setCommonDefaults(v *viper.Viper) {
 	// gRPC
 	v.SetDefault("grpc.master_port", 9000)
 	v.SetDefault("grpc.worker_port", 9001)
-	v.SetDefault("grpc.max_msg_size", 4*1024*1024) // 4MB
-	v.SetDefault("grpc.dial_timeout", "2s")
-	v.SetDefault("grpc.connection_wait", "2s")
 
 	// Worker
 	v.SetDefault("worker.worker_id", "worker-1")
 	v.SetDefault("worker.master_addrs", []string{"localhost:9000"})
 	v.SetDefault("worker.heartbeat_interval", "3s")
 	v.SetDefault("worker.heartbeat_timeout", "10s")
-	v.SetDefault("worker.result_timeout", "10s")
 	v.SetDefault("worker.max_concurrent_jobs", 10)
 	v.SetDefault("worker.shutdown_delay", "2s")
 	v.SetDefault("worker.http_port", 8081)
 
 	// Scheduler
 	v.SetDefault("scheduler.scheduling_policy", "least-loaded")
-	v.SetDefault("scheduler.job_timeout", "5m")
 	v.SetDefault("scheduler.assignment_timeout", "5s")
 	v.SetDefault("scheduler.max_retries", 3)
-	v.SetDefault("scheduler.retry_delay", "30s")
-	v.SetDefault("scheduler.rebalance_interval", "1m")
 	v.SetDefault("scheduler.max_pending_jobs", 10000) // Backpressure limit
 
 	// Logging
 	v.SetDefault("log.level", "info")
-	v.SetDefault("log.format", "json")
-	v.SetDefault("log.output", "stdout")
 
 	// Metrics
-	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.port", 9090)
-	v.SetDefault("metrics.path", "/metrics")
-	v.SetDefault("metrics.collect_interval", "15s")
 
 	// JWT
 	v.SetDefault("security.jwt.issuer", "conductor")
@@ -367,7 +329,6 @@ func setCommonDefaults(v *viper.Viper) {
 func setDevDefaults(v *viper.Viper) {
 	// Use /tmp for dev
 	v.SetDefault("cluster.raft_dir", "/tmp/conductor/raft")
-	v.SetDefault("cluster.data_dir", "/tmp/conductor/data")
 
 	// Fast timeouts for quick iteration
 	v.SetDefault("raft.heartbeat_timeout", "500ms")
@@ -392,7 +353,6 @@ func setDevDefaults(v *viper.Viper) {
 func setStagingDefaults(v *viper.Viper) {
 	// Persistent storage
 	v.SetDefault("cluster.raft_dir", "/var/lib/conductor/raft")
-	v.SetDefault("cluster.data_dir", "/var/lib/conductor/data")
 
 	// Production-like timeouts
 	v.SetDefault("raft.heartbeat_timeout", "1s")
@@ -422,7 +382,6 @@ func setStagingDefaults(v *viper.Viper) {
 func setProdDefaults(v *viper.Viper) {
 	// Production storage paths
 	v.SetDefault("cluster.raft_dir", "/var/lib/conductor/raft")
-	v.SetDefault("cluster.data_dir", "/var/lib/conductor/data")
 
 	// Conservative timeouts for stability
 	v.SetDefault("raft.heartbeat_timeout", "1s")

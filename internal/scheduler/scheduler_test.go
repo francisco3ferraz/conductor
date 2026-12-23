@@ -25,14 +25,9 @@ func testConfig() *config.Config {
 		},
 		Worker: config.WorkerConfig{
 			HeartbeatTimeout: 10 * time.Second,
-			ResultTimeout:    10 * time.Second,
 		},
 		Raft: config.RaftConfig{
 			BarrierTimeout: 5 * time.Second,
-		},
-		GRPC: config.GRPCConfig{
-			DialTimeout:    2 * time.Second,
-			ConnectionWait: 2 * time.Second,
 		},
 	}
 }

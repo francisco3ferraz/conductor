@@ -71,7 +71,6 @@ done
 export CONDUCTOR_PROFILE=staging
 JWT_SECRET_KEY=$(openssl rand -hex 32)
 export JWT_SECRET_KEY
-export LOG_OUTPUT=stdout
 export SECURITY_TLS_CA_FILE="$CERTS/ca.crt" SECURITY_RAFT_TLS_CA_FILE="$CERTS/ca.crt"
 export SECURITY_TLS_SERVER_NAME=localhost
 
@@ -82,7 +81,7 @@ for i in 1 2 3; do
     (
         use_cert "$name"
         export NODE_ID=$name BIND_ADDR=localhost:710$i GRPC_MASTER_PORT=910$i HTTP_PORT=810$i METRICS_PORT=211$i
-        export RAFT_DIR="$STATE/data/$name/raft" DATA_DIR="$STATE/data/$name/data"
+        export RAFT_DIR="$STATE/data/$name"
         # The first master starts the cluster; the others join it.
         if [ "$i" -eq 1 ]; then
             export BOOTSTRAP=true JOIN_ADDR=

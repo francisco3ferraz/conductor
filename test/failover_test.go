@@ -153,7 +153,6 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		raftAddr: fmt.Sprintf("localhost:%d", freePort(t)),
 		certs:    certs,
 	}
-	data := t.TempDir()
 	_, grpcPort, _ := net.SplitHostPort(m.grpcAddr)
 	env := []string{
 		"NODE_ID=" + m.nodeID,
@@ -161,8 +160,7 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		"GRPC_MASTER_PORT=" + grpcPort,
 		fmt.Sprintf("HTTP_PORT=%d", freePort(t)),
 		fmt.Sprintf("METRICS_PORT=%d", freePort(t)),
-		"RAFT_DIR=" + filepath.Join(data, "raft"),
-		"DATA_DIR=" + filepath.Join(data, "data"),
+		"RAFT_DIR=" + t.TempDir(),
 		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
 		"JOIN_ADDR=" + joinAddr,
 	}
@@ -193,7 +191,6 @@ func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
 	cmd.Env = append(os.Environ(),
 		"CONDUCTOR_PROFILE=development",
 		"JWT_SECRET_KEY=failover-test-secret",
-		"LOG_OUTPUT=stdout",
 	)
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout = logFile
