@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -237,7 +238,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		}
 
 		if err := s.sendJobToWorker(ctx, assigned, worker.WorkerInfo); err != nil {
-			s.logger.Error("Failed to send job to worker, rolling back assignment",
+			s.logger.Error("Failed to send job to worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
@@ -246,15 +247,16 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "send_error").Inc()
 			s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
 
-			if rollbackErr := s.applier.UnassignJob(assigned.AttemptID()); rollbackErr != nil {
-				s.logger.Error("Failed to rollback job assignment",
-					zap.String("job_id", j.ID),
-					zap.Error(rollbackErr),
-				)
-			} else {
-				s.logger.Debug("Successfully rolled back job assignment",
-					zap.String("job_id", j.ID),
-				)
+			err := s.applier.UnassignJob(assigned.AttemptID())
+			switch {
+			case err == nil:
+				s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
+			case errors.Is(err, consensus.ErrRejected):
+				// The push can time out here and still reach the worker, which
+				// may have started the job by now. That attempt must go on.
+				s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
+			default:
+				s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
 			}
 			continue
 		}
@@ -369,6 +371,10 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 			err = s.applier.UnassignJob(id)
 		} else {
 			err = s.applier.FailJob(id, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
+		}
+		if errors.Is(err, consensus.ErrRejected) {
+			s.logger.Info("Job moved on, not re-queued", zap.String("job_id", j.ID), zap.Error(err))
+			continue
 		}
 		if err != nil {
 			s.logger.Error("Failed to re-queue lost job", zap.String("job_id", j.ID), zap.Error(err))

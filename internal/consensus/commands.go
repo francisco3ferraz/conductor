@@ -59,7 +59,9 @@ func (a *ApplyCommand) StartJob(id job.AttemptID, workerID string, startedAt tim
 	return a.apply(CommandStartJob, StartJobPayload{JobID: id.JobID, Attempt: id.Attempt, WorkerID: workerID, StartedAt: startedAt})
 }
 
-// UnassignJob returns an assigned job to pending without counting a failure.
+// UnassignJob returns an assigned job to pending without counting a failure. A
+// job that has moved on, because its worker already started it for example, is
+// left alone and the error is ErrRejected.
 func (a *ApplyCommand) UnassignJob(id job.AttemptID) error {
 	return a.apply(CommandUnassignJob, UnassignJobPayload{JobID: id.JobID, Attempt: id.Attempt})
 }

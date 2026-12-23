@@ -251,10 +251,7 @@ func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
 	}
 
 	if j.Status != job.StatusAssigned {
-		f.logger.Warn("Attempted to unassign job not in assigned status",
-			zap.String("job_id", p.JobID),
-			zap.String("current_status", j.Status.String()))
-		return nil
+		return fmt.Errorf("cannot unassign job %s in status %s", p.JobID, j.Status)
 	}
 
 	j.Status = job.StatusPending

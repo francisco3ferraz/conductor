@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 )
 
@@ -102,6 +103,36 @@ func TestPushThatTimedOutButArrivedIsReplacedByTheNextAttempt(t *testing.T) {
 	st, _ = status(t, fsm, id)
 	assert.Equal(t, job.StatusAssigned, st)
 	assert.True(t, queue.Cancel(job.AttemptID{JobID: id, Attempt: 2}))
+}
+
+// The push reaches the worker, but its answer does not reach the leader in time.
+// A heartbeat tells the leader the job is running before it gives up on the push.
+func TestPushThatTimedOutButStartedKeepsRunning(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	s.cfg.Scheduler.AssignmentTimeout = 200 * time.Millisecond
+	core, logs := observer.New(zap.InfoLevel)
+	s.logger = zap.New(core)
+	var id string
+	id, queue := submitToRealWorker(t, s, &slowNetwork{carry: func(ctx context.Context, deliver func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error) {
+		resp, err := deliver()
+		s.RecordWorkerHeartbeat("worker-2", 1, attempts(id, 1), attempts(id, 1))
+		<-ctx.Done()
+		return resp, err
+	}})
+
+	s.schedulePendingJobs(context.Background())
+	s.schedulePendingJobs(context.Background())
+
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusRunning, j.Status)
+	assert.Equal(t, "worker-2", j.AssignedTo)
+	assert.Equal(t, int64(1), j.Attempt)
+	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, attempts(id, 1), queue.Held())
+	assert.Equal(t, 1, logs.FilterMessage("Job moved on, assignment not rolled back").Len())
+	assert.Zero(t, logs.FilterMessage("Rolled back job assignment").Len())
+	assert.True(t, queue.Cancel(job.AttemptID{JobID: id, Attempt: 1}))
 }
 
 func TestSchedulingLatencyLastsUntilTheWorkerAccepts(t *testing.T) {

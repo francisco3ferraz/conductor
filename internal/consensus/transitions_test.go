@@ -225,6 +225,20 @@ func TestAttemptOnlyGoesUp(t *testing.T) {
 	assert.Equal(t, int64(5), attempt(id), "assigned after restoring a snapshot")
 }
 
+func TestUnassignRejectsAJobThatIsRunning(t *testing.T) {
+	fsm := newFSM()
+	id := assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", StartedAt: time.Now()}))
+	before, err := fsm.GetJob(id)
+	require.NoError(t, err)
+
+	assert.EqualError(t, apply(t, fsm, consensus.CommandUnassignJob, consensus.UnassignJobPayload{JobID: id, Attempt: 1}), "cannot unassign job "+id+" in status running")
+
+	after, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 func TestStartJobRecordsRunningSinceGivenTime(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
