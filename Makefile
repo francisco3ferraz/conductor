@@ -1,5 +1,7 @@
-.PHONY: all build test clean proto deps lint fmt vet check \
-        run-master run-worker cluster stop help
+.PHONY: all help deps proto-deps proto build build-race \
+        test test-short test-e2e test-verbose cover \
+        fmt fmt-check vet staticcheck check \
+        run-master run-worker cluster clean clean-data
 
 BINARY_DIR     := bin
 PROTO_DIR      := api/proto
@@ -30,7 +32,7 @@ help: ## Display this help message
 	@echo "Usage: make [target]"
 	@echo ""
 	@echo "Targets:"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
+	@grep -E '^[a-z0-9-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
 deps: ## Download and tidy Go dependencies
@@ -38,10 +40,11 @@ deps: ## Download and tidy Go dependencies
 	@$(GOMOD) download
 	@$(GOMOD) tidy
 
+# The versions are the ones the generated files name.
 proto-deps: ## Install protobuf code generators
 	@command -v protoc >/dev/null 2>&1 || { echo "Error: protoc not found"; exit 1; }
-	@$(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-	@$(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+	@$(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+	@$(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.1
 
 proto: proto-deps ## Generate protobuf Go code
 	@echo "==> Generating protobuf files..."
@@ -79,20 +82,22 @@ build-race: ## Build with race detector
 	@$(GOBUILD) -race -o $(WORKER) ./cmd/worker
 	@$(GOBUILD) -race -o $(CLIENT) ./cmd/client
 
-test: ## Run all tests
+test: ## Run all tests and print the total coverage
 	@echo "==> Running tests..."
 	@$(GOTEST) -race -coverprofile=$(COVERAGE_FILE) ./...
 	@echo ""
 	@$(GO) tool cover -func=$(COVERAGE_FILE) | grep total
 
-test-short: ## Run tests (skip slow tests)
-	@echo "==> Running short tests..."
-	@$(GOTEST) -short ./...
+test-short: ## Run all tests except the end-to-end ones
+	@$(GOTEST) -race -short ./...
 
-test-verbose: ## Run tests with verbose output
-	@$(GOTEST) -v -race -coverprofile=$(COVERAGE_FILE) ./...
+test-e2e: ## Run the end-to-end tests
+	@$(GOTEST) -race -count=1 ./test
 
-cover: test ## Generate and open coverage report
+test-verbose: ## Run all tests with verbose output
+	@$(GOTEST) -v -race ./...
+
+cover: test ## Write the coverage report to coverage.html
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o coverage.html
 	@echo "    Coverage report: coverage.html"
 
@@ -100,21 +105,21 @@ fmt: ## Format Go source files
 	@echo "==> Formatting code..."
 	@$(GOFMT) ./...
 
+fmt-check: ## Fail if a Go source file is not formatted
+	@echo "==> Checking formatting..."
+	@out=$$(gofmt -l api cmd internal pkg test) && [ -z "$$out" ] || { echo "Not formatted: $$out"; exit 1; }
+
 vet: ## Run go vet
 	@echo "==> Running go vet..."
 	@$(GOVET) ./...
 
-lint: ## Run golangci-lint (requires installation)
-	@echo "==> Running linter..."
-	@command -v golangci-lint >/dev/null 2>&1 || { echo "Install: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest"; exit 1; }
-	@golangci-lint run ./...
-
+# This staticcheck needs a newer Go than go.mod asks for. GOTOOLCHAIN=auto lets
+# go download it, which actions/setup-go turns off.
 staticcheck: ## Run staticcheck
 	@echo "==> Running staticcheck..."
-	@command -v staticcheck >/dev/null 2>&1 || $(GO) install honnef.co/go/tools/cmd/staticcheck@latest
-	@staticcheck ./...
+	@GOTOOLCHAIN=auto $(GO) run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
-check: fmt vet staticcheck ## Run all code quality checks
+check: fmt-check vet staticcheck ## Check formatting and run go vet and staticcheck
 
 run-master: build ## Run master node (development mode)
 	@echo "==> Starting master node..."
@@ -127,21 +132,11 @@ run-worker: build ## Run worker node (development mode)
 cluster: ## Start a local cluster (3 masters + 2 workers) with mTLS and JWT
 	@./scripts/start-cluster.sh
 
-stop: ## Stop all running conductor processes
-	@echo "==> Stopping conductor processes..."
-	@pkill -f "$(BINARY_DIR)/master" 2>/dev/null || true
-	@pkill -f "$(BINARY_DIR)/worker" 2>/dev/null || true
-	@echo "    Done."
-
-clean: stop ## Remove build artifacts and temp files
+clean: clean-data ## Remove binaries, coverage files and local node data
 	@echo "==> Cleaning..."
 	@rm -rf $(BINARY_DIR)
 	@rm -f $(COVERAGE_FILE) coverage.html
-	@rm -rf $(DATA_DIR)
-	@rm -rf logs/
-	@echo "    Clean complete."
 
-clean-data: ## Remove only data files (keep binaries)
+clean-data: ## Remove only local node data (keep binaries)
 	@echo "==> Cleaning data..."
 	@rm -rf $(DATA_DIR)
-	@rm -rf logs/
