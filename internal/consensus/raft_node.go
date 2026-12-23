@@ -132,7 +132,7 @@ func NewRaftNode(cfg *Config, fsm *FSM, logger *zap.Logger) (*RaftNode, error) {
 // IsMember reports whether the cluster membership this node last stored lists
 // it at its advertised address. If so, it needs no join after a restart.
 func (rn *RaftNode) IsMember() (bool, error) {
-	configuration, err := rn.GetConfiguration()
+	configuration, err := rn.Configuration()
 	if err != nil {
 		return false, err
 	}
@@ -235,7 +235,7 @@ func (rn *RaftNode) AddVoter(id, address string, prevIndex uint64, timeout time.
 	return nil
 }
 
-func (rn *RaftNode) GetConfiguration() (raft.Configuration, error) {
+func (rn *RaftNode) Configuration() (raft.Configuration, error) {
 	future := rn.raft.GetConfiguration()
 	if err := future.Error(); err != nil {
 		return raft.Configuration{}, fmt.Errorf("failed to get configuration: %w", err)

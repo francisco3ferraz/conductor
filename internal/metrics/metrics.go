@@ -1,3 +1,4 @@
+// Package metrics defines the Prometheus metrics a master exposes.
 package metrics
 
 import (
@@ -18,14 +19,10 @@ type Metrics struct {
 	namespace string
 }
 
-func NewMetrics(namespace string) *Metrics {
-	return NewMetricsWithRegistry(prometheus.DefaultRegisterer, namespace)
-}
-
-func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metrics {
+func New(reg prometheus.Registerer, namespace string) *Metrics {
 	factory := promauto.With(reg)
 
-	m := &Metrics{
+	return &Metrics{
 		JobsTotal: factory.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: namespace,
@@ -79,8 +76,6 @@ func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metric
 		factory:   factory,
 		namespace: namespace,
 	}
-
-	return m
 }
 
 // ObserveCluster registers gauges that read the node's state when Prometheus

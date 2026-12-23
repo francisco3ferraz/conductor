@@ -1,4 +1,4 @@
-package rpc
+package worker
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -104,16 +104,16 @@ func deadAddr(t *testing.T) string {
 	return addr
 }
 
-func newTestClient(t *testing.T, masters ...string) *WorkerClient {
+func newTestClient(t *testing.T, masters ...string) *Client {
 	t.Helper()
-	c, err := NewWorkerClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
+	c, err := NewClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
 
 // A worker runs for longer than any one token is valid.
-func TestWorkerClientSendsANewTokenWithEachCall(t *testing.T) {
+func TestClientSendsANewTokenWithEachCall(t *testing.T) {
 	var tokens []string
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -126,7 +126,7 @@ func TestWorkerClientSendsANewTokenWithEachCall(t *testing.T) {
 	go func() { _ = s.Serve(l) }()
 	t.Cleanup(s.Stop)
 	issued := 0
-	c, err := NewWorkerClient("worker-1", []string{l.Addr().String()}, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) {
+	c, err := NewClient("worker-1", []string{l.Addr().String()}, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) {
 		issued++
 		return fmt.Sprintf("token-%d", issued), nil
 	})
@@ -140,6 +140,23 @@ func TestWorkerClientSendsANewTokenWithEachCall(t *testing.T) {
 	assert.Equal(t, []string{"Bearer token-1", "Bearer token-2"}, tokens)
 }
 
+// localhost comes from /etc/hosts, so no call to it needs the DNS server.
+func TestClientDoesNotWaitForDNS(t *testing.T) {
+	original := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = original })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	_, port, err := net.SplitHostPort(serve(t, &fakeMaster{leader: true}))
+	require.NoError(t, err)
+	c := newTestClient(t, net.JoinHostPort("localhost", port))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	assert.NoError(t, c.Register(ctx))
+}
+
 func testCtx(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
@@ -148,7 +165,7 @@ func testCtx(t *testing.T) context.Context {
 
 // A worker is registered only with the master it currently talks to: after
 // moving to another master the leader there has not accepted it yet.
-func TestWorkerClientRegisteredFollowsCurrentMaster(t *testing.T) {
+func TestClientRegisteredFollowsCurrentMaster(t *testing.T) {
 	first, second := serve(t, &fakeMaster{leader: true}), serve(t, &fakeMaster{leader: true})
 	c := newTestClient(t, first, second)
 	assert.False(t, c.Registered(), "before registering")
@@ -163,7 +180,7 @@ func TestWorkerClientRegisteredFollowsCurrentMaster(t *testing.T) {
 	assert.True(t, c.Registered())
 }
 
-func TestWorkerClientSkipsUnreachableMaster(t *testing.T) {
+func TestClientSkipsUnreachableMaster(t *testing.T) {
 	leader := &fakeMaster{leader: true}
 	c := newTestClient(t, deadAddr(t), serve(t, leader))
 
@@ -175,7 +192,7 @@ func TestWorkerClientSkipsUnreachableMaster(t *testing.T) {
 	assert.Equal(t, []string{"job-1"}, results)
 }
 
-func TestWorkerClientFollowsLeaderHint(t *testing.T) {
+func TestClientFollowsLeaderHint(t *testing.T) {
 	leader := &fakeMaster{leader: true}
 	leaderAddr := serve(t, leader)
 	// The hinted leader is not in the worker's list, so only the hint can lead there.
@@ -189,7 +206,7 @@ func TestWorkerClientFollowsLeaderHint(t *testing.T) {
 	assert.Equal(t, []string{"job-1"}, results)
 }
 
-func TestWorkerClientRegistersAgainAfterLeaderChange(t *testing.T) {
+func TestClientRegistersAgainAfterLeaderChange(t *testing.T) {
 	first := &fakeMaster{leader: true}
 	second := &fakeMaster{leader: true}
 	firstAddr := serve(t, first)
@@ -207,7 +224,7 @@ func TestWorkerClientRegistersAgainAfterLeaderChange(t *testing.T) {
 // While a result is in flight to one master, another call (in production the
 // heartbeat) moves the client to the next master and closes the connection
 // the result was using. The result must still be delivered.
-func TestWorkerClientRetriesCallCutOffBySwitch(t *testing.T) {
+func TestClientRetriesCallCutOffBySwitch(t *testing.T) {
 	stuck := &fakeMaster{leader: true, hangResults: true, resultStarted: make(chan struct{}, 1)}
 	next := &fakeMaster{leader: true}
 	stuckAddr := serve(t, stuck)
@@ -228,7 +245,7 @@ func TestWorkerClientRetriesCallCutOffBySwitch(t *testing.T) {
 
 // The leader removes a worker it has not heard from for too long, for example
 // one that was paused. The next heartbeat must bring the worker back.
-func TestWorkerClientRegistersAgainAfterRemoval(t *testing.T) {
+func TestClientRegistersAgainAfterRemoval(t *testing.T) {
 	leader := &fakeMaster{leader: true}
 	other := &fakeMaster{leader: true}
 	c := newTestClient(t, serve(t, leader), serve(t, other))
@@ -249,7 +266,7 @@ func TestWorkerClientRegistersAgainAfterRemoval(t *testing.T) {
 	assert.Empty(t, elsewhere, "it stays with the leader that removed it")
 }
 
-func TestWorkerClientReturnsRejection(t *testing.T) {
+func TestClientReturnsRejection(t *testing.T) {
 	leader := &fakeMaster{leader: true, rejectResult: true}
 	other := &fakeMaster{leader: true}
 	c := newTestClient(t, serve(t, leader), serve(t, other))

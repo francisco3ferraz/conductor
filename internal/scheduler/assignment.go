@@ -5,13 +5,13 @@ import (
 	"fmt"
 
 	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *storage.WorkerInfo) error {
+func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *consensus.WorkerInfo) error {
 	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker %s at %s: %w", w.ID, w.Address, err)
@@ -47,8 +47,8 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *st
 	return nil
 }
 
-func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, id job.AttemptID, workerID, reason string) error {
-	w, err := s.fsm.GetWorker(workerID)
+func (s *Scheduler) CancelJobOnWorker(parentCtx context.Context, id job.AttemptID, workerID, reason string) error {
+	w, err := s.fsm.Worker(workerID)
 	if err != nil {
 		return fmt.Errorf("worker %s: %w", workerID, err)
 	}

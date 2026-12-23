@@ -1,20 +1,18 @@
-package consensus_test
+package consensus
 
 import (
 	"net"
 	"testing"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
 // newSingleNode starts a one-node Raft cluster, which elects itself leader.
-func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
+func newSingleNode(t *testing.T) (*FSM, *Applier) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -22,7 +20,7 @@ func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
 	require.NoError(t, l.Close())
 
 	fsm := newFSM()
-	node, err := consensus.NewRaftNode(&consensus.Config{
+	node, err := NewRaftNode(&Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,
 		AdvertiseAddr:     addr,
@@ -36,7 +34,7 @@ func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Shutdown() })
 	require.NoError(t, node.WaitForLeader(5*time.Second))
-	return fsm, consensus.NewApplyCommand(node, time.Second)
+	return fsm, NewApplier(node, time.Second)
 }
 
 func TestApplyReturnsStateMachineRejection(t *testing.T) {
@@ -46,8 +44,8 @@ func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "job not found: job-missing")
 
-	require.NoError(t, apply.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
-	require.NoError(t, apply.RegisterWorker(&storage.WorkerInfo{ID: "worker-2"}))
+	require.NoError(t, apply.RegisterWorker(&WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, apply.RegisterWorker(&WorkerInfo{ID: "worker-2"}))
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, apply.SubmitJob(j))
 	assigned, err := apply.AssignJob(j.ID, "worker-1")
@@ -58,7 +56,7 @@ func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	require.Error(t, err, "a job that is already assigned cannot be assigned again")
 	assert.Contains(t, err.Error(), "cannot assign job in status assigned")
 
-	got, err := fsm.GetJob(j.ID)
+	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "worker-1", got.AssignedTo)
 }

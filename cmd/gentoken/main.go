@@ -1,4 +1,4 @@
-// Command gen_token prints a client JWT that the masters accept, for use with
+// Command gentoken prints a client JWT that the masters accept, for use with
 // the client's -token flag. It reads the same config as the masters
 // (CONDUCTOR_PROFILE, JWT_SECRET_KEY), so the token's secret, issuer and
 // audience always match theirs. Run it from the repository root.

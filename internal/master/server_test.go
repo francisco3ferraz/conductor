@@ -1,23 +1,25 @@
-package rpc
+package master
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
-	"github.com/francisco3ferraz/conductor/internal/storage"
+	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -27,7 +29,7 @@ import (
 
 // newLeaderMaster returns a master on a single-node Raft cluster it leads,
 // configured to give jobs 4 attempts by default.
-func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
+func newLeaderMaster(t *testing.T) (*Server, *consensus.FSM) {
 	t.Helper()
 	s := newMaster(t, "node-1", deadAddr(t), true)
 	require.NoError(t, s.raftNode.WaitForLeader(5*time.Second))
@@ -36,9 +38,9 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 
 // newMaster returns a master that bootstraps a cluster of its own, or else
 // waits to be added to one.
-func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *MasterServer {
+func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 	t.Helper()
-	fsm := consensus.NewFSM(metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test"), zap.NewNop())
+	fsm := consensus.NewFSM(metrics.New(prometheus.NewRegistry(), "test"), zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            nodeID,
 		BindAddr:          raftAddr,
@@ -58,7 +60,42 @@ func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *MasterSer
 		Raft:      config.RaftConfig{ApplyTimeout: time.Second, BarrierTimeout: time.Second},
 		Scheduler: config.SchedulerConfig{MaxRetries: 4},
 	}
-	return NewMasterServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
+	return NewServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
+}
+
+func serve(t *testing.T, m proto.MasterServiceServer) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	s := grpc.NewServer()
+	proto.RegisterMasterServiceServer(s, m)
+	go func() { _ = s.Serve(l) }()
+	t.Cleanup(s.Stop)
+	return l.Addr().String()
+}
+
+// deadAddr returns an address nothing listens on.
+func deadAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	return addr
+}
+
+func newWorkerClient(t *testing.T, masters ...string) *worker.Client {
+	t.Helper()
+	c, err := worker.NewClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func testCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 // fakeLoads is a scheduler that knows the loads in the map, as the leader's
@@ -76,7 +113,7 @@ func (f fakeLoads) WorkerLoad(id string) (int, time.Time, bool) {
 
 func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
 	s, _ := newLeaderMaster(t)
-	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4}))
+	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1", Address: "10.0.0.5:9001", MaxConcurrentJobs: 4}))
 	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
@@ -101,7 +138,7 @@ func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
 func TestClusterHealthCountsRegisteredWorkers(t *testing.T) {
 	s, _ := newLeaderMaster(t)
 	for _, id := range []string{"worker-1", "worker-2", "worker-3"} {
-		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, MaxConcurrentJobs: 4}))
+		require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, MaxConcurrentJobs: 4}))
 	}
 	require.NoError(t, s.applier.RemoveWorker("worker-3"))
 
@@ -143,18 +180,18 @@ type fakeScheduler struct {
 }
 
 func (f *fakeScheduler) RegisterWorker(string, string, int) error { return nil }
-func (f *fakeScheduler) GetWorkerCount() int                      { return f.workers }
-func (f *fakeScheduler) GetPendingJobCount() int                  { return f.pending }
+func (f *fakeScheduler) WorkerCount() int                         { return f.workers }
+func (f *fakeScheduler) PendingJobCount() int                     { return f.pending }
 func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, workerID, _ string) error {
 	return f.onCancel(id, workerID)
 }
 
 // assignJob submits a job allowing 4 failures and assigns attempt 1 to worker-1.
-func assignJob(t *testing.T, s *MasterServer) string {
+func assignJob(t *testing.T, s *Server) string {
 	t.Helper()
 	resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "test_sleep"})
 	require.NoError(t, err)
-	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	_, err = s.applier.AssignJob(resp.JobId, "worker-1")
 	require.NoError(t, err)
 	return resp.JobId
@@ -173,19 +210,19 @@ func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
 			if running {
 				require.NoError(t, s.applier.StartJob(job.AttemptID{JobID: id, Attempt: 2}, "worker-1", time.Now()))
 			}
-			before, err := fsm.GetJob(id)
+			before, err := fsm.Job(id)
 			require.NoError(t, err)
-			c := newTestClient(t, serve(t, s))
+			c := newWorkerClient(t, serve(t, s))
 
 			err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
 
 			assert.Equal(t, codes.FailedPrecondition, status.Code(err), "running %t, success %t", running, result.Success)
-			after, err := fsm.GetJob(id)
+			after, err := fsm.Job(id)
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "running %t, success %t", running, result.Success)
 
 			require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 2}, &job.Result{Success: true}))
-			after, err = fsm.GetJob(id)
+			after, err = fsm.Job(id)
 			require.NoError(t, err)
 			assert.Equal(t, job.StatusCompleted, after.Status)
 		}
@@ -210,7 +247,7 @@ func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 	assert.Error(t, reportErr)
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
 	assert.Equal(t, 0, j.RetryCount)
@@ -232,7 +269,7 @@ func TestCancelSucceedsWhenTheWorkerCannotBeReached(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 	assert.Equal(t, []string{"worker-1"}, told)
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
 }
@@ -242,7 +279,7 @@ func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
 	// job-00 and job-01 are the newest, job-38 and job-39 the oldest; each
 	// pair shares a creation time. All 40 exhaust their one attempt.
 	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
+	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	for i := range 40 {
 		id := fmt.Sprintf("job-%02d", i)
 		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxRetries: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
@@ -343,18 +380,28 @@ func TestUncommittedCommandsAreUnavailable(t *testing.T) {
 	}
 }
 
+// registrationRecorder is a leader that records which workers register.
+type registrationRecorder struct {
+	proto.UnimplementedMasterServiceServer
+	workers chan string
+}
+
+func (r *registrationRecorder) RegisterWorker(_ context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
+	r.workers <- req.WorkerId
+	return &proto.RegisterWorkerResponse{Success: true}, nil
+}
+
 func TestWorkerStopsReportingAResultTheMasterRefuses(t *testing.T) {
 	s, _ := newLeaderMaster(t)
 	id := assignJob(t, s)
 	require.NoError(t, s.applier.CancelJob(id))
-	other := &fakeMaster{leader: true}
-	c := newTestClient(t, serve(t, s), serve(t, other))
+	other := &registrationRecorder{workers: make(chan string, 1)}
+	c := newWorkerClient(t, serve(t, s), serve(t, other))
 
 	err := c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, &job.Result{Error: "context canceled"})
 
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
-	registered, _ := other.calls()
-	assert.Empty(t, registered, "a refused result must not send the worker to another master")
+	assert.Empty(t, other.workers, "a refused result must not send the worker to another master")
 }
 
 func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
@@ -363,7 +410,7 @@ func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
 	for _, name := range []string{"image_processing", "web_scraping", "data_analysis", "test_sleep"} {
 		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: name})
 		require.NoError(t, err, name)
-		j, err := fsm.GetJob(resp.JobId)
+		j, err := fsm.Job(resp.JobId)
 		require.NoError(t, err, name)
 		assert.Equal(t, name, j.Type.String())
 	}
@@ -388,7 +435,7 @@ func TestSubmitJobDefaultsMaxRetriesToConfig(t *testing.T) {
 		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "data_analysis", MaxRetries: tc.requested})
 		require.NoError(t, err)
 
-		j, err := fsm.GetJob(resp.JobId)
+		j, err := fsm.Job(resp.JobId)
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, j.MaxRetries, "requested %d", tc.requested)
 	}

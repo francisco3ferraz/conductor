@@ -1,3 +1,4 @@
+// Package client submits jobs to a Conductor cluster and follows them.
 package client
 
 import (
@@ -8,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -22,7 +23,7 @@ type Client struct {
 	client proto.MasterServiceClient
 }
 
-type ClientOption func(*clientOptions)
+type Option func(*clientOptions)
 
 type clientOptions struct {
 	tlsConfig *tlsConfig
@@ -36,7 +37,7 @@ type tlsConfig struct {
 	skipVerify bool
 }
 
-func WithToken(token string) ClientOption {
+func WithToken(token string) Option {
 	return func(o *clientOptions) {
 		o.token = token
 	}
@@ -44,7 +45,7 @@ func WithToken(token string) ClientOption {
 
 // WithTLS uses mTLS if all three files are given, server-only TLS against caFile
 // if just that one is, and otherwise server-only TLS against the system's CAs.
-func WithTLS(caFile, certFile, keyFile string, skipVerify bool) ClientOption {
+func WithTLS(caFile, certFile, keyFile string, skipVerify bool) Option {
 	return func(o *clientOptions) {
 		o.tlsConfig = &tlsConfig{
 			caFile:     caFile,
@@ -55,9 +56,9 @@ func WithTLS(caFile, certFile, keyFile string, skipVerify bool) ClientOption {
 	}
 }
 
-// NewClient uses plaintext without WithTLS. It does not connect yet: an
-// unreachable master shows up in the first call.
-func NewClient(masterAddr string, opts ...ClientOption) (*Client, error) {
+// New uses plaintext without WithTLS. It does not connect yet: an unreachable
+// master shows up in the first call.
+func New(masterAddr string, opts ...Option) (*Client, error) {
 	options := &clientOptions{}
 
 	for _, opt := range opts {

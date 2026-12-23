@@ -1,3 +1,4 @@
+// Package job defines a job and the status changes it allows.
 package job
 
 import (

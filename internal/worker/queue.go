@@ -1,3 +1,4 @@
+// Package worker runs the jobs the leader pushes to it and reports the results.
 package worker
 
 import (
@@ -8,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"go.uber.org/zap"
 )
@@ -17,38 +18,38 @@ type ResultReporter interface {
 	ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error
 }
 
-type JobQueueItem struct {
-	Job     *job.Job
-	Context context.Context
+type queuedJob struct {
+	job *job.Job
+	ctx context.Context
 }
 
-// PriorityJobQueue puts the highest priority first, and the oldest job among
-// equals. It implements heap.Interface.
-type PriorityJobQueue []*JobQueueItem
+// jobHeap puts the highest priority first, and the oldest job among equals. It
+// implements heap.Interface.
+type jobHeap []*queuedJob
 
-func (pq PriorityJobQueue) Len() int { return len(pq) }
+func (h jobHeap) Len() int { return len(h) }
 
-func (pq PriorityJobQueue) Less(i, j int) bool {
-	if pq[i].Job.Priority != pq[j].Job.Priority {
-		return pq[i].Job.Priority > pq[j].Job.Priority
+func (h jobHeap) Less(i, j int) bool {
+	if h[i].job.Priority != h[j].job.Priority {
+		return h[i].job.Priority > h[j].job.Priority
 	}
-	return pq[i].Job.CreatedAt.Before(pq[j].Job.CreatedAt)
+	return h[i].job.CreatedAt.Before(h[j].job.CreatedAt)
 }
 
-func (pq PriorityJobQueue) Swap(i, j int) {
-	pq[i], pq[j] = pq[j], pq[i]
+func (h jobHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
 }
 
-func (pq *PriorityJobQueue) Push(x interface{}) {
-	*pq = append(*pq, x.(*JobQueueItem))
+func (h *jobHeap) Push(x any) {
+	*h = append(*h, x.(*queuedJob))
 }
 
-func (pq *PriorityJobQueue) Pop() interface{} {
-	old := *pq
+func (h *jobHeap) Pop() any {
+	old := *h
 	n := len(old)
 	item := old[n-1]
 	old[n-1] = nil // the array outlives this pop and would keep the job alive
-	*pq = old[0 : n-1]
+	*h = old[0 : n-1]
 	return item
 }
 
@@ -59,7 +60,7 @@ type execution struct {
 }
 
 type JobQueue struct {
-	queue    PriorityJobQueue
+	queue    jobHeap
 	held     map[job.AttemptID]struct{}   // from enqueue until the result is delivered
 	running  map[job.AttemptID]*execution // the held attempts that have started executing
 	mu       sync.Mutex
@@ -76,7 +77,6 @@ type JobQueue struct {
 func NewJobQueue(executor *Executor, reporter ResultReporter, concurrency int, logger *zap.Logger) *JobQueue {
 	ctx, cancel := context.WithCancel(context.Background())
 	jq := &JobQueue{
-		queue:    make(PriorityJobQueue, 0),
 		held:     make(map[job.AttemptID]struct{}),
 		running:  make(map[job.AttemptID]*execution),
 		executor: executor,
@@ -87,13 +87,12 @@ func NewJobQueue(executor *Executor, reporter ResultReporter, concurrency int, l
 		workers:  concurrency,
 	}
 	jq.notEmpty = sync.NewCond(&jq.mu)
-	heap.Init(&jq.queue)
 	return jq
 }
 
 func (jq *JobQueue) Start() {
 	jq.logger.Info("Starting job queue workers", zap.Int("concurrency", jq.workers))
-	for i := 0; i < jq.workers; i++ {
+	for i := range jq.workers {
 		jq.wg.Add(1)
 		go jq.worker(i)
 	}
@@ -129,11 +128,7 @@ func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) error {
 		jq.cancelLocked(id)
 	}
 
-	item := &JobQueueItem{
-		Job:     j,
-		Context: ctx,
-	}
-	heap.Push(&jq.queue, item)
+	heap.Push(&jq.queue, &queuedJob{job: j, ctx: ctx})
 	jq.held[j.AttemptID()] = struct{}{}
 
 	jq.logger.Debug("Job enqueued",
@@ -170,59 +165,59 @@ func (jq *JobQueue) worker(id int) {
 
 		// Unqueue and start under one lock, so Cancel always finds a job
 		// either queued or running.
-		item := heap.Pop(&jq.queue).(*JobQueueItem)
-		jobCtx, cancel := context.WithCancel(item.Context)
+		item := heap.Pop(&jq.queue).(*queuedJob)
+		jobCtx, cancel := context.WithCancel(item.ctx)
 		current := &execution{cancel: cancel, stopped: make(chan struct{})}
 		var earlier []*execution // attempts of this job that Enqueue cancelled
-		err := item.Job.Start(time.Now())
+		err := item.job.Start(time.Now())
 		if err == nil {
 			for id, e := range jq.running {
-				if id.JobID == item.Job.ID {
+				if id.JobID == item.job.ID {
 					earlier = append(earlier, e)
 				}
 			}
-			jq.running[item.Job.AttemptID()] = current
+			jq.running[item.job.AttemptID()] = current
 		}
 		jq.mu.Unlock()
 
 		jq.logger.Info("Processing job from queue",
-			zap.String("job_id", item.Job.ID),
-			zap.Int("priority", item.Job.Priority),
+			zap.String("job_id", item.job.ID),
+			zap.Int("priority", item.job.Priority),
 			zap.Int("worker_id", id))
 
 		if err != nil {
 			cancel()
 			jq.logger.Error("Failed to start job",
-				zap.String("job_id", item.Job.ID),
+				zap.String("job_id", item.job.ID),
 				zap.Error(err))
 			if jq.reporter != nil {
 				failResult := &job.Result{
 					Success: false,
 					Error:   fmt.Sprintf("failed to start job: %v", err),
 				}
-				if reportErr := jq.reporter.ReportResult(jq.ctx, item.Job.AttemptID(), failResult); reportErr != nil {
+				if reportErr := jq.reporter.ReportResult(jq.ctx, item.job.AttemptID(), failResult); reportErr != nil {
 					jq.logger.Error("Failed to report job start failure", zap.Error(reportErr))
 				}
 			}
-			jq.release(item.Job.AttemptID())
+			jq.release(item.job.AttemptID())
 			continue
 		}
 
 		for _, e := range earlier {
 			<-e.stopped
 		}
-		result := jq.executor.Execute(jobCtx, item.Job)
+		result := jq.executor.Execute(jobCtx, item.job)
 		cancel()
 		close(current.stopped)
 
 		if jq.reporter != nil {
-			if err := jq.reporter.ReportResult(jq.ctx, item.Job.AttemptID(), result); err != nil {
+			if err := jq.reporter.ReportResult(jq.ctx, item.job.AttemptID(), result); err != nil {
 				jq.logger.Error("Failed to report job result",
-					zap.String("job_id", item.Job.ID),
+					zap.String("job_id", item.job.ID),
 					zap.Error(err))
 			}
 		}
-		jq.release(item.Job.AttemptID())
+		jq.release(item.job.AttemptID())
 	}
 }
 
@@ -239,7 +234,7 @@ func (jq *JobQueue) cancelLocked(id job.AttemptID) bool {
 		e.cancel()
 		return true
 	}
-	i := slices.IndexFunc(jq.queue, func(item *JobQueueItem) bool { return item.Job.AttemptID() == id })
+	i := slices.IndexFunc(jq.queue, func(item *queuedJob) bool { return item.job.AttemptID() == id })
 	if i < 0 {
 		return false
 	}
@@ -256,7 +251,6 @@ func (jq *JobQueue) release(id job.AttemptID) {
 	delete(jq.running, id)
 }
 
-// Running returns the held attempts that have started executing.
 func (jq *JobQueue) Running() []*proto.JobAttempt {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()

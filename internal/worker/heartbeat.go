@@ -4,11 +4,11 @@ import (
 	"context"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"go.uber.org/zap"
 )
 
-type HeartbeatSender struct {
+type heartbeatSender struct {
 	workerID  string
 	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error
 	interval  time.Duration
@@ -17,18 +17,18 @@ type HeartbeatSender struct {
 	logger    *zap.Logger
 }
 
-// NewHeartbeatSender takes heartbeat, which delivers one heartbeat to the
+// newHeartbeatSender takes heartbeat, which delivers one heartbeat to the
 // leader, held, which lists the attempts the worker holds, and running, which
 // lists those that have started.
-func NewHeartbeatSender(
+func newHeartbeatSender(
 	workerID string,
 	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error,
 	interval time.Duration,
 	held func() []*proto.JobAttempt,
 	running func() []*proto.JobAttempt,
 	logger *zap.Logger,
-) *HeartbeatSender {
-	return &HeartbeatSender{
+) *heartbeatSender {
+	return &heartbeatSender{
 		workerID:  workerID,
 		heartbeat: heartbeat,
 		interval:  interval,
@@ -38,9 +38,9 @@ func NewHeartbeatSender(
 	}
 }
 
-// Start sends a heartbeat every interval, the first after one interval, and
+// start sends a heartbeat every interval, the first after one interval, and
 // blocks until ctx ends.
-func (h *HeartbeatSender) Start(ctx context.Context) {
+func (h *heartbeatSender) start(ctx context.Context) {
 	ticker := time.NewTicker(h.interval)
 	defer ticker.Stop()
 
@@ -62,7 +62,7 @@ func (h *HeartbeatSender) Start(ctx context.Context) {
 	}
 }
 
-func (h *HeartbeatSender) send(ctx context.Context) error {
+func (h *heartbeatSender) send(ctx context.Context) error {
 	held := h.held()
 	// A held job occupies one of the worker's slots whether it is queued,
 	// running or waiting to deliver its result.

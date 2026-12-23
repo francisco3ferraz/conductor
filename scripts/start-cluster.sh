@@ -56,7 +56,7 @@ rm -rf "$STATE"
 mkdir -p "$CERTS" "$BIN" "$STATE/logs" "$STATE/data"
 
 log "Building binaries"
-for cmd in master worker client gen_token; do
+for cmd in master worker client gentoken; do
     go build -o "$BIN/$cmd" "./cmd/$cmd"
 done
 
@@ -106,7 +106,7 @@ for i in 1 2; do
     wait_ready "$name" "http://localhost:820$i/ready"
 done
 
-TOKEN=$("$BIN/gen_token" -user "${USER:-local}")
+TOKEN=$("$BIN/gentoken" -user "${USER:-local}")
 CLIENT="$BIN/client -addr localhost:9102 -ca-cert $CERTS/ca.crt -cert $CERTS/client.crt -key $CERTS/client.key -token $TOKEN"
 echo "$CLIENT" >"$STATE/client"
 

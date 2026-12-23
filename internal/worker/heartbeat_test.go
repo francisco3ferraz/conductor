@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -17,7 +17,7 @@ func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 	held := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}, {JobId: "job-b", Attempt: 2}, {JobId: "job-c", Attempt: 1}}
 	running := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}}
 	var sent *proto.HeartbeatRequest
-	h := NewHeartbeatSender("worker-1",
+	h := newHeartbeatSender("worker-1",
 		func(_ context.Context, req *proto.HeartbeatRequest) error { sent = req; return nil },
 		time.Second,
 		func() []*proto.JobAttempt { return held },

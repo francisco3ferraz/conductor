@@ -10,7 +10,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,7 +26,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
+	m := metrics.New(prometheus.NewRegistry(), "test")
 	fsm := consensus.NewFSM(m, zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
@@ -49,11 +48,11 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	cfg.Raft.ApplyTimeout = time.Second
 	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
 	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
-	s := NewScheduler(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s := New(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
 	s.takeLeadership(context.Background())
 
 	for _, id := range []string{"worker-1", "worker-2"} {
-		require.NoError(t, s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
+		require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
 	}
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, s.applier.SubmitJob(j))
@@ -77,7 +76,7 @@ func reassign(t *testing.T, s *Scheduler, id string) {
 
 func status(t *testing.T, fsm *consensus.FSM, id string) (job.Status, string) {
 	t.Helper()
-	j, err := fsm.GetJob(id)
+	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	return j.Status, j.AssignedTo
 }

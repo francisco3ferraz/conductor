@@ -6,14 +6,14 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 )
 
 const (
-	MinWorkerCapacity = 1
-	MaxWorkerCapacity = 1000
+	minWorkerCapacity = 1
+	maxWorkerCapacity = 1000
 
 	// silenceCheckInterval is how late past its timeout a silent worker may be removed.
 	silenceCheckInterval = time.Second
@@ -31,11 +31,11 @@ type workerLoad struct {
 }
 
 func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
-	if maxJobs < MinWorkerCapacity {
-		return fmt.Errorf("worker capacity %d is below minimum %d", maxJobs, MinWorkerCapacity)
+	if maxJobs < minWorkerCapacity {
+		return fmt.Errorf("worker capacity %d is below minimum %d", maxJobs, minWorkerCapacity)
 	}
-	if maxJobs > MaxWorkerCapacity {
-		return fmt.Errorf("worker capacity %d exceeds maximum %d", maxJobs, MaxWorkerCapacity)
+	if maxJobs > maxWorkerCapacity {
+		return fmt.Errorf("worker capacity %d exceeds maximum %d", maxJobs, maxWorkerCapacity)
 	}
 
 	// Before the Raft write, so the worker is never listed with the heartbeat
@@ -44,7 +44,7 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 	s.loads[id] = workerLoad{lastHeartbeat: time.Now()}
 	s.loadsMu.Unlock()
 
-	if err := s.applier.RegisterWorker(&storage.WorkerInfo{ID: id, Address: address, MaxConcurrentJobs: maxJobs}); err != nil {
+	if err := s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, Address: address, MaxConcurrentJobs: maxJobs}); err != nil {
 		return err
 	}
 
@@ -94,16 +94,15 @@ func (s *Scheduler) WorkerLoad(workerID string) (activeJobs int, lastHeartbeat t
 	return load.activeJobs, load.lastHeartbeat, ok
 }
 
-// availableWorkers returns the registered workers with a free slot.
-func (s *Scheduler) availableWorkers() []*Worker {
+func (s *Scheduler) availableWorkers() []*candidate {
 	workers := s.fsm.ListWorkers()
 
 	s.loadsMu.Lock()
 	defer s.loadsMu.Unlock()
-	var available []*Worker
+	var available []*candidate
 	for _, w := range workers {
 		if active := s.loads[w.ID].activeJobs; active < w.MaxConcurrentJobs {
-			available = append(available, &Worker{WorkerInfo: w, ActiveJobs: active})
+			available = append(available, &candidate{WorkerInfo: w, activeJobs: active})
 		}
 	}
 	return available

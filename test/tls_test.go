@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/pkg/client"
+	"github.com/francisco3ferraz/conductor/internal/client"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -224,9 +224,9 @@ func (c *testCerts) tlsConfig(withCert bool) *tls.Config {
 }
 
 // clientOptions makes a client dial a master with mTLS; nil dials plaintext.
-func (c *testCerts) clientOptions() []client.ClientOption {
+func (c *testCerts) clientOptions() []client.Option {
 	if c == nil {
 		return nil
 	}
-	return []client.ClientOption{client.WithTLS(c.ca, c.cert, c.key, false)}
+	return []client.Option{client.WithTLS(c.ca, c.cert, c.key, false)}
 }

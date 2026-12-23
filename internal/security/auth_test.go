@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -70,7 +70,7 @@ func callMethod(t *testing.T, auth *AuthManager, token, method string) (handled 
 	if token != "" {
 		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer "+token))
 	}
-	handler := func(context.Context, interface{}) (interface{}, error) {
+	handler := func(context.Context, any) (any, error) {
 		handled = true
 		return nil, nil
 	}

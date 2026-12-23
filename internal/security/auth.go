@@ -1,3 +1,5 @@
+// Package security loads TLS certificates, and issues and checks the tokens that
+// callers of a master present.
 package security
 
 import (
@@ -6,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
@@ -88,7 +90,7 @@ func (am *AuthManager) NodeToken(nodeID string) (string, error) {
 func (am *AuthManager) ValidateToken(tokenString string) (*Claims, error) {
 	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
 
-	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
+	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (any, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
@@ -121,7 +123,7 @@ func (am *AuthManager) parserOptions() []jwt.ParserOption {
 // AuthInterceptor rejects gRPC calls that do not carry a valid token with the
 // role the method needs, except in development mode, where it only logs them.
 func (am *AuthManager) AuthInterceptor() grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		tokens := md.Get("authorization")
 		if len(tokens) == 0 {
@@ -138,7 +140,7 @@ func (am *AuthManager) AuthInterceptor() grpc.UnaryServerInterceptor {
 	}
 }
 
-func (am *AuthManager) reject(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler, code codes.Code, reason string, err error) (interface{}, error) {
+func (am *AuthManager) reject(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler, code codes.Code, reason string, err error) (any, error) {
 	if am.config.DevelopmentMode {
 		am.logger.Debug("DEV MODE: allowing unauthorized request", zap.String("method", info.FullMethod), zap.String("reason", reason), zap.Error(err))
 		return handler(ctx, req)

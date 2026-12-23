@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/api/proto"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -97,7 +96,7 @@ func submitThroughFollower(t *testing.T, masters []*master, leader *master) {
 // workerAddr returns the address of the only worker m knows.
 func workerAddr(t *testing.T, m *master) string {
 	t.Helper()
-	conn, err := grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := dial(m, insecure.NewCredentials())
 	if err != nil {
 		t.Fatal(err)
 	}

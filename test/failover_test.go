@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/francisco3ferraz/conductor/api/proto"
-	"github.com/francisco3ferraz/conductor/pkg/client"
+	"github.com/francisco3ferraz/conductor/internal/client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -314,8 +314,13 @@ func health(m *master) (*proto.GetClusterHealthResponse, error) {
 	return healthWith(m, creds)
 }
 
+// dial skips a DNS lookup that can stall for longer than health waits.
+func dial(m *master, creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
+	return grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(creds), grpc.WithDisableServiceConfig())
+}
+
 func healthWith(m *master, creds credentials.TransportCredentials) (*proto.GetClusterHealthResponse, error) {
-	conn, err := grpc.NewClient(m.grpcAddr, grpc.WithTransportCredentials(creds))
+	conn, err := dial(m, creds)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +397,7 @@ func waitForWorkers(t *testing.T, m *master, want int32, timeout time.Duration) 
 
 func submit(t *testing.T, m *master, jobType string) string {
 	t.Helper()
-	c, err := client.NewClient(m.grpcAddr, m.certs.clientOptions()...)
+	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +414,7 @@ func submit(t *testing.T, m *master, jobType string) string {
 // waitForAssignment returns the worker a job is assigned to once it is.
 func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
 	t.Helper()
-	c, err := client.NewClient(m.grpcAddr, m.certs.clientOptions()...)
+	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +435,7 @@ func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Durat
 
 func waitForTerminal(t *testing.T, m *master, jobID string, timeout time.Duration) *proto.Job {
 	t.Helper()
-	c, err := client.NewClient(m.grpcAddr, m.certs.clientOptions()...)
+	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,17 +6,18 @@ import (
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
-	grpccodes "google.golang.org/grpc/codes"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
-	return func(
-		ctx context.Context,
-		req interface{},
-		info *grpc.UnaryServerInfo,
-		handler grpc.UnaryHandler,
-	) (interface{}, error) {
+// ServerInterceptors logs every call and turns a panic in a handler into an
+// Internal error.
+func ServerInterceptors(logger *zap.Logger) grpc.ServerOption {
+	return grpc.ChainUnaryInterceptor(logCalls(logger), recoverPanics(logger))
+}
+
+func logCalls(logger *zap.Logger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		start := time.Now()
 		resp, err := handler(ctx, req)
 
@@ -35,13 +36,8 @@ func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-func RecoveryInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
-	return func(
-		ctx context.Context,
-		req interface{},
-		info *grpc.UnaryServerInfo,
-		handler grpc.UnaryHandler,
-	) (resp interface{}, err error) {
+func recoverPanics(logger *zap.Logger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Error("Panic recovered in gRPC handler",
@@ -49,19 +45,10 @@ func RecoveryInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 					zap.Any("panic", r),
 					zap.Stack("stack"),
 				)
-				err = status.Errorf(grpccodes.Internal, "internal server error")
+				err = status.Errorf(codes.Internal, "internal server error")
 			}
 		}()
 
 		return handler(ctx, req)
-	}
-}
-
-func GetServerInterceptors(logger *zap.Logger) []grpc.ServerOption {
-	return []grpc.ServerOption{
-		grpc.ChainUnaryInterceptor(
-			LoggingInterceptor(logger),
-			RecoveryInterceptor(logger),
-		),
 	}
 }

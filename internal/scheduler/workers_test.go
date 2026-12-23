@@ -8,7 +8,7 @@ import (
 
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/rpc"
+	"github.com/francisco3ferraz/conductor/internal/master"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,10 +76,10 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	srv := grpc.NewServer()
-	proto.RegisterMasterServiceServer(srv, rpc.NewMasterServer(s.raftNode, fsm, s, s.cfg, insecure.NewCredentials(), zap.NewNop()))
+	proto.RegisterMasterServiceServer(srv, master.NewServer(s.raftNode, fsm, s, s.cfg, insecure.NewCredentials(), zap.NewNop()))
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
-	client, err := rpc.NewWorkerClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
+	client, err := worker.NewClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	queue := worker.NewJobQueue(worker.NewExecutor("worker-1", zap.NewNop()), client, 1, zap.NewNop())
@@ -99,9 +99,9 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	go client.StartHeartbeat(ctx, 10*time.Millisecond, queue)
 
 	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
-	_, err = fsm.GetWorker("worker-1")
+	_, err = fsm.Worker("worker-1")
 	assert.NoError(t, err, "registered again")
-	got, err := fsm.GetJob(j.ID)
+	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
 	assert.Equal(t, 1, got.RetryCount, "only the removal counts as a failure")
@@ -117,7 +117,7 @@ func TestFullWorkerIsNotAvailable(t *testing.T) {
 
 	require.Len(t, available, 1)
 	assert.Equal(t, "worker-2", available[0].ID)
-	assert.Equal(t, 9, available[0].ActiveJobs)
+	assert.Equal(t, 9, available[0].activeJobs)
 }
 
 func TestWorkerLoadIsKnownOnlyToTheLeader(t *testing.T) {

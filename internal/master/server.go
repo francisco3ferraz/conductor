@@ -1,4 +1,5 @@
-package rpc
+// Package master serves the gRPC API that clients and workers call.
+package master
 
 import (
 	"cmp"
@@ -10,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
+	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/hashicorp/raft"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -28,32 +29,32 @@ type Scheduler interface {
 	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
 	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
 	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
-	GetWorkerCount() int
-	GetPendingJobCount() int
+	WorkerCount() int
+	PendingJobCount() int
 }
 
 // workerStatusActive is the only status: a worker that goes silent is removed.
 const workerStatusActive = "active"
 
-type MasterServer struct {
+type Server struct {
 	proto.UnimplementedMasterServiceServer
 	raftNode    *consensus.RaftNode
 	fsm         *consensus.FSM
-	applier     *consensus.ApplyCommand
+	applier     *consensus.Applier
 	scheduler   Scheduler
-	masterConns *ConnPool
+	masterConns *rpc.ConnPool
 	cfg         *config.Config
 	logger      *zap.Logger
 }
 
-// NewMasterServer uses peerCreds for the calls it forwards to the leader.
-func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler Scheduler, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
-	return &MasterServer{
+// NewServer uses peerCreds for the calls it forwards to the leader.
+func NewServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler Scheduler, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *Server {
+	return &Server{
 		raftNode:    raftNode,
 		fsm:         fsm,
-		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		applier:     consensus.NewApplier(raftNode, cfg.Raft.ApplyTimeout),
 		scheduler:   scheduler,
-		masterConns: NewConnPool(peerCreds),
+		masterConns: rpc.NewConnPool(peerCreds),
 		cfg:         cfg,
 		logger:      logger,
 	}
@@ -61,11 +62,11 @@ func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, scheduler
 
 // leaderGRPCAddr returns the gRPC address the current leader announced, or ""
 // if it has not announced one yet.
-func (s *MasterServer) leaderGRPCAddr() string {
+func (s *Server) leaderGRPCAddr() string {
 	return s.fsm.LeaderGRPCAddr(s.raftNode.LeaderID())
 }
 
-func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
+func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.SubmitJob)
 	}
@@ -75,10 +76,10 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	if s.scheduler.GetWorkerCount() == 0 {
+	if s.scheduler.WorkerCount() == 0 {
 		return nil, status.Error(codes.Unavailable, "no workers available")
 	}
-	pending, limit := s.scheduler.GetPendingJobCount(), s.cfg.Scheduler.MaxPendingJobs
+	pending, limit := s.scheduler.PendingJobCount(), s.cfg.Scheduler.MaxPendingJobs
 	if limit > 0 && pending >= limit {
 		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit reached (%d/%d)", pending, limit)
 	}
@@ -111,7 +112,7 @@ func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobReques
 // commit is Unavailable, which tells clients and workers to try again.
 func applyError(err error) error {
 	switch {
-	case errors.Is(err, storage.ErrNotFound):
+	case errors.Is(err, consensus.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, consensus.ErrRejected):
 		return status.Error(codes.FailedPrecondition, err.Error())
@@ -123,7 +124,7 @@ func applyError(err error) error {
 // catchUp waits until the FSM has applied every write made before this call, so
 // a client that reads after writing sees its write. It fails on a leader that
 // has lost its majority, whose state may be out of date.
-func (s *MasterServer) catchUp(ctx context.Context) error {
+func (s *Server) catchUp(ctx context.Context) error {
 	timeout := s.cfg.Raft.BarrierTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(deadline))
@@ -137,7 +138,7 @@ func (s *MasterServer) catchUp(ctx context.Context) error {
 	return nil
 }
 
-func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
+func (s *Server) GetJobStatus(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.GetJobStatus)
 	}
@@ -145,7 +146,7 @@ func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatus
 		return nil, err
 	}
 
-	j, err := s.fsm.GetJob(req.JobId)
+	j, err := s.fsm.Job(req.JobId)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
 	}
@@ -166,7 +167,7 @@ func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatus
 	}, nil
 }
 
-func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
+func (s *Server) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.ListJobs)
 	}
@@ -209,7 +210,7 @@ func jobPage(jobs []*job.Job, limit, offset int32) ([]*proto.Job, error) {
 	return page, nil
 }
 
-func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
+func (s *Server) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.CancelJob)
 	}
@@ -222,7 +223,7 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 		return nil, applyError(err)
 	}
 
-	j, err := s.fsm.GetJob(req.JobId)
+	j, err := s.fsm.Job(req.JobId)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
 	}
@@ -243,7 +244,7 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 	}, nil
 }
 
-func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRequest) (*proto.JoinClusterResponse, error) {
+func (s *Server) JoinCluster(ctx context.Context, req *proto.JoinClusterRequest) (*proto.JoinClusterResponse, error) {
 	if !s.raftNode.IsLeader() {
 		leader := s.raftNode.Leader()
 		return &proto.JoinClusterResponse{
@@ -274,7 +275,7 @@ func (s *MasterServer) JoinCluster(ctx context.Context, req *proto.JoinClusterRe
 	}, nil
 }
 
-func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
+func (s *Server) RegisterWorker(ctx context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.RegisterWorkerResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
@@ -301,7 +302,7 @@ func (s *MasterServer) RegisterWorker(ctx context.Context, req *proto.RegisterWo
 	}, nil
 }
 
-func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
+func (s *Server) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.HeartbeatResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
@@ -312,7 +313,7 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 
 	// An acknowledged heartbeat tells the worker it can be given jobs, so one
 	// that was removed must hear that it has to register again.
-	if _, err := s.fsm.GetWorker(req.WorkerId); err != nil {
+	if _, err := s.fsm.Worker(req.WorkerId); err != nil {
 		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
 	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)
@@ -323,7 +324,7 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 	}, nil
 }
 
-func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
+func (s *Server) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
@@ -366,7 +367,7 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 
 // Shutdown closes the connections to other masters. It does not stop the gRPC
 // server this service is registered on.
-func (s *MasterServer) Shutdown() error {
+func (s *Server) Shutdown() error {
 	s.logger.Info("Shutting down master server")
 
 	if err := s.masterConns.Close(); err != nil {
@@ -404,7 +405,7 @@ func jobToProto(j *job.Job) *proto.Job {
 	return pbJob
 }
 
-func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
+func (s *Server) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.ListDLQ)
 	}
@@ -425,7 +426,7 @@ func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (
 	return &proto.ListDLQResponse{Jobs: page, Total: int32(len(jobs))}, nil
 }
 
-func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQRequest) (*proto.RetryFromDLQResponse, error) {
+func (s *Server) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQRequest) (*proto.RetryFromDLQResponse, error) {
 	if !s.raftNode.IsLeader() {
 		return forward(ctx, s, req, proto.MasterServiceClient.RetryFromDLQ)
 	}
@@ -444,7 +445,7 @@ func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQ
 
 // GetClusterHealth is not forwarded: each master describes the cluster as it
 // sees it.
-func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
+func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
 	isLeader := s.raftNode.IsLeader()
 	leaderID := s.raftNode.LeaderID()
 	leaderAddr := s.leaderGRPCAddr()
@@ -493,7 +494,7 @@ func (s *MasterServer) GetClusterHealth(ctx context.Context, req *proto.GetClust
 
 // ListWorkers returns the registered workers. Any master can answer, but only
 // the leader fills in active_jobs and last_heartbeat.
-func (s *MasterServer) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest) (*proto.ListWorkersResponse, error) {
+func (s *Server) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest) (*proto.ListWorkersResponse, error) {
 	var protoWorkers []*proto.WorkerInfo
 	if req.StatusFilter == "" || req.StatusFilter == workerStatusActive {
 		for _, w := range s.fsm.ListWorkers() {

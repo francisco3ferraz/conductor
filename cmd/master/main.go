@@ -1,9 +1,11 @@
+// Command master runs one master node: it takes part in the Raft cluster, serves
+// the gRPC API and, while it is the leader, schedules jobs on the workers.
 package main
 
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,16 +17,18 @@ import (
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
+	"github.com/francisco3ferraz/conductor/internal/master"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/scheduler"
 	"github.com/francisco3ferraz/conductor/internal/security"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
-
-	"go.uber.org/zap"
 )
 
 func main() {
@@ -44,8 +48,13 @@ func main() {
 	}
 	defer logger.Sync()
 
-	ctx := context.Background()
+	if err := run(cfg, logger); err != nil {
+		logger.Fatal("Master node failed", zap.Error(err))
+	}
+}
 
+// run returns once the node has been told to stop and has shut down.
+func run(cfg *config.Config, logger *zap.Logger) error {
 	logger.Info("Starting master node",
 		zap.String("node_id", cfg.Cluster.NodeID),
 		zap.String("bind_addr", cfg.Cluster.BindAddr),
@@ -53,31 +62,161 @@ func main() {
 		zap.String("profile", string(cfg.Profile)),
 	)
 
-	m := metrics.NewMetrics("conductor")
-	logger.Info("Prometheus metrics initialized")
+	authManager := security.NewAuthManager(&security.JWTConfig{
+		SecretKey:       cfg.Security.JWT.SecretKey,
+		Issuer:          cfg.Security.JWT.Issuer,
+		Audience:        cfg.Security.JWT.Audience,
+		SkipExpiry:      cfg.Security.JWT.SkipExpiry,
+		DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
+	}, logger)
+	grpcOpts := []grpc.ServerOption{
+		rpc.ServerInterceptors(logger),
+		grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()),
+	}
 
-	fsm := consensus.NewFSM(m, logger)
-
-	var tlsConfigForRaft *tls.Config
-	if cfg.Security.RaftTLS.Enabled {
-		raftTLS := security.NewCertManager(&security.TLSConfig{
-			CertFile:     cfg.Security.RaftTLS.CertFile,
-			KeyFile:      cfg.Security.RaftTLS.KeyFile,
-			CAFile:       cfg.Security.RaftTLS.CAFile,
-			SkipVerify:   cfg.Security.RaftTLS.SkipVerify,
-			AutoGenerate: cfg.Security.RaftTLS.AutoGenerate,
-		}, logger)
-		tlsConfigForRaft, err = raftTLS.LoadRaftTLSConfig()
+	// peerCreds secure every call this master makes to other nodes: joining,
+	// forwarding to the leader, and pushing jobs to workers.
+	peerCreds := insecure.NewCredentials()
+	if cfg.Security.TLS.Enabled {
+		certManager := security.NewCertManager(cfg.Security.TLS, logger)
+		var err error
+		if peerCreds, err = certManager.LoadOrGenerateClientTLS(); err != nil {
+			return fmt.Errorf("failed to load TLS client credentials: %w", err)
+		}
+		serverCreds, err := certManager.LoadOrGenerateServerTLS()
 		if err != nil {
-			logger.Fatal("Failed to load Raft TLS config", zap.Error(err))
+			return fmt.Errorf("failed to load TLS server credentials: %w", err)
+		}
+		grpcOpts = append(grpcOpts, grpc.Creds(serverCreds))
+		logger.Info("gRPC mTLS enabled")
+	} else {
+		logger.Warn("gRPC TLS DISABLED - NOT FOR PRODUCTION")
+	}
+
+	raftConfig, err := newRaftConfig(cfg, logger)
+	if err != nil {
+		return err
+	}
+	m := metrics.New(prometheus.DefaultRegisterer, "conductor")
+	fsm := consensus.NewFSM(m, logger)
+	raftNode, err := consensus.NewRaftNode(raftConfig, fsm, logger)
+	if err != nil {
+		return fmt.Errorf("failed to create Raft node: %w", err)
+	}
+	defer raftNode.Shutdown()
+	m.ObserveCluster(fsm.JobCounts, raftNode.IsLeader)
+	logger.Info("Raft node initialized",
+		zap.String("node_id", raftConfig.NodeID),
+		zap.String("bind_addr", raftConfig.BindAddr),
+		zap.String("advertise_addr", raftConfig.AdvertiseAddr),
+		zap.Bool("bootstrap", raftConfig.Bootstrap),
+	)
+
+	isMember, err := raftNode.IsMember()
+	if err != nil {
+		return fmt.Errorf("failed to read cluster membership: %w", err)
+	}
+	// A restarted member must not join again: the node at the join address may
+	// be down or no longer the leader, and the join would fail.
+	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" && !isMember {
+		if err := joinCluster(raftConfig, authManager, peerCreds, logger); err != nil {
+			return err
+		}
+	}
+
+	// Not fatal: after a full restart the leader may need a node that is not up yet.
+	if err := raftNode.WaitForLeader(30 * time.Second); err != nil {
+		logger.Warn("No leader elected yet", zap.Error(err))
+	} else {
+		logger.Info("Leader elected", zap.String("leader", raftNode.Leader()))
+	}
+
+	sched := scheduler.New(raftNode, fsm, cfg, peerCreds, m, logger)
+	grpcServer := grpc.NewServer(grpcOpts...)
+	masterSvc := master.NewServer(raftNode, fsm, sched, cfg, peerCreds, logger)
+	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
+
+	metricsServer := &http.Server{
+		Addr:    fmt.Sprintf(":%d", cfg.Metrics.Port),
+		Handler: promhttp.Handler(),
+	}
+	go func() {
+		logger.Info("Starting Prometheus metrics server", zap.String("addr", metricsServer.Addr))
+		if err := metricsServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("Metrics server error", zap.Error(err))
+		}
+	}()
+
+	grpcListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPC.MasterPort))
+	if err != nil {
+		return fmt.Errorf("failed to create gRPC listener: %w", err)
+	}
+	go func() {
+		logger.Info("Starting gRPC server", zap.Stringer("addr", grpcListener.Addr()))
+		if err := grpcServer.Serve(grpcListener); err != nil {
+			logger.Error("gRPC server error", zap.Error(err))
+		}
+	}()
+
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	defer schedCancel()
+	go sched.Start(schedCtx)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", healthHandler(logger))
+	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
+	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
+	httpServer := &http.Server{
+		Addr:    fmt.Sprintf(":%d", cfg.Cluster.HTTPPort),
+		Handler: mux,
+	}
+	go func() {
+		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
+		if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("HTTP server error", zap.Error(err))
+		}
+	}()
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	logger.Info("Master node is running. Press Ctrl+C to stop.")
+	<-sigChan
+	logger.Info("Shutting down master node...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	sched.Stop()
+	if err := masterSvc.Shutdown(); err != nil {
+		logger.Error("Master service shutdown error", zap.Error(err))
+	}
+	grpcServer.GracefulStop()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP server shutdown error", zap.Error(err))
+	}
+	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("Metrics server shutdown error", zap.Error(err))
+	}
+
+	logger.Info("Master node stopped")
+	return nil
+}
+
+func newRaftConfig(cfg *config.Config, logger *zap.Logger) (*consensus.Config, error) {
+	var tlsConfig *tls.Config
+	if cfg.Security.RaftTLS.Enabled {
+		var err error
+		tlsConfig, err = security.NewCertManager(cfg.Security.RaftTLS, logger).LoadRaftTLSConfig()
+		if err != nil {
+			return nil, fmt.Errorf("failed to load Raft TLS config: %w", err)
 		}
 	}
 
 	_, raftPort, err := net.SplitHostPort(cfg.Cluster.BindAddr)
 	if err != nil {
-		logger.Fatal("Invalid Raft bind address", zap.Error(err))
+		return nil, fmt.Errorf("invalid Raft bind address: %w", err)
 	}
-	raftConfig := &consensus.Config{
+	return &consensus.Config{
 		NodeID:            cfg.Cluster.NodeID,
 		BindAddr:          cfg.Cluster.BindAddr,
 		AdvertiseAddr:     net.JoinHostPort(cfg.Cluster.AdvertiseHost, raftPort),
@@ -88,275 +227,37 @@ func main() {
 		ElectionTimeout:   cfg.Raft.ElectionTimeout,
 		SnapshotInterval:  cfg.Raft.SnapshotInterval,
 		SnapshotThreshold: cfg.Raft.SnapshotThreshold,
-		TLSConfig:         tlsConfigForRaft,
-	}
+		TLSConfig:         tlsConfig,
+	}, nil
+}
 
-	authManager := security.NewAuthManager(&security.JWTConfig{
-		SecretKey:       cfg.Security.JWT.SecretKey,
-		Issuer:          cfg.Security.JWT.Issuer,
-		Audience:        cfg.Security.JWT.Audience,
-		SkipExpiry:      cfg.Security.JWT.SkipExpiry,
-		DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
-	}, logger)
+// joinCluster asks the leader at the join address to add this node.
+func joinCluster(raftConfig *consensus.Config, authManager *security.AuthManager, creds credentials.TransportCredentials, logger *zap.Logger) error {
+	logger.Info("Joining existing cluster", zap.String("join_addr", raftConfig.JoinAddr))
 
-	tlsConfig := &security.TLSConfig{
-		CertFile:     cfg.Security.TLS.CertFile,
-		KeyFile:      cfg.Security.TLS.KeyFile,
-		CAFile:       cfg.Security.TLS.CAFile,
-		ServerName:   cfg.Security.TLS.ServerName,
-		SkipVerify:   cfg.Security.TLS.SkipVerify,
-		AutoGenerate: cfg.Security.TLS.AutoGenerate,
-	}
-	certManager := security.NewCertManager(tlsConfig, logger)
-
-	// peerCreds secure every call this master makes to other nodes: joining,
-	// forwarding to the leader, and pushing jobs to workers.
-	peerCreds := insecure.NewCredentials()
-	if cfg.Security.TLS.Enabled {
-		peerCreds, err = certManager.LoadOrGenerateClientTLS()
-		if err != nil {
-			logger.Fatal("Failed to load TLS client credentials", zap.Error(err))
-		}
-	}
-
-	raftNode, err := consensus.NewRaftNode(raftConfig, fsm, logger)
+	conns := rpc.NewConnPool(creds)
+	defer conns.Close()
+	conn, err := conns.Get(raftConfig.JoinAddr)
 	if err != nil {
-		logger.Fatal("Failed to create Raft node", zap.Error(err))
+		return fmt.Errorf("failed to connect to cluster: %w", err)
 	}
-	defer raftNode.Shutdown()
-	m.ObserveCluster(fsm.JobCounts, raftNode.IsLeader)
 
-	logger.Info("Raft node initialized",
-		zap.String("node_id", raftConfig.NodeID),
-		zap.String("bind_addr", raftConfig.BindAddr),
-		zap.String("advertise_addr", raftConfig.AdvertiseAddr),
-		zap.Bool("bootstrap", raftConfig.Bootstrap),
-	)
-
-	isMember, err := raftNode.IsMember()
+	token, err := authManager.NodeToken(raftConfig.NodeID)
 	if err != nil {
-		logger.Fatal("Failed to read cluster membership", zap.Error(err))
+		return fmt.Errorf("failed to generate token for join: %w", err)
 	}
-	// A restarted member must not join again: the node at the join address may
-	// be down or no longer the leader, and the join would fail.
-	if !cfg.Cluster.Bootstrap && cfg.Cluster.JoinAddr != "" && !isMember {
-		logger.Info("Joining existing cluster",
-			zap.String("join_addr", cfg.Cluster.JoinAddr),
-		)
-
-		conns := rpc.NewConnPool(peerCreds)
-		defer conns.Close()
-		conn, err := conns.Get(cfg.Cluster.JoinAddr)
-		if err != nil {
-			logger.Fatal("Failed to connect to cluster", zap.Error(err))
-		}
-
-		client := proto.NewMasterServiceClient(conn)
-
-		token, err := authManager.NodeToken(cfg.Cluster.NodeID)
-		if err != nil {
-			logger.Fatal("Failed to generate token for join", zap.Error(err))
-		}
-
-		md := metadata.Pairs("authorization", "Bearer "+token)
-		authCtx := metadata.NewOutgoingContext(ctx, md)
-
-		resp, err := client.JoinCluster(authCtx, &proto.JoinClusterRequest{
-			NodeId:  cfg.Cluster.NodeID,
-			Address: raftConfig.AdvertiseAddr,
-		})
-		if err != nil {
-			logger.Fatal("Failed to join cluster", zap.Error(err))
-		}
-
-		if !resp.Success {
-			logger.Fatal("Join rejected", zap.String("message", resp.Message))
-		}
-
-		logger.Info("Successfully joined cluster",
-			zap.String("leader", resp.Leader),
-		)
-	}
-
-	// Not fatal: after a full restart the leader may need a node that is not up yet.
-	if err := raftNode.WaitForLeader(30 * time.Second); err != nil {
-		logger.Warn("No leader elected yet", zap.Error(err))
-	} else {
-		logger.Info("Leader elected", zap.String("leader", raftNode.Leader()))
-	}
-
-	grpcOpts := rpc.GetServerInterceptors(logger)
-
-	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()))
-
-	if cfg.Security.TLS.Enabled {
-		creds, err := certManager.LoadOrGenerateServerTLS()
-		if err != nil {
-			logger.Fatal("Failed to load TLS credentials", zap.Error(err))
-		}
-		grpcOpts = append(grpcOpts, grpc.Creds(creds))
-		logger.Info("gRPC mTLS enabled")
-	} else {
-		logger.Warn("gRPC TLS DISABLED - NOT FOR PRODUCTION")
-	}
-
-	sched := scheduler.NewScheduler(raftNode, fsm, cfg, peerCreds, m, logger)
-
-	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
-
-	grpcServer := grpc.NewServer(grpcOpts...)
-	masterSvc := rpc.NewMasterServer(raftNode, fsm, sched, cfg, peerCreds, logger)
-	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
-
-	metricsAddr := fmt.Sprintf(":%d", cfg.Metrics.Port)
-	metricsServer := &http.Server{
-		Addr:    metricsAddr,
-		Handler: promhttp.Handler(),
-	}
-
-	go func() {
-		logger.Info("Starting Prometheus metrics server", zap.String("addr", metricsAddr))
-		if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("Metrics server error", zap.Error(err))
-		}
-	}()
-
-	grpcAddr := fmt.Sprintf(":%d", cfg.GRPC.MasterPort)
-	grpcListener, err := net.Listen("tcp", grpcAddr)
+	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+token)
+	resp, err := proto.NewMasterServiceClient(conn).JoinCluster(ctx, &proto.JoinClusterRequest{
+		NodeId:  raftConfig.NodeID,
+		Address: raftConfig.AdvertiseAddr,
+	})
 	if err != nil {
-		logger.Fatal("Failed to create gRPC listener", zap.Error(err))
+		return fmt.Errorf("failed to join cluster: %w", err)
+	}
+	if !resp.Success {
+		return fmt.Errorf("join rejected: %s", resp.Message)
 	}
 
-	go func() {
-		logger.Info("Starting gRPC server", zap.String("addr", grpcAddr))
-		if err := grpcServer.Serve(grpcListener); err != nil {
-			logger.Error("gRPC server error", zap.Error(err))
-		}
-	}()
-
-	schedCtx, schedCancel := context.WithCancel(ctx)
-	defer schedCancel()
-
-	go sched.Start(schedCtx)
-
-	logger.Info("Scheduler started")
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", healthHandler(logger))
-	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
-	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
-
-	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", cfg.Cluster.HTTPPort),
-		Handler: mux,
-	}
-
-	go func() {
-		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("HTTP server error", zap.Error(err))
-		}
-	}()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	logger.Info("Master node is running. Press Ctrl+C to stop.")
-	<-sigChan
-
-	logger.Info("Shutting down master node...")
-
-	shutdownCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	sched.Stop()
-
-	if err := masterSvc.Shutdown(); err != nil {
-		logger.Error("Master service shutdown error", zap.Error(err))
-	}
-
-	grpcServer.GracefulStop()
-
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		logger.Error("HTTP server shutdown error", zap.Error(err))
-	}
-	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
-		logger.Error("Metrics server shutdown error", zap.Error(err))
-	}
-
-	logger.Info("Master node stopped")
-}
-
-func healthHandler(logger *zap.Logger) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte("OK")); err != nil {
-			logger.Error("Failed to write health response", zap.Error(err))
-		}
-	}
-}
-
-// readyHandler reports ready once this node knows a Raft leader: without one
-// it can neither apply writes nor forward them.
-func readyHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if raftNode.Leader() == "" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			if _, writeErr := w.Write([]byte("NOT READY")); writeErr != nil {
-				logger.Error("Failed to write not ready response", zap.Error(writeErr))
-			}
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte("READY")); err != nil {
-			logger.Error("Failed to write ready response", zap.Error(err))
-		}
-	}
-}
-
-func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		status := map[string]interface{}{
-			"state":  raftNode.State().String(),
-			"leader": raftNode.Leader(),
-		}
-
-		config, err := raftNode.GetConfiguration()
-		if err != nil {
-			logger.Error("Failed to get Raft configuration", zap.Error(err))
-			status["error"] = err.Error()
-		} else {
-			servers := make([]map[string]string, 0, len(config.Servers))
-			for _, server := range config.Servers {
-				servers = append(servers, map[string]string{
-					"id":       string(server.ID),
-					"address":  string(server.Address),
-					"suffrage": server.Suffrage.String(),
-				})
-			}
-			status["servers"] = servers
-		}
-
-		stats := raftNode.Stats()
-		status["stats"] = stats
-
-		if err := json.NewEncoder(w).Encode(status); err != nil {
-			logger.Error("Failed to encode cluster status", zap.Error(err))
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	}
-}
-
-func getSchedulingPolicy(policyName string) scheduler.SchedulingPolicy {
-	switch policyName {
-	case "round-robin":
-		return scheduler.NewRoundRobinPolicy()
-	case "least-loaded":
-		return scheduler.NewLeastLoadedPolicy()
-	default:
-		panic(fmt.Sprintf("unknown scheduling policy %q passed validation", policyName))
-	}
+	logger.Info("Successfully joined cluster", zap.String("leader", resp.Leader))
+	return nil
 }

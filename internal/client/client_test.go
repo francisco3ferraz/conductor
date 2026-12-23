@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -80,7 +80,7 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -108,7 +108,7 @@ func TestClient_SubmitJob_Failure(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -128,7 +128,7 @@ func TestClient_SubmitJob_RPCError(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -144,7 +144,7 @@ func TestClient_GetJobStatus(t *testing.T) {
 	mock := &MockMasterServer{}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -166,7 +166,7 @@ func TestClient_GetJobStatus_NotFound(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -188,7 +188,7 @@ func TestClient_ListJobs(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -212,7 +212,7 @@ func TestClient_ListJobs_Error(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -234,7 +234,7 @@ func TestClient_CancelJob(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -256,7 +256,7 @@ func TestClient_CancelJob_Failure(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -275,7 +275,7 @@ func TestClient_CancelJob_RPCError(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -305,7 +305,7 @@ func TestClient_WaitForJobCompletion_Completed(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -332,7 +332,7 @@ func TestClient_WaitForJobCompletion_Failed(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -357,7 +357,7 @@ func TestClient_WaitForJobCompletion_Cancelled(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -382,7 +382,7 @@ func TestClient_WaitForJobCompletion_ContextCancelled(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -407,7 +407,7 @@ func TestClient_WaitForJobCompletion_SurvivesAnElection(t *testing.T) {
 			return &proto.GetJobStatusResponse{Job: &proto.Job{Id: req.JobId, Status: "completed"}}, nil
 		},
 	}
-	client, err := NewClient(startMockServer(t, mock))
+	client, err := New(startMockServer(t, mock))
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -425,7 +425,7 @@ func TestClient_WaitForJobCompletion_GetStatusError(t *testing.T) {
 	}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -441,7 +441,7 @@ func TestClient_Close(t *testing.T) {
 	mock := &MockMasterServer{}
 	addr := startMockServer(t, mock)
 
-	client, err := NewClient(addr)
+	client, err := New(addr)
 	require.NoError(t, err)
 
 	err = client.Close()

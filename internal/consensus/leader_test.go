@@ -1,11 +1,10 @@
-package consensus_test
+package consensus
 
 import (
 	"bytes"
 	"encoding/json"
 	"testing"
 
-	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,16 +13,16 @@ import (
 	"go.uber.org/zap"
 )
 
-func newFSM() *consensus.FSM {
-	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	return consensus.NewFSM(m, zap.NewNop())
+func newFSM() *FSM {
+	m := metrics.New(prometheus.NewRegistry(), "test")
+	return NewFSM(m, zap.NewNop())
 }
 
-func applySetLeader(t *testing.T, fsm *consensus.FSM, nodeID, grpcAddr string) {
+func applySetLeader(t *testing.T, fsm *FSM, nodeID, grpcAddr string) {
 	t.Helper()
-	payload, err := json.Marshal(consensus.SetLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
+	payload, err := json.Marshal(setLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
 	require.NoError(t, err)
-	data, err := json.Marshal(consensus.Command{Type: consensus.CommandSetLeader, Payload: payload})
+	data, err := json.Marshal(command{Type: commandSetLeader, Payload: payload})
 	require.NoError(t, err)
 	require.Nil(t, fsm.Apply(&raft.Log{Data: data}))
 }
@@ -46,12 +45,12 @@ func TestSnapshotKeepsLeaderGRPCAddr(t *testing.T) {
 	fsm1 := newFSM()
 	applySetLeader(t, fsm1, "master-1", "localhost:9000")
 
-	snapshot, err := fsm1.CreateSnapshot()
+	snapshot, err := fsm1.Snapshot()
 	require.NoError(t, err)
 	sink := &mockSnapshotSink{buf: &bytes.Buffer{}}
 	require.NoError(t, snapshot.Persist(sink))
 
 	fsm2 := newFSM()
-	require.NoError(t, fsm2.RestoreFromSnapshot(&mockReadCloser{Reader: bytes.NewReader(sink.buf.Bytes())}))
+	require.NoError(t, fsm2.Restore(&mockReadCloser{Reader: bytes.NewReader(sink.buf.Bytes())}))
 	assert.Equal(t, "localhost:9000", fsm2.LeaderGRPCAddr("master-1"))
 }

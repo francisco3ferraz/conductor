@@ -1,31 +1,30 @@
-package rpc
+package worker
 
 import (
 	"context"
 	"fmt"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-type WorkerServer struct {
+type Server struct {
 	proto.UnimplementedWorkerServiceServer
-	jobQueue *worker.JobQueue
+	jobQueue *JobQueue
 	logger   *zap.Logger
 }
 
-func NewWorkerServer(jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServer {
-	return &WorkerServer{
+func NewServer(jobQueue *JobQueue, logger *zap.Logger) *Server {
+	return &Server{
 		jobQueue: jobQueue,
 		logger:   logger,
 	}
 }
 
-func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
+func (w *Server) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
 	w.logger.Info("Received job assignment",
 		zap.String("job_id", req.Job.Id),
 		zap.Int64("attempt", req.Job.Attempt),
@@ -49,7 +48,7 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 	}, nil
 }
 
-func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJobRequest) (*proto.WorkerCancelJobResponse, error) {
+func (w *Server) CancelJob(ctx context.Context, req *proto.WorkerCancelJobRequest) (*proto.WorkerCancelJobResponse, error) {
 	w.logger.Info("Received job cancellation request",
 		zap.String("job_id", req.JobId),
 		zap.Int64("attempt", req.Attempt),
