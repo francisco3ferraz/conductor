@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -82,11 +81,6 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 	defer rc.Close()
 
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return err
-	}
-
 	var snapshot struct {
 		Jobs            map[string]*job.Job            `json:"jobs"`
 		Workers         map[string]*storage.WorkerInfo `json:"workers"`
@@ -94,32 +88,9 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 		Leader          SetLeaderPayload               `json:"leader"`
 	}
 
-	gzReader, err := gzip.NewReader(bytes.NewReader(data))
+	gzReader, err := gzip.NewReader(rc)
 	if err != nil {
-		f.logger.Warn("Failed to create gzip reader, trying uncompressed restore", zap.Error(err))
-
-		if err := json.Unmarshal(data, &snapshot); err != nil {
-			return err
-		}
-
-		f.mu.Lock()
-		defer f.mu.Unlock()
-
-		dlq, err := dlqOf(snapshot.Jobs, snapshot.DeadLetterQueue)
-		if err != nil {
-			return err
-		}
-		f.jobs = snapshot.Jobs
-		f.workers = snapshot.Workers
-		f.leader = snapshot.Leader
-		f.deadLetterQueue = dlq
-
-		f.logger.Info("Restored from uncompressed snapshot",
-			zap.Int("jobs", len(f.jobs)),
-			zap.Int("workers", len(f.workers)),
-			zap.Int("dlq_jobs", len(f.deadLetterQueue)))
-
-		return nil
+		return err
 	}
 	defer gzReader.Close()
 
@@ -139,7 +110,7 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 	f.leader = snapshot.Leader
 	f.deadLetterQueue = dlq
 
-	f.logger.Info("Restored from compressed snapshot",
+	f.logger.Info("Restored from snapshot",
 		zap.Int("jobs", len(f.jobs)),
 		zap.Int("workers", len(f.workers)),
 		zap.Int("dlq_jobs", len(f.deadLetterQueue)))

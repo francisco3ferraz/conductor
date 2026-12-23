@@ -2,6 +2,7 @@ package consensus_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"testing"
 	"time"
 
@@ -35,6 +36,16 @@ func TestSnapshotRestoresJobsAndWorkers(t *testing.T) {
 	assert.ElementsMatch(t, fsm.ListJobs(), restored.ListJobs())
 	assert.ElementsMatch(t, fsm.ListWorkers(), restored.ListWorkers())
 	assert.Equal(t, fsm.ListDLQJobs(), restored.ListDLQJobs())
+}
+
+func TestRestoreRejectsUncompressedSnapshot(t *testing.T) {
+	fsm := newFSM()
+	id := assignedJob(t, fsm)
+
+	assert.ErrorIs(t, fsm.RestoreFromSnapshot(&mockReadCloser{Reader: bytes.NewReader([]byte(`{"jobs":{},"workers":{}}`))}), gzip.ErrHeader)
+
+	_, err := fsm.GetJob(id)
+	assert.NoError(t, err, "the state must be left as it was")
 }
 
 type mockSnapshotSink struct {
