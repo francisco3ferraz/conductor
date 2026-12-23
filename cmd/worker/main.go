@@ -109,14 +109,6 @@ func main() {
 	}
 	defer workerClient.Close()
 
-	// Create worker manager
-	mgr := worker.NewManager(
-		cfg.Worker.WorkerID,
-		exec,
-		nil, // heartbeat is managed by workerClient
-		logger,
-	)
-
 	// Register with the leader, waiting long enough for an election to finish
 	regCtx, regCancel := context.WithTimeout(ctx, 30*time.Second)
 	if err := workerClient.Register(regCtx); err != nil {
@@ -134,12 +126,6 @@ func main() {
 	defer heartbeatCancel()
 
 	go workerClient.StartHeartbeat(heartbeatCtx, cfg.Worker.HeartbeatInterval, jobQueue.HeldJobIDs, jobQueue.RunningJobIDs)
-
-	// Start worker manager
-	if err := mgr.Start(heartbeatCtx); err != nil {
-		logger.Fatal("Failed to start worker manager", zap.Error(err))
-	}
-	defer mgr.Stop()
 
 	// Create gRPC server with interceptors
 	interceptors := []grpc.UnaryServerInterceptor{
@@ -207,10 +193,6 @@ func main() {
 	}
 	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", shutdownDelay))
 	time.Sleep(shutdownDelay)
-
-	// Stop worker manager (will finish current jobs gracefully)
-	mgr.Stop()
-	logger.Info("Worker manager stopped")
 
 	// Stop HTTP server
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {

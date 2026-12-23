@@ -16,7 +16,6 @@ type HeartbeatSender struct {
 	heldJobs    func() []string
 	runningJobs func() []string
 	logger      *zap.Logger
-	stopCh      chan struct{}
 }
 
 // NewHeartbeatSender creates a new heartbeat sender. heartbeat delivers one
@@ -37,7 +36,6 @@ func NewHeartbeatSender(
 		heldJobs:    heldJobs,
 		runningJobs: runningJobs,
 		logger:      logger,
-		stopCh:      make(chan struct{}),
 	}
 }
 
@@ -56,20 +54,12 @@ func (h *HeartbeatSender) Start(ctx context.Context) {
 		case <-ctx.Done():
 			h.logger.Info("Heartbeat sender stopped (context cancelled)")
 			return
-		case <-h.stopCh:
-			h.logger.Info("Heartbeat sender stopped")
-			return
 		case <-ticker.C:
 			if err := h.send(ctx); err != nil {
 				h.logger.Error("Failed to send heartbeat", zap.Error(err))
 			}
 		}
 	}
-}
-
-// Stop stops the heartbeat sender
-func (h *HeartbeatSender) Stop() {
-	close(h.stopCh)
 }
 
 // send sends a single heartbeat to the master

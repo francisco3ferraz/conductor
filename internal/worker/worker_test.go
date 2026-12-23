@@ -65,49 +65,6 @@ func TestExecutor_Execute_DataAnalysis(t *testing.T) {
 	assert.Greater(t, result.DurationMs, int64(0))
 }
 
-// ========== Manager Tests ==========
-
-func TestManager_NewManager(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	executor := NewExecutor("worker-1", logger)
-	manager := NewManager("worker-1", executor, nil, logger)
-
-	assert.NotNil(t, manager)
-	assert.Equal(t, "worker-1", manager.id)
-}
-
-func TestManager_StartAndStop(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	executor := NewExecutor("worker-1", logger)
-	manager := NewManager("worker-1", executor, nil, logger)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	err := manager.Start(ctx)
-	assert.NoError(t, err)
-
-	err = manager.Stop()
-	assert.NoError(t, err)
-}
-
-func TestManager_GetID(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	executor := NewExecutor("worker-1", logger)
-	manager := NewManager("worker-123", executor, nil, logger)
-
-	assert.Equal(t, "worker-123", manager.GetID())
-}
-
-func TestManager_GetExecutor(t *testing.T) {
-	logger, _ := zap.NewDevelopment()
-	executor := NewExecutor("worker-1", logger)
-	manager := NewManager("worker-1", executor, nil, logger)
-
-	retrievedExecutor := manager.GetExecutor()
-	assert.Equal(t, executor, retrievedExecutor)
-}
-
 // ========== Registry Tests ==========
 
 func TestRegistry_RegisterAndGet(t *testing.T) {
