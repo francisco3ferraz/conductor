@@ -199,6 +199,13 @@ func TestLoadRejectsUnknownProfile(t *testing.T) {
 	assert.EqualError(t, err, `unknown CONDUCTOR_PROFILE "prod": want development, staging or production`)
 }
 
+func TestLoadRejectsUnknownLogLevel(t *testing.T) {
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	t.Setenv("LOG_LEVEL", "verbose")
+	_, err := Load("")
+	assert.EqualError(t, err, "configuration validation failed:\n  - log.level: unrecognized level: \"verbose\"\n")
+}
+
 func TestRaftTimeoutsMustBePositive(t *testing.T) {
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	for env, field := range map[string]string{

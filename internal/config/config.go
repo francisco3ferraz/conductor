@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+	"go.uber.org/zap"
 )
 
 // Profile represents the runtime environment
@@ -101,6 +102,16 @@ type SchedulerConfig struct {
 
 type LogConfig struct {
 	Level string `mapstructure:"level"`
+}
+
+func (c LogConfig) NewLogger() (*zap.Logger, error) {
+	level, err := zap.ParseAtomicLevel(c.Level)
+	if err != nil {
+		return nil, err
+	}
+	cfg := zap.NewProductionConfig()
+	cfg.Level = level
+	return cfg.Build()
 }
 
 type MetricsConfig struct {
@@ -419,6 +430,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Raft.ApplyTimeout <= 0 {
 		errors = append(errors, ValidationError{"raft.apply_timeout", "must be positive duration"})
+	}
+
+	if _, err := zap.ParseAtomicLevel(c.Log.Level); err != nil {
+		errors = append(errors, ValidationError{"log.level", err.Error()})
 	}
 
 	// Security validation for production

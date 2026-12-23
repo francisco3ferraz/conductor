@@ -25,7 +25,6 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 func main() {
@@ -38,8 +37,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Initialize logger
-	logger, err := initLogger(cfg.Log.Level)
+	logger, err := cfg.Log.NewLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
@@ -272,12 +270,8 @@ func main() {
 	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
 	mux.HandleFunc("/failover/status", failoverStatusHandler(logger, sched))
 
-	httpPort := cfg.Cluster.HTTPPort
-	if httpPort == 0 {
-		httpPort = 8080
-	}
 	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", httpPort),
+		Addr:    fmt.Sprintf(":%d", cfg.Cluster.HTTPPort),
 		Handler: mux,
 	}
 
@@ -319,27 +313,6 @@ func main() {
 	}
 
 	logger.Info("Master node stopped")
-}
-
-func initLogger(level string) (*zap.Logger, error) {
-	cfg := zap.NewProductionConfig()
-	cfg.Level.SetLevel(parseLogLevel(level))
-	return cfg.Build()
-}
-
-func parseLogLevel(level string) zapcore.Level {
-	switch level {
-	case "debug":
-		return zapcore.DebugLevel
-	case "info":
-		return zapcore.InfoLevel
-	case "warn":
-		return zapcore.WarnLevel
-	case "error":
-		return zapcore.ErrorLevel
-	default:
-		return zapcore.InfoLevel
-	}
 }
 
 func healthHandler(logger *zap.Logger) http.HandlerFunc {

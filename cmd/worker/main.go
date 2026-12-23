@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 func main() {
@@ -32,8 +31,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Initialize logger
-	logger, err := initLogger(cfg.Log.Level)
+	logger, err := cfg.Log.NewLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
@@ -182,12 +180,8 @@ func main() {
 	logger.Info("Stopped heartbeat - no new jobs will be assigned")
 
 	// Give some time for current jobs to complete
-	shutdownDelay := 2 * time.Second
-	if cfg.Worker.ShutdownDelay > 0 {
-		shutdownDelay = cfg.Worker.ShutdownDelay
-	}
-	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", shutdownDelay))
-	time.Sleep(shutdownDelay)
+	logger.Info("Waiting for in-flight jobs", zap.Duration("delay", cfg.Worker.ShutdownDelay))
+	time.Sleep(cfg.Worker.ShutdownDelay)
 
 	// Stop HTTP server
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
@@ -228,26 +222,5 @@ func readyHandler(logger *zap.Logger, registered func() bool) http.HandlerFunc {
 		if _, err := w.Write([]byte("READY")); err != nil {
 			logger.Error("Failed to write ready response", zap.Error(err))
 		}
-	}
-}
-
-func initLogger(level string) (*zap.Logger, error) {
-	cfg := zap.NewProductionConfig()
-	cfg.Level.SetLevel(parseLogLevel(level))
-	return cfg.Build()
-}
-
-func parseLogLevel(level string) zapcore.Level {
-	switch level {
-	case "debug":
-		return zapcore.DebugLevel
-	case "info":
-		return zapcore.InfoLevel
-	case "warn":
-		return zapcore.WarnLevel
-	case "error":
-		return zapcore.ErrorLevel
-	default:
-		return zapcore.InfoLevel
 	}
 }
