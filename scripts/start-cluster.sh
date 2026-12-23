@@ -1,119 +1,118 @@
 #!/bin/bash
-set -e
+# Start a local cluster of 3 masters and 2 workers with the staging profile:
+# mTLS on every gRPC and Raft link, verified against a CA generated here, and
+# JWT auth on the masters with a random secret. Runs until Ctrl+C, then stops
+# the processes it started. Everything lives in .cluster/.
+set -euo pipefail
 
-# Configuration
-PROFILE="${CONDUCTOR_PROFILE:-staging}"
-JWT_SECRET="${CONDUCTOR_JWT_SECRET:-production-jwt-secret-key-safe}"
-BIN_DIR="./bin"
-LOG_DIR="./logs"
-DATA_DIR="/tmp/conductor/data"
-RAFT_DIR="/tmp/conductor/raft"
+cd "$(dirname "$0")/.."
+STATE=.cluster
+CERTS=$STATE/certs
+BIN=$STATE/bin
 
-# Colors for output
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m' # No Color
+log() { echo "[$(date +%H:%M:%S)] $*"; }
 
-log() {
-    echo -e "${GREEN}[$(date +'%H:%M:%S')] $1${NC}"
-}
-
-warn() {
-    echo -e "${YELLOW}[$(date +'%H:%M:%S')] WARN: $1${NC}"
-}
-
-error() {
-    echo -e "${RED}[$(date +'%H:%M:%S')] ERROR: $1${NC}"
-}
-
+PIDS=()
 cleanup() {
-    log "Shutting down cluster..."
-    pkill -f "$BIN_DIR/master" || true
-    pkill -f "$BIN_DIR/worker" || true
-    # Force kill anything on ports
-    fuser -k 9000/tcp >/dev/null 2>&1 || true
-    fuser -k 9001/tcp >/dev/null 2>&1 || true
-    log "Cleanup complete."
+    if [ ${#PIDS[@]} -gt 0 ]; then
+        log "Stopping ${#PIDS[@]} processes"
+        kill "${PIDS[@]}" 2>/dev/null || true
+        wait "${PIDS[@]}" 2>/dev/null || true
+    fi
 }
-
-# Trap interrupts for cleanup
 trap cleanup EXIT
 
-# Check for binaries
-if [ ! -f "$BIN_DIR/master" ] || [ ! -f "$BIN_DIR/worker" ]; then
-    warn "Binaries not found. Building..."
-    make build
-fi
+# cert NAME: a key and certificate for NAME, signed by the local CA, valid
+# for localhost as both server and client.
+cert() {
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$CERTS/$1.key" 2>/dev/null
+    openssl req -new -key "$CERTS/$1.key" -subj "/CN=$1" -out "$CERTS/$1.csr"
+    openssl x509 -req -in "$CERTS/$1.csr" -CA "$CERTS/ca.crt" -CAkey "$CERTS/ca.key" -CAcreateserial \
+        -days 30 -out "$CERTS/$1.crt" 2>/dev/null \
+        -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth,clientAuth\n')
+    rm "$CERTS/$1.csr"
+}
 
-# Prepare directories
-mkdir -p "$LOG_DIR"
-rm -rf "$DATA_DIR" "$RAFT_DIR"
-mkdir -p "$DATA_DIR" "$RAFT_DIR"
+# wait_ready NAME URL: wait until URL answers 200, or fail with NAME's log.
+wait_ready() {
+    for _ in $(seq 1 60); do
+        if curl -sf "$2" >/dev/null; then
+            return
+        fi
+        sleep 0.5
+    done
+    echo "$1 did not become ready; last lines of $STATE/logs/$1.log:" >&2
+    tail -n 20 "$STATE/logs/$1.log" >&2
+    exit 1
+}
 
-log "Starting Conductor Cluster (Profile: $PROFILE)"
+# use_cert NAME: make processes started from here on use NAME's certificate.
+use_cert() {
+    export SECURITY_TLS_CERT_FILE="$CERTS/$1.crt" SECURITY_TLS_KEY_FILE="$CERTS/$1.key"
+    export SECURITY_RAFT_TLS_CERT_FILE="$CERTS/$1.crt" SECURITY_RAFT_TLS_KEY_FILE="$CERTS/$1.key"
+}
 
-# Export Common Environment Variables
-export CONDUCTOR_PROFILE="$PROFILE"
-export CONDUCTOR_JWT_SECRET="$JWT_SECRET"
-export LOG_OUTPUT="stdout" 
+rm -rf "$STATE"
+mkdir -p "$CERTS" "$BIN" "$STATE/logs" "$STATE/data"
 
-# Security skips for local testing (Staging only)
-if [ "$PROFILE" == "staging" ]; then
-    export SECURITY_TLS_SKIP_VERIFY=true
-    export SECURITY_RAFT_TLS_SKIP_VERIFY=true
-    export SECURITY_TLS_SERVER_NAME=localhost
-    export SECURITY_RAFT_TLS_SERVER_NAME=localhost
-fi
-
-# 1. Start Master
-log "Starting Master Node (staging-master-1)..."
-export NODE_ID="staging-master-1"
-export BOOTSTRAP=true
-export GRPC_MASTER_PORT=9000
-
-nohup $BIN_DIR/master > "$LOG_DIR/master.log" 2>&1 &
-MASTER_PID=$!
-log "Master PID: $MASTER_PID. Logs: $LOG_DIR/master.log"
-
-# Wait for Master to be ready
-log "Waiting for Master to initialize..."
-MAX_RETRIES=30
-for i in $(seq 1 $MAX_RETRIES); do
-    if curl -s -k http://localhost:8080/health > /dev/null; then
-        log "Master is healthy!"
-        break
-    fi
-    if [ "$i" -eq "$MAX_RETRIES" ]; then
-        error "Master failed to start. Check logs:"
-        tail -n 20 "$LOG_DIR/master.log"
-        exit 1
-    fi
-    sleep 1
+log "Building binaries"
+for cmd in master worker client gen_token; do
+    go build -o "$BIN/$cmd" "./cmd/$cmd"
 done
 
-# 2. Start Worker
-log "Starting Worker Node (staging-worker-1)..."
-export WORKER_ID="staging-worker-1"
-export MASTER_ADDR="localhost:9000"
+log "Generating a CA and certificates in $CERTS"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$CERTS/ca.key" 2>/dev/null
+openssl req -x509 -new -key "$CERTS/ca.key" -subj "/CN=conductor local CA" -days 30 -out "$CERTS/ca.crt" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
+for name in master-1 master-2 master-3 worker-1 worker-2 client; do
+    cert "$name"
+done
 
-nohup $BIN_DIR/worker > "$LOG_DIR/worker.log" 2>&1 &
-WORKER_PID=$!
-log "Worker PID: $WORKER_PID. Logs: $LOG_DIR/worker.log"
+export CONDUCTOR_PROFILE=staging
+JWT_SECRET_KEY=$(openssl rand -hex 32)
+export JWT_SECRET_KEY
+export LOG_OUTPUT=stdout
+export SECURITY_TLS_CA_FILE="$CERTS/ca.crt" SECURITY_RAFT_TLS_CA_FILE="$CERTS/ca.crt"
+export SECURITY_TLS_SERVER_NAME=localhost
 
-# Wait for Worker registration
-sleep 2
-if ps -p $WORKER_PID > /dev/null; then
-    log "Worker started successfully."
-else
-    error "Worker failed to start. Check logs:"
-    tail -n 20 "$LOG_DIR/worker.log"
-    exit 1
-fi
+MASTERS="localhost:9101,localhost:9102,localhost:9103"
+for i in 1 2 3; do
+    name=master-$i
+    log "Starting $name"
+    (
+        use_cert "$name"
+        export NODE_ID=$name BIND_ADDR=localhost:710$i GRPC_MASTER_PORT=910$i HTTP_PORT=810$i METRICS_PORT=211$i
+        export RAFT_DIR="$STATE/data/$name/raft" DATA_DIR="$STATE/data/$name/data"
+        # The first master starts the cluster; the others join it.
+        if [ "$i" -eq 1 ]; then
+            export BOOTSTRAP=true JOIN_ADDR=
+        else
+            export BOOTSTRAP=false JOIN_ADDR=localhost:9101
+        fi
+        exec "$BIN/master"
+    ) >"$STATE/logs/$name.log" 2>&1 &
+    PIDS+=($!)
+    wait_ready "$name" "http://localhost:810$i/ready"
+done
 
-log "Cluster is running via TLS + JWT + RBAC."
-log "Dashboard: http://localhost:8080/cluster/status"
+for i in 1 2; do
+    name=worker-$i
+    log "Starting $name"
+    (
+        use_cert "$name"
+        export WORKER_ID=$name MASTER_ADDRS=$MASTERS GRPC_WORKER_PORT=920$i WORKER_HTTP_PORT=820$i
+        exec "$BIN/worker"
+    ) >"$STATE/logs/$name.log" 2>&1 &
+    PIDS+=($!)
+    wait_ready "$name" "http://localhost:820$i/ready"
+done
+
+TOKEN=$("$BIN/gen_token" -user "${USER:-local}")
+CLIENT="$BIN/client -addr localhost:9102 -ca-cert $CERTS/ca.crt -cert $CERTS/client.crt -key $CERTS/client.key -token $TOKEN"
+echo "$CLIENT" >"$STATE/client"
+
+log "Cluster is up: masters on $MASTERS, workers on localhost:9201,9202. Logs in $STATE/logs."
+log "Submit a job through master-2, which forwards it to the leader while it follows:"
+echo "  \$(cat $STATE/client) -action submit -type image_processing"
 log "Press Ctrl+C to stop."
-
-# Keep script running to maintain trap
-wait $MASTER_PID
+wait

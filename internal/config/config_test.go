@@ -13,6 +13,7 @@ func TestLoadDefaults(t *testing.T) {
 	// Tests run from internal/config/, so config files won't be found
 	// This is fine - we test that defaults are set correctly
 	os.Unsetenv("CONDUCTOR_PROFILE")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load("")
 	require.NoError(t, err)
 	assert.NotNil(t, cfg)
@@ -47,6 +48,7 @@ log:
 	require.NoError(t, err)
 	tmpFile.Close()
 
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	cfg, err := Load(tmpFile.Name())
 	require.NoError(t, err)
 
@@ -87,6 +89,9 @@ func TestValidation(t *testing.T) {
 				Raft: RaftConfig{
 					HeartbeatTimeout: 1 * time.Second,
 					ElectionTimeout:  3 * time.Second,
+				},
+				Security: SecurityConfig{
+					JWT: JWTConfig{SecretKey: "test-secret"},
 				},
 			},
 			wantErr: false,
@@ -133,6 +138,7 @@ func TestRaftConfigParsing(t *testing.T) {
 	// Set development profile and test defaults are applied
 	os.Setenv("CONDUCTOR_PROFILE", "development")
 	defer os.Unsetenv("CONDUCTOR_PROFILE")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
 	cfg, err := Load("")
 	require.NoError(t, err)
@@ -142,4 +148,37 @@ func TestRaftConfigParsing(t *testing.T) {
 	assert.Equal(t, 1*time.Second, cfg.Raft.ElectionTimeout)
 	assert.Equal(t, 30*time.Second, cfg.Raft.SnapshotInterval)
 	assert.Equal(t, uint64(100), cfg.Raft.SnapshotThreshold)
+}
+
+// Without a secret, tokens would be signed and checked with an empty key, so
+// every profile refuses to start.
+func TestLoadRequiresJWTSecret(t *testing.T) {
+	t.Chdir("../..") // where ./config/<profile>.yaml lives
+	for _, profile := range []string{"development", "staging", "production"} {
+		t.Run(profile, func(t *testing.T) {
+			t.Setenv("CONDUCTOR_PROFILE", profile)
+			t.Setenv("JWT_SECRET_KEY", "")
+			_, err := Load("")
+			assert.EqualError(t, err, "configuration validation failed:\n  - security.jwt.secret_key: must be set via the JWT_SECRET_KEY environment variable\n")
+		})
+	}
+}
+
+func TestMasterAddrsFromEnv(t *testing.T) {
+	t.Setenv("CONDUCTOR_PROFILE", "development")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+
+	t.Run("MASTER_ADDRS lists every master", func(t *testing.T) {
+		t.Setenv("MASTER_ADDRS", "m1:9000,m2:9000,m3:9000")
+		cfg, err := Load("")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"m1:9000", "m2:9000", "m3:9000"}, cfg.Worker.MasterAddrs)
+	})
+
+	t.Run("MASTER_ADDR still names a single master", func(t *testing.T) {
+		t.Setenv("MASTER_ADDR", "m1:9000")
+		cfg, err := Load("")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"m1:9000"}, cfg.Worker.MasterAddrs)
+	})
 }

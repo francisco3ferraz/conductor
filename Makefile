@@ -2,8 +2,7 @@
 # Makefile for building, testing, and running the system
 
 .PHONY: all build test clean proto deps lint fmt vet check \
-        run-master run-worker cluster ha-cluster stop help \
-        docker-build docker-up docker-up-dev docker-down docker-logs docker-clean
+        run-master run-worker cluster stop help
 
 # ==============================================================================
 # Configuration
@@ -85,6 +84,10 @@ proto: proto-deps ## Generate protobuf Go code
 
 build: $(MASTER) $(WORKER) $(CLIENT) ## Build all binaries
 
+# Make cannot see a binary's Go sources, so it would keep a stale binary
+# forever. go build always runs; its cache makes an unchanged build fast.
+.PHONY: $(MASTER) $(WORKER) $(CLIENT)
+
 $(BINARY_DIR):
 	@mkdir -p $@
 
@@ -164,13 +167,8 @@ run-worker: build ## Run worker node (development mode)
 	@echo "==> Starting worker node..."
 	@CONDUCTOR_PROFILE=development $(WORKER)
 
-cluster: build ## Start single node cluster (1 master + 1 worker)
-	@echo "==> Starting single node cluster..."
+cluster: ## Start a local cluster (3 masters + 2 workers) with mTLS and JWT
 	@./scripts/start-cluster.sh
-
-ha-cluster: build ## Start HA cluster (3 masters + 1 worker)
-	@echo "==> Starting HA cluster..."
-	@./scripts/start-ha-cluster.sh
 
 # ==============================================================================
 # Cleanup
@@ -194,35 +192,3 @@ clean-data: ## Remove only data files (keep binaries)
 	@echo "==> Cleaning data..."
 	@rm -rf $(DATA_DIR)
 	@rm -rf logs/
-
-# ==============================================================================
-# Docker
-# ==============================================================================
-
-docker-build: ## Build Docker images
-	@echo "==> Building Docker images..."
-	@docker build --target master -t conductor-master:latest .
-	@docker build --target worker -t conductor-worker:latest .
-	@docker build --target client -t conductor-client:latest .
-
-docker-up: ## Start HA cluster with Docker Compose
-	@echo "==> Starting Docker HA cluster..."
-	@docker compose up -d
-
-docker-up-dev: ## Start dev cluster with Docker Compose
-	@echo "==> Starting Docker dev cluster..."
-	@docker compose -f docker-compose.dev.yml up -d
-
-docker-down: ## Stop Docker Compose services
-	@echo "==> Stopping Docker services..."
-	@docker compose down
-	@docker compose -f docker-compose.dev.yml down 2>/dev/null || true
-
-docker-logs: ## View Docker Compose logs
-	@docker compose logs -f
-
-docker-clean: docker-down ## Remove Docker images and volumes
-	@echo "==> Cleaning Docker resources..."
-	@docker compose down -v --rmi local 2>/dev/null || true
-	@docker compose -f docker-compose.dev.yml down -v --rmi local 2>/dev/null || true
-

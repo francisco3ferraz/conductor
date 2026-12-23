@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,10 +10,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/hashicorp/raft"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -26,22 +22,23 @@ type FSM struct {
 	workers         map[string]*storage.WorkerInfo
 	deadLetterQueue map[string]*job.Job // Jobs that exhausted retries
 	logger          *zap.Logger
-	ctx             context.Context // Parent context for tracing propagation
 	metrics         *metrics.Metrics
+	leader          SetLeaderPayload
 }
 
 // Command types for state machine operations
 const (
 	CommandSubmitJob      = "submit_job"
 	CommandAssignJob      = "assign_job"
+	CommandStartJob       = "start_job"
 	CommandUnassignJob    = "unassign_job"
 	CommandCompleteJob    = "complete_job"
 	CommandFailJob        = "fail_job"
-	CommandRetryJob       = "retry_job"
-	CommandMoveToDLQ      = "move_to_dlq"
+	CommandCancelJob      = "cancel_job"
 	CommandRetryFromDLQ   = "retry_from_dlq"
 	CommandRegisterWorker = "register_worker"
 	CommandRemoveWorker   = "remove_worker"
+	CommandSetLeader      = "set_leader"
 )
 
 // Command represents a state machine command
@@ -61,32 +58,43 @@ type AssignJobPayload struct {
 	WorkerID string `json:"worker_id"`
 }
 
+// StartJobPayload records that the assigned worker began executing a job.
+// StartedAt is set by the leader, so all replicas store the same time.
+type StartJobPayload struct {
+	JobID     string    `json:"job_id"`
+	WorkerID  string    `json:"worker_id"`
+	StartedAt time.Time `json:"started_at"`
+}
+
 // UnassignJobPayload is the payload for unassigning a job (rollback)
 type UnassignJobPayload struct {
 	JobID string `json:"job_id"`
 }
 
-// CompleteJobPayload is the payload for completing a job
+// CompleteJobPayload is the payload for completing a job. WorkerID is the
+// worker whose attempt this is; it must match the job's current assignee.
+// At, like every time in a payload, is set by the leader so all replicas
+// store the same time.
 type CompleteJobPayload struct {
-	JobID  string      `json:"job_id"`
-	Result *job.Result `json:"result"`
+	JobID    string      `json:"job_id"`
+	WorkerID string      `json:"worker_id"`
+	Result   *job.Result `json:"result"`
+	At       time.Time   `json:"at"`
 }
 
-// FailJobPayload is the payload for failing a job
+// FailJobPayload is the payload for failing a job. WorkerID is the worker
+// whose attempt failed; it must match the job's current assignee.
 type FailJobPayload struct {
-	JobID string `json:"job_id"`
-	Error string `json:"error"`
+	JobID    string    `json:"job_id"`
+	WorkerID string    `json:"worker_id"`
+	Error    string    `json:"error"`
+	At       time.Time `json:"at"`
 }
 
-// RetryJobPayload is the payload for retrying a job after worker failure
-type RetryJobPayload struct {
-	JobID string `json:"job_id"`
-}
-
-// MoveToDLQPayload is the payload for moving a job to DLQ
-type MoveToDLQPayload struct {
-	JobID  string `json:"job_id"`
-	Reason string `json:"reason"`
+// CancelJobPayload is the payload for cancelling a job
+type CancelJobPayload struct {
+	JobID string    `json:"job_id"`
+	At    time.Time `json:"at"`
 }
 
 // RetryFromDLQPayload is the payload for retrying a job from DLQ
@@ -104,89 +112,66 @@ type RemoveWorkerPayload struct {
 	WorkerID string `json:"worker_id"`
 }
 
+// SetLeaderPayload records where a leader serves gRPC. Raft only knows each
+// node's Raft address, so followers need this to forward client requests.
+type SetLeaderPayload struct {
+	NodeID   string `json:"node_id"`
+	GRPCAddr string `json:"grpc_addr"`
+}
+
 // NewFSM creates a new finite state machine
-// ctx is used as the parent context for tracing operations in Apply
-func NewFSM(ctx context.Context, metrics *metrics.Metrics, logger *zap.Logger) *FSM {
+func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	return &FSM{
 		jobs:            make(map[string]*job.Job),
 		workers:         make(map[string]*storage.WorkerInfo),
 		deadLetterQueue: make(map[string]*job.Job),
 		logger:          logger,
-		ctx:             ctx,
 		metrics:         metrics,
 	}
 }
 
 // Apply applies a Raft log entry to the FSM
 func (f *FSM) Apply(log *raft.Log) interface{} {
-	// Create tracing context for Raft operations, using FSM's parent context
-	tracer := tracing.GetTracer("conductor.raft")
-	parentCtx := f.ctx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	ctx, span := tracer.Start(parentCtx, "raft.apply_command",
-		trace.WithAttributes(
-			attribute.String("raft.index", fmt.Sprintf("%d", log.Index)),
-			attribute.String("raft.term", fmt.Sprintf("%d", log.Term)),
-		),
-	)
-	defer span.End()
-
 	var cmd Command
 	if err := json.Unmarshal(log.Data, &cmd); err != nil {
-		span.RecordError(err)
-		span.SetAttributes(attribute.String("error.message", "failed to unmarshal command"))
 		f.logger.Error("Failed to unmarshal command", zap.Error(err))
 		return err
 	}
-
-	span.SetAttributes(attribute.String("raft.command_type", cmd.Type))
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	switch cmd.Type {
 	case CommandSubmitJob:
-		span.AddEvent("applying_submit_job")
-		return f.applySubmitJob(ctx, cmd.Payload)
+		return f.applySubmitJob(cmd.Payload)
 	case CommandAssignJob:
-		span.AddEvent("applying_assign_job")
-		return f.applyAssignJob(ctx, cmd.Payload)
+		return f.applyAssignJob(cmd.Payload)
+	case CommandStartJob:
+		return f.applyStartJob(cmd.Payload)
 	case CommandUnassignJob:
-		span.AddEvent("applying_unassign_job")
-		return f.applyUnassignJob(ctx, cmd.Payload)
+		return f.applyUnassignJob(cmd.Payload)
 	case CommandCompleteJob:
-		span.AddEvent("applying_complete_job")
-		return f.applyCompleteJob(ctx, cmd.Payload)
+		return f.applyCompleteJob(cmd.Payload)
 	case CommandFailJob:
-		span.AddEvent("applying_fail_job")
-		return f.applyFailJob(ctx, cmd.Payload)
-	case CommandRetryJob:
-		span.AddEvent("applying_retry_job")
-		return f.applyRetryJob(ctx, cmd.Payload)
-	case CommandMoveToDLQ:
-		span.AddEvent("applying_move_to_dlq")
-		return f.applyMoveToDLQ(ctx, cmd.Payload)
+		return f.applyFailJob(cmd.Payload)
+	case CommandCancelJob:
+		return f.applyCancelJob(cmd.Payload)
 	case CommandRetryFromDLQ:
-		span.AddEvent("applying_retry_from_dlq")
-		return f.applyRetryFromDLQ(ctx, cmd.Payload)
+		return f.applyRetryFromDLQ(cmd.Payload)
 	case CommandRegisterWorker:
-		span.AddEvent("applying_register_worker")
-		return f.applyRegisterWorker(ctx, cmd.Payload)
+		return f.applyRegisterWorker(cmd.Payload)
 	case CommandRemoveWorker:
-		span.AddEvent("applying_remove_worker")
-		return f.applyRemoveWorker(ctx, cmd.Payload)
+		return f.applyRemoveWorker(cmd.Payload)
+	case CommandSetLeader:
+		return f.applySetLeader(cmd.Payload)
 	default:
 		err := fmt.Errorf("unknown command type: %s", cmd.Type)
-		span.RecordError(err)
-		span.SetAttributes(attribute.String("error.message", err.Error()))
 		f.logger.Error("Unknown command", zap.Error(err))
 		return err
 	}
 }
 
-func (f *FSM) applySubmitJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 	var p SubmitJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal SubmitJobPayload: %w", err)
@@ -198,13 +183,12 @@ func (f *FSM) applySubmitJob(_ context.Context, payload json.RawMessage) interfa
 	// Record metrics
 	if f.metrics != nil {
 		f.metrics.JobsTotal.WithLabelValues(p.Job.Type.String(), p.Job.Status.String()).Inc()
-		f.metrics.JobQueueSize.Inc()
 	}
 
 	return nil
 }
 
-func (f *FSM) applyAssignJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	var p AssignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal AssignJobPayload: %w", err)
@@ -225,7 +209,28 @@ func (f *FSM) applyAssignJob(_ context.Context, payload json.RawMessage) interfa
 	return nil
 }
 
-func (f *FSM) applyUnassignJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyStartJob(payload json.RawMessage) interface{} {
+	var p StartJobPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal StartJobPayload: %w", err)
+	}
+
+	j, exists := f.jobs[p.JobID]
+	if !exists {
+		return fmt.Errorf("StartJob: job not found: %s", p.JobID)
+	}
+	if j.AssignedTo != p.WorkerID {
+		return fmt.Errorf("StartJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
+	}
+	if err := j.Start(p.StartedAt); err != nil {
+		return fmt.Errorf("failed to start job %s: %w", p.JobID, err)
+	}
+
+	f.logger.Debug("Job running", zap.String("job_id", p.JobID), zap.String("worker_id", p.WorkerID))
+	return nil
+}
+
+func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
 	var p UnassignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal UnassignJobPayload: %w", err)
@@ -253,7 +258,7 @@ func (f *FSM) applyUnassignJob(_ context.Context, payload json.RawMessage) inter
 	return nil
 }
 
-func (f *FSM) applyCompleteJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 	var p CompleteJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal CompleteJobPayload: %w", err)
@@ -263,14 +268,17 @@ func (f *FSM) applyCompleteJob(_ context.Context, payload json.RawMessage) inter
 	if !exists {
 		return fmt.Errorf("CompleteJob: job not found: %s", p.JobID)
 	}
+	if job.AssignedTo != p.WorkerID {
+		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
+	}
 
 	// Calculate duration if job has started
 	var duration float64
 	if !job.StartedAt.IsZero() {
-		duration = time.Since(job.StartedAt).Seconds()
+		duration = p.At.Sub(job.StartedAt).Seconds()
 	}
 
-	if err := job.Complete(p.Result); err != nil {
+	if err := job.Complete(p.Result, p.At); err != nil {
 		return fmt.Errorf("failed to complete job %s: %w", p.JobID, err)
 	}
 
@@ -279,14 +287,12 @@ func (f *FSM) applyCompleteJob(_ context.Context, payload json.RawMessage) inter
 	// Record metrics
 	if f.metrics != nil {
 		f.metrics.UpdateJobMetrics(job.Type.String(), "completed", duration)
-		f.metrics.JobsActive.Dec()
-		f.metrics.JobQueueSize.Dec()
 	}
 
 	return nil
 }
 
-func (f *FSM) applyFailJob(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 	var p FailJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal FailJobPayload: %w", err)
@@ -296,13 +302,25 @@ func (f *FSM) applyFailJob(_ context.Context, payload json.RawMessage) interface
 	if !exists {
 		return fmt.Errorf("FailJob: job not found: %s", p.JobID)
 	}
+	// A report from an earlier assignee must not spend the current attempt.
+	if j.AssignedTo != p.WorkerID {
+		return fmt.Errorf("FailJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
+	}
 
-	if err := j.Fail(p.Error); err != nil {
+	if err := j.Fail(p.Error, p.At); err != nil {
 		return fmt.Errorf("failed to mark job %s as failed: %w", p.JobID, err)
 	}
 
-	// Check if job exceeded max retries - if so, it should be moved to DLQ
-	// This is just marking as failed; DLQ move happens via separate command
+	// A job out of attempts enters the DLQ in this same log entry, so no
+	// replica ever sees it failed but not dead-lettered.
+	if j.Status == job.StatusFailed {
+		f.deadLetterQueue[j.ID] = j
+		f.logger.Info("Job moved to dead letter queue",
+			zap.String("job_id", j.ID),
+			zap.Int("retry_count", j.RetryCount),
+			zap.Int("max_retries", j.MaxRetries))
+	}
+
 	f.logger.Debug("Job failed",
 		zap.String("job_id", p.JobID),
 		zap.String("error", p.Error),
@@ -312,60 +330,33 @@ func (f *FSM) applyFailJob(_ context.Context, payload json.RawMessage) interface
 	// Record metrics
 	if f.metrics != nil {
 		f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
-		f.metrics.JobsActive.Dec()
+		if j.Status == job.StatusFailed {
+			f.metrics.DLQMovements.Inc()
+		}
 	}
 
 	return nil
 }
 
-func (f *FSM) applyRetryJob(_ context.Context, payload json.RawMessage) interface{} {
-	var p RetryJobPayload
+func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
+	var p CancelJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal RetryJobPayload: %w", err)
+		return fmt.Errorf("failed to unmarshal CancelJobPayload: %w", err)
 	}
 
 	j, exists := f.jobs[p.JobID]
 	if !exists {
-		return fmt.Errorf("RetryJob: job not found: %s", p.JobID)
+		return fmt.Errorf("CancelJob: job not found: %s", p.JobID)
+	}
+	if err := j.Cancel(p.At); err != nil {
+		return fmt.Errorf("failed to cancel job %s: %w", p.JobID, err)
 	}
 
-	// Reset job state for retry
-	j.Status = job.StatusPending
-	j.AssignedTo = ""
-	j.RetryCount++
-	j.StartedAt = time.Time{}
-	j.ErrorMessage = ""
-
-	f.logger.Info("Job reset for retry",
-		zap.String("job_id", p.JobID),
-		zap.Int("retry_count", j.RetryCount),
-		zap.Int("max_retries", j.MaxRetries))
+	f.logger.Debug("Job cancelled", zap.String("job_id", p.JobID))
 	return nil
 }
 
-func (f *FSM) applyMoveToDLQ(_ context.Context, payload json.RawMessage) interface{} {
-	var p MoveToDLQPayload
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal MoveToDLQPayload: %w", err)
-	}
-
-	j, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("MoveToDLQ: job not found: %s", p.JobID)
-	}
-
-	// Move job to DLQ (keep in jobs map but also add to DLQ for tracking)
-	f.deadLetterQueue[p.JobID] = j
-
-	f.logger.Info("Job moved to dead letter queue",
-		zap.String("job_id", p.JobID),
-		zap.String("reason", p.Reason),
-		zap.Int("retry_count", j.RetryCount),
-		zap.Int("max_retries", j.MaxRetries))
-	return nil
-}
-
-func (f *FSM) applyRetryFromDLQ(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 	var p RetryFromDLQPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RetryFromDLQPayload: %w", err)
@@ -391,7 +382,7 @@ func (f *FSM) applyRetryFromDLQ(_ context.Context, payload json.RawMessage) inte
 	return nil
 }
 
-func (f *FSM) applyRegisterWorker(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRegisterWorker(payload json.RawMessage) interface{} {
 	var p RegisterWorkerPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RegisterWorkerPayload: %w", err)
@@ -402,7 +393,7 @@ func (f *FSM) applyRegisterWorker(_ context.Context, payload json.RawMessage) in
 	return nil
 }
 
-func (f *FSM) applyRemoveWorker(_ context.Context, payload json.RawMessage) interface{} {
+func (f *FSM) applyRemoveWorker(payload json.RawMessage) interface{} {
 	var p RemoveWorkerPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return fmt.Errorf("failed to unmarshal RemoveWorkerPayload: %w", err)
@@ -411,6 +402,27 @@ func (f *FSM) applyRemoveWorker(_ context.Context, payload json.RawMessage) inte
 	delete(f.workers, p.WorkerID)
 	f.logger.Debug("Worker removed", zap.String("worker_id", p.WorkerID))
 	return nil
+}
+
+func (f *FSM) applySetLeader(payload json.RawMessage) interface{} {
+	var p SetLeaderPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal SetLeaderPayload: %w", err)
+	}
+	f.leader = p
+	return nil
+}
+
+// LeaderGRPCAddr returns the gRPC address announced by the Raft leader with
+// this node ID, or "" if that leader has not announced one yet. Right after an
+// election the stored address still belongs to the previous leader.
+func (f *FSM) LeaderGRPCAddr(leaderID string) string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if leaderID == "" || f.leader.NodeID != leaderID {
+		return ""
+	}
+	return f.leader.GRPCAddr
 }
 
 // Snapshot creates a snapshot of the current state
@@ -447,30 +459,21 @@ func (f *FSM) ListJobs() []*job.Job {
 	return jobs
 }
 
-// AssignJob assigns a job to a worker (for JobStateMachine interface)
-func (f *FSM) AssignJob(jobID, workerID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// JobCounts returns how many jobs are pending, assigned or running, and in
+// the dead letter queue.
+func (f *FSM) JobCounts() (pending, active, dead int) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 
-	job, exists := f.jobs[jobID]
-	if !exists {
-		return fmt.Errorf("job not found: %s", jobID)
+	for _, j := range f.jobs {
+		switch j.Status {
+		case job.StatusPending:
+			pending++
+		case job.StatusAssigned, job.StatusRunning:
+			active++
+		}
 	}
-
-	return job.Assign(workerID)
-}
-
-// FailJob fails a job (for JobStateMachine interface)
-func (f *FSM) FailJob(jobID, errorMsg string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	job, exists := f.jobs[jobID]
-	if !exists {
-		return fmt.Errorf("job not found: %s", jobID)
-	}
-
-	return job.Fail(errorMsg)
+	return pending, active, len(f.deadLetterQueue)
 }
 
 // GetWorker retrieves a worker by ID (read-only)

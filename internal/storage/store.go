@@ -2,50 +2,18 @@ package storage
 
 import (
 	"errors"
-
-	"github.com/francisco3ferraz/conductor/internal/job"
 )
 
-var (
-	// ErrNotFound is returned when a resource is not found
-	ErrNotFound = errors.New("not found")
-	// ErrAlreadyExists is returned when a resource already exists
-	ErrAlreadyExists = errors.New("already exists")
-)
-
-// Store defines the interface for storing jobs and worker information
-type Store interface {
-	// Job operations
-	SaveJob(j *job.Job) error
-	GetJob(id string) (*job.Job, error)
-	ListJobs(filter JobFilter) ([]*job.Job, error)
-	DeleteJob(id string) error
-
-	// Worker operations
-	SaveWorker(w *WorkerInfo) error
-	GetWorker(id string) (*WorkerInfo, error)
-	ListWorkers() ([]*WorkerInfo, error)
-	DeleteWorker(id string) error
-
-	// Close closes the store
-	Close() error
-}
-
-// JobFilter defines filtering options for listing jobs
-type JobFilter struct {
-	Status          job.Status
-	HasStatusFilter bool // Set to true to filter by status
-	Limit           int
-	Offset          int
-}
+// ErrNotFound is returned when a resource is not found
+var ErrNotFound = errors.New("not found")
 
 // WorkerInfo holds information about a registered worker.
 //
 // ARCHITECTURAL NOTE: This struct is duplicated in worker.WorkerInfo with slight
 // differences. This is intentional for layer separation:
 //
-//   - storage.WorkerInfo: Persistence layer with int64 timestamp for efficient BoltDB
-//     serialization and database operations.
+//   - storage.WorkerInfo: the form kept in the Raft FSM and its JSON snapshots,
+//     with an int64 timestamp.
 //
 //   - worker.WorkerInfo: In-memory representation with time.Time for fast time-based
 //     operations in scheduling and health monitoring.

@@ -152,6 +152,11 @@ func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) error {
 	if err := future.Error(); err != nil {
 		return fmt.Errorf("failed to apply command: %w", err)
 	}
+	// Raft committed the entry; the FSM reports a refused command (unknown
+	// job, invalid state change) through its response.
+	if err, ok := future.Response().(error); ok {
+		return fmt.Errorf("command rejected by state machine: %w", err)
+	}
 	return nil
 }
 
@@ -163,6 +168,18 @@ func (rn *RaftNode) IsLeader() bool {
 // Leader returns the address of the current leader
 func (rn *RaftNode) Leader() string {
 	return string(rn.raft.Leader())
+}
+
+// LeaderID returns the node ID of the current leader, or "" if none is known
+func (rn *RaftNode) LeaderID() string {
+	_, id := rn.raft.LeaderWithID()
+	return string(id)
+}
+
+// LeaderCh delivers true when this node becomes leader and false when it
+// stops being leader. Raft has one such channel, so only one caller may read it.
+func (rn *RaftNode) LeaderCh() <-chan bool {
+	return rn.raft.LeaderCh()
 }
 
 // NodeID returns the node ID of this Raft node

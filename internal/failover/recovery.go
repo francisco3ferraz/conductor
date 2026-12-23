@@ -8,7 +8,6 @@ import (
 
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/storage"
 	"go.uber.org/zap"
 )
 
@@ -21,13 +20,11 @@ type SchedulerInterface interface {
 // RecoveryManager handles job recovery and reassignment when workers fail
 type RecoveryManager struct {
 	scheduler     SchedulerInterface
-	jobStore      storage.Store
 	fsm           JobStateMachine
 	applyCmd      *consensus.ApplyCommand
 	logger        *zap.Logger
 	mu            sync.RWMutex
 	recoveryQueue chan string // Worker IDs that need recovery
-	maxRetries    int
 	retryDelay    time.Duration
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -40,8 +37,6 @@ type RecoveryManager struct {
 type JobStateMachine interface {
 	GetJob(id string) (*job.Job, error)
 	ListJobs() []*job.Job
-	AssignJob(jobID, workerID string) error
-	FailJob(jobID, errorMsg string) error
 	ListDLQJobs() []*job.Job
 	GetDLQJob(id string) (*job.Job, error)
 }
@@ -61,10 +56,8 @@ type RecoveryStats struct {
 func NewRecoveryManager(
 	ctx context.Context,
 	scheduler SchedulerInterface,
-	jobStore storage.Store,
 	fsm JobStateMachine,
 	applyCmd *consensus.ApplyCommand,
-	maxRetries int,
 	retryDelay time.Duration,
 	logger *zap.Logger,
 ) *RecoveryManager {
@@ -72,12 +65,10 @@ func NewRecoveryManager(
 
 	return &RecoveryManager{
 		scheduler:     scheduler,
-		jobStore:      jobStore,
 		fsm:           fsm,
 		applyCmd:      applyCmd,
 		logger:        logger,
 		recoveryQueue: make(chan string, 100), // Buffer for worker failures
-		maxRetries:    maxRetries,
 		retryDelay:    retryDelay,
 		ctx:           childCtx,
 		cancel:        cancel,
@@ -90,7 +81,6 @@ func (rm *RecoveryManager) Start() {
 	go rm.recoveryWorker()
 
 	rm.logger.Info("Recovery manager started",
-		zap.Int("max_retries", rm.maxRetries),
 		zap.Duration("retry_delay", rm.retryDelay),
 	)
 }
@@ -217,43 +207,11 @@ func (rm *RecoveryManager) recoverWorkerJobs(workerID string) error {
 	return nil
 }
 
-// recoverJob attempts to recover a single job
+// recoverJob counts the lost attempt as a failure. The FSM then re-queues the
+// job, or moves it to the DLQ if that was its last attempt.
 func (rm *RecoveryManager) recoverJob(j *job.Job) error {
-	// Check if we should retry or fail the job
-	if j.RetryCount >= rm.maxRetries {
-		rm.logger.Warn("Job exceeded max retries, moving to dead letter queue",
-			zap.String("job_id", j.ID),
-			zap.String("job_type", j.Type.String()),
-			zap.Int("retry_count", j.RetryCount),
-			zap.Int("max_retries", rm.maxRetries),
-		)
-
-		// First fail the job
-		errMsg := fmt.Sprintf("Permanent failure: worker failures exceeded max retries (%d/%d)", j.RetryCount, rm.maxRetries)
-		if err := rm.fsm.FailJob(j.ID, errMsg); err != nil {
-			return fmt.Errorf("failed to mark job as failed: %w", err)
-		}
-
-		// Then move to DLQ via Raft command
-		reason := fmt.Sprintf("max_retries_exceeded: %d/%d attempts", j.RetryCount, rm.maxRetries)
-		if err := rm.applyCmd.MoveToDLQ(j.ID, reason); err != nil {
-			rm.logger.Error("Failed to move job to DLQ",
-				zap.String("job_id", j.ID),
-				zap.Error(err))
-			// Don't fail the recovery operation if DLQ move fails
-			// The job is already marked as failed
-		} else {
-			rm.logger.Info("Job moved to dead letter queue",
-				zap.String("job_id", j.ID),
-				zap.String("reason", reason))
-		}
-
-		return nil
-	}
-
-	// Reset job for reassignment
-	if err := rm.resetJobForReassignment(j); err != nil {
-		return fmt.Errorf("failed to reset job for reassignment: %w", err)
+	if err := rm.applyCmd.FailJob(j.ID, j.AssignedTo, fmt.Sprintf("worker %s failed", j.AssignedTo)); err != nil {
+		return fmt.Errorf("failed to record lost attempt: %w", err)
 	}
 
 	// Add delay before reassignment to allow system to stabilize
@@ -270,16 +228,8 @@ func (rm *RecoveryManager) recoverJob(j *job.Job) error {
 		}
 	}
 
-	// Check if there are any healthy workers available
-	if !rm.hasHealthyWorkers() {
-		rm.logger.Warn("No healthy workers available for job reassignment",
-			zap.String("job_id", j.ID),
-		)
-		// Job remains in pending state until workers become available
-		return nil
-	}
-
-	// Attempt to reassign the job to a different worker
+	// Attempt to reassign. With no worker available the job stays pending and
+	// the scheduler loop assigns it once one is.
 	if err := rm.scheduler.TriggerAssignment(rm.ctx); err != nil {
 		rm.logger.Error("Failed to trigger job reassignment",
 			zap.String("job_id", j.ID),
@@ -288,85 +238,10 @@ func (rm *RecoveryManager) recoverJob(j *job.Job) error {
 		return err
 	}
 
-	rm.logger.Info("Job queued for reassignment",
+	rm.logger.Info("Recovered job from failed worker",
 		zap.String("job_id", j.ID),
 		zap.String("failed_worker", j.AssignedTo),
-		zap.Int("retry_count", j.RetryCount+1),
 	)
-
-	return nil
-}
-
-// resetJobForReassignment resets a job's state so it can be reassigned via Raft
-func (rm *RecoveryManager) resetJobForReassignment(j *job.Job) error {
-	// Use Raft command to ensure distributed consistency
-	if err := rm.applyCmd.RetryJob(j.ID); err != nil {
-		return fmt.Errorf("failed to apply retry command: %w", err)
-	}
-
-	rm.logger.Debug("Job reset for reassignment via Raft",
-		zap.String("job_id", j.ID),
-		zap.Int("new_retry_count", j.RetryCount+1))
-
-	return nil
-}
-
-// hasHealthyWorkers checks if there are any active workers available
-func (rm *RecoveryManager) hasHealthyWorkers() bool {
-	workers, err := rm.jobStore.ListWorkers()
-	if err != nil {
-		rm.logger.Error("Failed to list workers", zap.Error(err))
-		return false
-	}
-
-	for _, w := range workers {
-		if w.Status == "active" {
-			return true
-		}
-	}
-	return false
-}
-
-// RecoverOrphanedJobs finds and recovers jobs that may have been orphaned
-func (rm *RecoveryManager) RecoverOrphanedJobs() error {
-	rm.logger.Info("Starting orphaned job recovery scan")
-
-	jobs := rm.fsm.ListJobs()
-	var orphanedJobs []*job.Job
-	timeout := 10 * time.Minute // Jobs running for more than 10 minutes without heartbeat
-
-	for _, j := range jobs {
-		if j.Status == job.StatusRunning {
-			// Check if job has been running too long without update
-			if time.Since(j.StartedAt) > timeout {
-				orphanedJobs = append(orphanedJobs, j)
-			}
-		}
-	}
-
-	if len(orphanedJobs) == 0 {
-		rm.logger.Info("No orphaned jobs found")
-		return nil
-	}
-
-	rm.logger.Warn("Found potentially orphaned jobs",
-		zap.Int("count", len(orphanedJobs)),
-	)
-
-	for _, j := range orphanedJobs {
-		rm.logger.Warn("Recovering orphaned job",
-			zap.String("job_id", j.ID),
-			zap.String("assigned_to", j.AssignedTo),
-			zap.Duration("running_for", time.Since(j.StartedAt)),
-		)
-
-		if err := rm.recoverJob(j); err != nil {
-			rm.logger.Error("Failed to recover orphaned job",
-				zap.String("job_id", j.ID),
-				zap.Error(err),
-			)
-		}
-	}
 
 	return nil
 }

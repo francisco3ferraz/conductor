@@ -1,0 +1,193 @@
+package rpc
+
+import (
+	"context"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/internal/job"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"google.golang.org/grpc"
+)
+
+// fakeMaster answers worker calls as a leader, or as a follower that names
+// leaderHint as the leader.
+type fakeMaster struct {
+	proto.UnimplementedMasterServiceServer
+	leader       bool
+	leaderHint   string
+	rejectResult bool
+	// hangResults makes ReportResult wait until the caller goes away, after
+	// signalling on resultStarted.
+	hangResults   bool
+	resultStarted chan struct{}
+
+	mu         sync.Mutex
+	registered []string
+	results    []string
+}
+
+func (m *fakeMaster) RegisterWorker(_ context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
+	if !m.leader {
+		return &proto.RegisterWorkerResponse{NotLeader: true, LeaderAddr: m.leaderHint}, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.registered = append(m.registered, req.WorkerId)
+	return &proto.RegisterWorkerResponse{Success: true}, nil
+}
+
+func (m *fakeMaster) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
+	if m.hangResults {
+		m.resultStarted <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if !m.leader {
+		return &proto.ReportResultResponse{NotLeader: true, LeaderAddr: m.leaderHint}, nil
+	}
+	if m.rejectResult {
+		return &proto.ReportResultResponse{Message: "job not found"}, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.results = append(m.results, req.JobId)
+	return &proto.ReportResultResponse{Success: true}, nil
+}
+
+func (m *fakeMaster) calls() (registered, results []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.registered, m.results
+}
+
+func serve(t *testing.T, m *fakeMaster) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	s := grpc.NewServer()
+	proto.RegisterMasterServiceServer(s, m)
+	go func() { _ = s.Serve(l) }()
+	t.Cleanup(s.Stop)
+	return l.Addr().String()
+}
+
+// deadAddr returns an address nothing listens on.
+func deadAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	return addr
+}
+
+func newTestClient(t *testing.T, masters ...string) *WorkerClient {
+	t.Helper()
+	c, err := NewWorkerClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func testCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// A worker is registered only with the master it currently talks to: after
+// moving to another master the leader there has not accepted it yet.
+func TestWorkerClientRegisteredFollowsCurrentMaster(t *testing.T) {
+	first, second := serve(t, &fakeMaster{leader: true}), serve(t, &fakeMaster{leader: true})
+	c := newTestClient(t, first, second)
+	assert.False(t, c.Registered(), "before registering")
+
+	require.NoError(t, c.Register(testCtx(t)))
+	assert.True(t, c.Registered())
+
+	require.NoError(t, c.switchMaster(first, ""))
+	assert.False(t, c.Registered(), "moved to a master it has not registered with")
+
+	require.NoError(t, c.Register(testCtx(t)))
+	assert.True(t, c.Registered())
+}
+
+func TestWorkerClientSkipsUnreachableMaster(t *testing.T) {
+	leader := &fakeMaster{leader: true}
+	c := newTestClient(t, deadAddr(t), serve(t, leader))
+
+	require.NoError(t, c.Register(testCtx(t)))
+	require.NoError(t, c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}))
+
+	registered, results := leader.calls()
+	assert.Equal(t, []string{"worker-1"}, registered)
+	assert.Equal(t, []string{"job-1"}, results)
+}
+
+func TestWorkerClientFollowsLeaderHint(t *testing.T) {
+	leader := &fakeMaster{leader: true}
+	leaderAddr := serve(t, leader)
+	// The hinted leader is not in the worker's list, so only the hint can lead there.
+	follower := &fakeMaster{leaderHint: leaderAddr}
+	c := newTestClient(t, serve(t, follower), deadAddr(t))
+
+	require.NoError(t, c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}))
+
+	registered, results := leader.calls()
+	assert.Equal(t, []string{"worker-1"}, registered, "the worker registers with a new leader before reporting")
+	assert.Equal(t, []string{"job-1"}, results)
+}
+
+func TestWorkerClientRegistersAgainAfterLeaderChange(t *testing.T) {
+	first := &fakeMaster{leader: true}
+	second := &fakeMaster{leader: true}
+	firstAddr := serve(t, first)
+	c := newTestClient(t, firstAddr, serve(t, second))
+	require.NoError(t, c.Register(testCtx(t)))
+
+	first.leader = false // first steps down without knowing the new leader
+	require.NoError(t, c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}))
+
+	registered, results := second.calls()
+	assert.Equal(t, []string{"worker-1"}, registered)
+	assert.Equal(t, []string{"job-1"}, results)
+}
+
+// While a result is in flight to one master, another call (in production the
+// heartbeat) moves the client to the next master and closes the connection
+// the result was using. The result must still be delivered.
+func TestWorkerClientRetriesCallCutOffBySwitch(t *testing.T) {
+	stuck := &fakeMaster{leader: true, hangResults: true, resultStarted: make(chan struct{}, 1)}
+	next := &fakeMaster{leader: true}
+	stuckAddr := serve(t, stuck)
+	c := newTestClient(t, stuckAddr, serve(t, next))
+	require.NoError(t, c.Register(testCtx(t)))
+
+	done := make(chan error, 1)
+	go func() { done <- c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}) }()
+	<-stuck.resultStarted
+	require.NoError(t, c.switchMaster(stuckAddr, ""))
+
+	require.NoError(t, <-done)
+	_, results := next.calls()
+	assert.Equal(t, []string{"job-1"}, results)
+}
+
+func TestWorkerClientReturnsRejection(t *testing.T) {
+	leader := &fakeMaster{leader: true, rejectResult: true}
+	other := &fakeMaster{leader: true}
+	c := newTestClient(t, serve(t, leader), serve(t, other))
+
+	err := c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "job not found")
+
+	registered, _ := other.calls()
+	assert.Empty(t, registered, "a leader's rejection must not send the worker to another master")
+}

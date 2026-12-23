@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -20,8 +19,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/scheduler"
 	"github.com/francisco3ferraz/conductor/internal/security"
-	"github.com/francisco3ferraz/conductor/internal/storage"
-	"github.com/francisco3ferraz/conductor/internal/tracing"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -47,34 +44,7 @@ func main() {
 	}
 	defer logger.Sync()
 
-	// Initialize distributed tracing
-	tracingConfig := tracing.DefaultConfig()
-	tracingConfig.ServiceName = "conductor-master"
-	tracingConfig.ServiceVersion = "1.0.0"
-	tracingConfig.Environment = string(cfg.Profile)
-
-	// Match tracing security to profile (production = secure, dev = insecure)
-	if cfg.Profile == config.ProfileProduction || cfg.Profile == config.ProfileStaging {
-		tracingConfig.Insecure = false
-		logger.Info("Tracing configured for secure OTLP connection")
-	} else {
-		tracingConfig.Insecure = true
-		logger.Info("Tracing configured for insecure OTLP connection (development mode)")
-	}
-
 	ctx := context.Background()
-	tracingShutdown, err := tracing.Initialize(ctx, tracingConfig)
-	if err != nil {
-		logger.Error("Failed to initialize tracing", zap.Error(err))
-		// Don't exit - tracing is optional in development
-	} else {
-		defer tracingShutdown()
-		logger.Info("Distributed tracing initialized",
-			zap.String("service", tracingConfig.ServiceName),
-			zap.String("endpoint", tracingConfig.OTLPEndpoint),
-			zap.Bool("secure", !tracingConfig.Insecure),
-		)
-	}
 
 	logger.Info("Starting master node",
 		zap.String("node_id", cfg.Cluster.NodeID),
@@ -83,22 +53,11 @@ func main() {
 		zap.String("profile", string(cfg.Profile)),
 	)
 
-	// Initialize storage with BoltDB
-	boltPath := filepath.Join(cfg.Cluster.DataDir, "jobs.db")
-	store, err := storage.NewBoltStore(boltPath)
-	if err != nil {
-		logger.Fatal("Failed to create bolt store", zap.Error(err))
-	}
-	defer store.Close()
-
-	logger.Info("Storage initialized", zap.String("type", "boltdb"), zap.String("path", boltPath))
-
 	// Initialize Prometheus metrics
 	m := metrics.NewMetrics("conductor")
 	logger.Info("Prometheus metrics initialized")
 
-	// Initialize Raft FSM with tracing context and metrics
-	fsm := consensus.NewFSM(ctx, m, logger)
+	fsm := consensus.NewFSM(m, logger)
 
 	// Initialize security components
 	var raftTLSConfig *security.TLSConfig
@@ -161,11 +120,22 @@ func main() {
 	}
 	certManager := security.NewCertManager(tlsConfig, logger)
 
+	// peerCreds secure every call this master makes to other nodes: joining,
+	// forwarding to the leader, and pushing jobs to workers.
+	peerCreds := insecure.NewCredentials()
+	if cfg.Security.TLS.Enabled {
+		peerCreds, err = certManager.LoadOrGenerateClientTLS()
+		if err != nil {
+			logger.Fatal("Failed to load TLS client credentials", zap.Error(err))
+		}
+	}
+
 	raftNode, err := consensus.NewRaftNode(raftConfig, fsm, logger)
 	if err != nil {
 		logger.Fatal("Failed to create Raft node", zap.Error(err))
 	}
 	defer raftNode.Shutdown()
+	m.ObserveCluster(fsm.JobCounts, raftNode.IsLeader)
 
 	logger.Info("Raft node initialized",
 		zap.String("node_id", raftConfig.NodeID),
@@ -179,19 +149,7 @@ func main() {
 			zap.String("join_addr", cfg.Cluster.JoinAddr),
 		)
 
-		// Create gRPC client to join
-		var opts []grpc.DialOption
-		if cfg.Security.TLS.Enabled {
-			creds, err := certManager.LoadOrGenerateClientTLS()
-			if err != nil {
-				logger.Fatal("Failed to load TLS credentials for join", zap.Error(err))
-			}
-			opts = append(opts, grpc.WithTransportCredentials(creds))
-		} else {
-			opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
-		}
-
-		conn, err := grpc.NewClient(cfg.Cluster.JoinAddr, opts...)
+		conn, err := grpc.NewClient(cfg.Cluster.JoinAddr, grpc.WithTransportCredentials(peerCreds))
 		if err != nil {
 			logger.Fatal("Failed to connect to cluster", zap.Error(err))
 		}
@@ -199,8 +157,7 @@ func main() {
 
 		client := proto.NewMasterServiceClient(conn)
 
-		// Generate token for join request (using admin role for cluster management)
-		token, err := authManager.GenerateToken("system-node-"+cfg.Cluster.NodeID, []string{"admin"}, 5*time.Minute)
+		token, err := authManager.GenerateToken("system-node-"+cfg.Cluster.NodeID, 5*time.Minute)
 		if err != nil {
 			logger.Fatal("Failed to generate token for join", zap.Error(err))
 		}
@@ -233,73 +190,9 @@ func main() {
 		logger.Info("Leader elected", zap.String("leader", raftNode.Leader()))
 	}
 
-	// Initialize auth manager (already initialized above)
-
-	// Initialize RBAC if enabled
-	var rbac *security.RBAC
-	logger.Info("RBAC configuration",
-		zap.Bool("enabled", cfg.Security.RBAC.Enabled),
-		zap.String("policy_file", cfg.Security.RBAC.PolicyFile))
-	if cfg.Security.RBAC.Enabled {
-		rbacConfig := &security.RBACConfig{
-			Enabled:         cfg.Security.RBAC.Enabled,
-			DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
-			PolicyFile:      cfg.Security.RBAC.PolicyFile,
-		}
-		rbac = security.NewRBAC(rbacConfig, logger)
-
-		// Define default policies for all endpoints
-		// rbac.DefineDefaultPolicies()
-
-		// Add default admin user for testing
-		if err := rbac.AddUser("admin", "admin", "admin"); err != nil {
-			logger.Fatal("Failed to create admin user", zap.Error(err))
-		}
-
-		// Wire RBAC as role provider for auth manager
-		authManager.SetRoleProvider(rbac)
-		logger.Info("RBAC enabled with default policies and connected to auth manager")
-	}
-
-	// Initialize rate limiter
-	var rateLimiter *security.RateLimiter
-	logger.Info("Rate limit configuration",
-		zap.Bool("enabled", cfg.Security.RateLimit.Enabled),
-		zap.Float64("requests_per_sec", cfg.Security.RateLimit.RequestsPerSec),
-		zap.Int("burst", cfg.Security.RateLimit.Burst))
-	if cfg.Security.RateLimit.Enabled {
-		// Pass the config struct directly - no need to recreate it
-		rateLimiter = security.NewRateLimiter(&cfg.Security.RateLimit, logger)
-		logger.Info("Rate limiting enabled",
-			zap.Float64("requests_per_sec", cfg.Security.RateLimit.RequestsPerSec),
-			zap.Int("burst", cfg.Security.RateLimit.Burst))
-	} else {
-		// Create disabled rate limiter for consistency
-		disabledConfig := cfg.Security.RateLimit
-		disabledConfig.Enabled = false
-		rateLimiter = security.NewRateLimiter(&disabledConfig, logger)
-		logger.Warn("Rate limiting DISABLED - vulnerable to DoS attacks")
-	}
-	defer rateLimiter.Shutdown()
-
-	// Get tracing-enabled gRPC server options
 	grpcOpts := rpc.GetServerInterceptors(logger)
 
-	// Add additional interceptors (order matters: rate limit -> auth -> RBAC)
-	additionalInterceptors := []grpc.UnaryServerInterceptor{
-		security.RateLimitInterceptor(rateLimiter, logger), // Rate limit first
-		authManager.AuthInterceptor(),                      // Then authenticate
-	}
-
-	// Add RBAC interceptor if enabled
-	if rbac != nil {
-		additionalInterceptors = append(additionalInterceptors, rbac.RBACInterceptor())
-	}
-
-	// Combine with existing server options
-	if len(additionalInterceptors) > 0 {
-		grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(additionalInterceptors...))
-	}
+	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()))
 
 	// Load TLS credentials for gRPC if enabled
 	if cfg.Security.TLS.Enabled {
@@ -317,18 +210,14 @@ func main() {
 
 	// Create gRPC server with security
 	grpcServer := grpc.NewServer(grpcOpts...)
-	masterSvc := rpc.NewMasterServer(raftNode, fsm, cfg, logger)
+	masterSvc := rpc.NewMasterServer(raftNode, fsm, cfg, peerCreds, logger)
 	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
 
 	// Create and start scheduler with parent context for proper lifecycle management
-	sched := scheduler.NewScheduler(ctx, raftNode, fsm, cfg, m, logger)
+	sched := scheduler.NewScheduler(ctx, raftNode, fsm, cfg, peerCreds, m, logger)
 
 	// Configure scheduling policy based on config
-	policy := getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy, logger)
-	sched.SetSchedulingPolicy(policy)
-
-	// Set job store for recovery manager
-	sched.SetJobStore(store)
+	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
 
 	// Wire scheduler to master server
 	masterSvc.SetScheduler(sched)
@@ -372,7 +261,7 @@ func main() {
 	// Create HTTP server for health checks
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
-	mux.HandleFunc("/ready", readyHandler(logger, store))
+	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
 	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
 	mux.HandleFunc("/failover/status", failoverStatusHandler(logger, sched))
 
@@ -408,11 +297,6 @@ func main() {
 
 	// Stop scheduler first (stops failover components)
 	sched.Stop()
-
-	// Shutdown auth manager to stop token cleanup goroutine
-	if err := authManager.Shutdown(); err != nil {
-		logger.Error("Auth manager shutdown error", zap.Error(err))
-	}
 
 	// Shutdown master service to close forwarder connections
 	if err := masterSvc.Shutdown(); err != nil {
@@ -460,12 +344,11 @@ func healthHandler(logger *zap.Logger) http.HandlerFunc {
 	}
 }
 
-func readyHandler(logger *zap.Logger, store storage.Store) http.HandlerFunc {
+// readyHandler reports ready once this node knows a Raft leader: without one
+// it can neither apply writes nor forward them.
+func readyHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Check if storage is accessible
-		_, err := store.ListJobs(storage.JobFilter{Limit: 1})
-		if err != nil {
-			logger.Error("Storage health check failed", zap.Error(err))
+		if raftNode.Leader() == "" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			if _, writeErr := w.Write([]byte("NOT READY")); writeErr != nil {
 				logger.Error("Failed to write not ready response", zap.Error(writeErr))
@@ -561,26 +444,14 @@ func clusterStatusHandler(logger *zap.Logger, raftNode *consensus.RaftNode) http
 	}
 }
 
-// getSchedulingPolicy creates a scheduling policy based on the configured name
-func getSchedulingPolicy(policyName string, logger *zap.Logger) scheduler.SchedulingPolicy {
+// getSchedulingPolicy creates the scheduling policy config.Validate accepted.
+func getSchedulingPolicy(policyName string) scheduler.SchedulingPolicy {
 	switch policyName {
 	case "round-robin":
-		logger.Info("Using round-robin scheduling policy")
 		return scheduler.NewRoundRobinPolicy()
 	case "least-loaded":
-		logger.Info("Using least-loaded scheduling policy")
 		return scheduler.NewLeastLoadedPolicy()
-	case "priority":
-		logger.Info("Using priority scheduling policy")
-		return scheduler.NewPriorityPolicy()
-	case "random":
-		logger.Info("Using random scheduling policy")
-		return scheduler.NewRandomPolicy()
-	case "capacity-aware":
-		logger.Info("Using capacity-aware scheduling policy")
-		return scheduler.NewCapacityAwarePolicy()
 	default:
-		logger.Warn("Unknown scheduling policy, using least-loaded", zap.String("policy", policyName))
-		return scheduler.NewLeastLoadedPolicy()
+		panic(fmt.Sprintf("unknown scheduling policy %q passed validation", policyName))
 	}
 }

@@ -3,6 +3,8 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -15,7 +17,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 )
 
 // Scheduler assigns jobs to workers
@@ -34,8 +36,9 @@ type Scheduler struct {
 	failureDetector *failover.FailureDetector
 	recoveryManager *failover.RecoveryManager
 
-	// Connection pooling for worker gRPC connections
+	// Connection pooling for worker gRPC connections, dialled with workerCreds
 	workerConns map[string]*grpc.ClientConn
+	workerCreds credentials.TransportCredentials
 	connMu      sync.RWMutex
 
 	// Parent context for lifecycle management
@@ -44,23 +47,31 @@ type Scheduler struct {
 	// Metrics
 	metrics *metrics.Metrics
 
+	// missingSince records, per worker, when each job Raft assigns to that
+	// worker was first missing from its heartbeat. Only the leader fills it.
+	missingSince map[string]map[string]time.Time
+	missingMu    sync.Mutex
+
 	stopCh chan struct{}
 }
 
-// NewScheduler creates a new job scheduler
-func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
+// NewScheduler creates a new job scheduler. workerCreds secure the calls
+// that push and cancel jobs on workers.
+func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
 	s := &Scheduler{
-		raftNode:    raftNode,
-		fsm:         fsm,
-		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout, metrics),
-		logger:      logger,
-		cfg:         cfg,
-		registry:    worker.NewRegistry(),
-		policy:      NewLeastLoadedPolicy(), // Default to least-loaded policy
-		workerConns: make(map[string]*grpc.ClientConn),
-		ctx:         ctx,
-		metrics:     metrics,
-		stopCh:      make(chan struct{}),
+		raftNode:     raftNode,
+		fsm:          fsm,
+		applier:      consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		logger:       logger,
+		cfg:          cfg,
+		registry:     worker.NewRegistry(),
+		policy:       NewLeastLoadedPolicy(), // Default to least-loaded policy
+		workerConns:  make(map[string]*grpc.ClientConn),
+		workerCreds:  workerCreds,
+		ctx:          ctx,
+		metrics:      metrics,
+		missingSince: make(map[string]map[string]time.Time),
+		stopCh:       make(chan struct{}),
 	}
 
 	// Initialize failover components
@@ -75,8 +86,14 @@ func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consen
 		logger,
 	)
 
-	// Recovery manager will be initialized when we have a job store
-	// This happens in SetJobStore method
+	s.recoveryManager = failover.NewRecoveryManager(
+		ctx,
+		s,
+		fsm,
+		s.applier,
+		5*time.Second, // Retry delay
+		logger,
+	)
 
 	return s
 }
@@ -93,6 +110,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	if s.recoveryManager != nil {
 		go s.recoveryManager.Start()
 	}
+	go s.watchLeadership(ctx)
 
 	s.logger.Info("Scheduler started")
 
@@ -123,6 +141,70 @@ func (s *Scheduler) Start(ctx context.Context) {
 			}()
 		}
 	}
+}
+
+// watchLeadership runs the setup this master needs each time it becomes leader.
+func (s *Scheduler) watchLeadership(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case isLeader := <-s.raftNode.LeaderCh():
+			if isLeader {
+				s.takeLeadership(ctx)
+			}
+		}
+	}
+}
+
+// takeLeadership prepares this master to lead: it catches up with the Raft
+// log, takes over the replicated worker list, then announces its gRPC address
+// so followers start forwarding to it. It retries until it succeeds or
+// leadership is lost, because until then nothing can be scheduled.
+func (s *Scheduler) takeLeadership(ctx context.Context) {
+	host, _, err := net.SplitHostPort(s.cfg.Cluster.BindAddr)
+	if err != nil {
+		s.logger.Error("Cannot take leadership: invalid bind address", zap.String("bind_addr", s.cfg.Cluster.BindAddr), zap.Error(err))
+		return
+	}
+	grpcAddr := net.JoinHostPort(host, strconv.Itoa(s.cfg.GRPC.MasterPort))
+
+	for s.raftNode.IsLeader() {
+		err := s.raftNode.Barrier(s.cfg.Raft.BarrierTimeout)
+		if err == nil {
+			s.loadWorkersFromRaft()
+			err = s.applier.SetLeader(s.raftNode.NodeID(), grpcAddr)
+		}
+		if err == nil {
+			s.logger.Info("Took leadership", zap.String("grpc_addr", grpcAddr))
+			return
+		}
+		s.logger.Error("Failed to take leadership, retrying", zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// loadWorkersFromRaft replaces this master's in-memory worker list with the
+// replicated one. Each worker gets a fresh heartbeat time, so it has a full
+// heartbeat timeout to reach the new leader before its jobs are retried.
+func (s *Scheduler) loadWorkersFromRaft() {
+	for _, w := range s.registry.List() {
+		s.registry.Unregister(w.ID)
+		s.failureDetector.UnregisterWorker(w.ID)
+	}
+	workers := s.fsm.ListWorkers()
+	for _, w := range workers {
+		s.registry.Register(w.ID, w.Address, w.MaxConcurrentJobs)
+		s.failureDetector.RegisterWorker(w)
+	}
+	s.missingMu.Lock()
+	s.missingSince = make(map[string]map[string]time.Time)
+	s.missingMu.Unlock()
+	s.logger.Info("Loaded workers from Raft", zap.Int("count", len(workers)))
 }
 
 // Stop stops the scheduler
@@ -187,7 +269,7 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 
 			// Then fail the job in Raft FSM
 			timeoutErr := fmt.Sprintf("job timed out after %v", j.TimeoutDuration())
-			if err := s.applier.FailJob(j.ID, timeoutErr); err != nil {
+			if err := s.applier.FailJob(j.ID, j.AssignedTo, timeoutErr); err != nil {
 				s.logger.Error("Failed to timeout job",
 					zap.String("job_id", j.ID),
 					zap.Error(err),
@@ -328,7 +410,6 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				policyName = policy.Name()
 			}
 			s.metrics.RecordSchedulingAttempt(policyName, "success", schedulingLatency)
-			s.metrics.JobsActive.Inc()
 		}
 
 		// Update worker's active job count in registry (not on the local copy!)
@@ -442,42 +523,7 @@ func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
 	defer s.mu.Unlock()
 
 	s.policy = policy
-	s.logger.Info("Scheduling policy updated", zap.String("policy", getPolicyName(policy)))
-}
-
-// getPolicyName returns a human-readable name for the policy
-func getPolicyName(policy SchedulingPolicy) string {
-	switch policy.(type) {
-	case *RoundRobinPolicy:
-		return "round-robin"
-	case *LeastLoadedPolicy:
-		return "least-loaded"
-	case *PriorityPolicy:
-		return "priority"
-	case *RandomPolicy:
-		return "random"
-	case *CapacityAwarePolicy:
-		return "capacity-aware"
-	default:
-		return "unknown"
-	}
-}
-
-// SetJobStore initializes the recovery manager with a job store
-func (s *Scheduler) SetJobStore(jobStore storage.Store) {
-	if s.recoveryManager == nil {
-		// Use scheduler's parent context for recovery manager lifecycle
-		s.recoveryManager = failover.NewRecoveryManager(
-			s.ctx,         // Parent context for proper shutdown propagation
-			s,             // Pass scheduler reference
-			jobStore,      // Job storage
-			s.fsm,         // FSM for job state management
-			s.applier,     // ApplyCommand for DLQ operations
-			3,             // Max retries
-			5*time.Second, // Retry delay
-			s.logger,
-		)
-	}
+	s.logger.Info("Scheduling policy updated", zap.String("policy", policy.Name()))
 }
 
 // TriggerAssignment triggers the job assignment process
@@ -490,6 +536,11 @@ func (s *Scheduler) TriggerAssignment(ctx context.Context) error {
 
 // handleWorkerFailure handles worker failure detected by failure detector
 func (s *Scheduler) handleWorkerFailure(workerID string) {
+	// A master that lost leadership keeps its old worker list until it leads
+	// again; only the leader may act on a failure.
+	if !s.raftNode.IsLeader() {
+		return
+	}
 	s.logger.Warn("Worker failure detected by scheduler",
 		zap.String("worker_id", workerID),
 	)
@@ -504,13 +555,91 @@ func (s *Scheduler) handleWorkerFailure(workerID string) {
 }
 
 // RecordWorkerHeartbeat records a heartbeat from a worker
-func (s *Scheduler) RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats) {
+func (s *Scheduler) RecordWorkerHeartbeat(workerID string, stats *failover.WorkerStats, heldJobIDs, runningJobIDs []string) {
 	if s.failureDetector != nil {
 		s.failureDetector.RecordHeartbeat(workerID, stats)
 	}
 
 	// Also update the local registry
 	s.registry.UpdateHeartbeat(workerID, int(stats.ActiveJobs))
+
+	now := time.Now()
+	s.recordStarts(workerID, runningJobIDs, now)
+	s.reconcileAssignments(workerID, heldJobIDs, now)
+}
+
+// recordStarts moves the jobs a worker reports running from assigned to
+// running in Raft, which starts their timeout. The start time is when the
+// leader heard about it, up to one heartbeat after the worker began.
+func (s *Scheduler) recordStarts(workerID string, runningJobIDs []string, now time.Time) {
+	for _, id := range runningJobIDs {
+		j, err := s.fsm.GetJob(id)
+		if err != nil || j.AssignedTo != workerID || j.Status != job.StatusAssigned {
+			continue // already recorded, or no longer this worker's attempt
+		}
+		if err := s.applier.StartJob(id, workerID, now); err != nil {
+			s.logger.Error("Failed to record job start", zap.String("job_id", id), zap.Error(err))
+		}
+	}
+}
+
+// lostAssignmentGrace is how long a job assigned to a worker may be missing
+// from its heartbeats before it is re-queued. It covers a push still in
+// flight (up to the assignment timeout) and a heartbeat built just before the
+// push arrived (the next heartbeat lists it).
+func (s *Scheduler) lostAssignmentGrace() time.Duration {
+	return s.cfg.Scheduler.AssignmentTimeout + 2*s.cfg.Worker.HeartbeatInterval
+}
+
+// reconcileAssignments re-queues jobs that Raft gives to workerID but the
+// worker does not hold. An assigned job was never received (a leader recorded
+// the assignment and died before pushing it), so it is re-queued without
+// spending an attempt. A running job was lost by the worker, for example in a
+// restart, so the attempt counts as failed.
+func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, now time.Time) {
+	held := make(map[string]bool, len(heldJobIDs))
+	for _, id := range heldJobIDs {
+		held[id] = true
+	}
+
+	s.missingMu.Lock()
+	defer s.missingMu.Unlock()
+
+	// Rebuilt on every heartbeat, so jobs that completed or arrived drop out.
+	prev := s.missingSince[workerID]
+	missing := make(map[string]time.Time)
+	for _, j := range s.fsm.ListJobs() {
+		active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
+		if j.AssignedTo != workerID || !active || held[j.ID] {
+			continue
+		}
+		since, seen := prev[j.ID]
+		if !seen {
+			since = now
+		}
+		if now.Sub(since) < s.lostAssignmentGrace() {
+			missing[j.ID] = since
+			continue
+		}
+		var err error
+		if j.Status == job.StatusAssigned {
+			err = s.applier.UnassignJob(j.ID)
+		} else {
+			err = s.applier.FailJob(j.ID, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
+		}
+		if err != nil {
+			s.logger.Error("Failed to re-queue lost job", zap.String("job_id", j.ID), zap.Error(err))
+			missing[j.ID] = since
+			continue
+		}
+		s.logger.Warn("Re-queued job its worker does not hold",
+			zap.String("job_id", j.ID),
+			zap.String("worker_id", workerID),
+			zap.String("was", j.Status.String()),
+			zap.Duration("missing_for", now.Sub(since)),
+		)
+	}
+	s.missingSince[workerID] = missing
 }
 
 // GetFailureDetector returns the failure detector (for master server integration)
@@ -565,7 +694,7 @@ func (s *Scheduler) getWorkerConnection(addr string) (*grpc.ClientConn, error) {
 	}
 
 	// Create new connection
-	newConn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	newConn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(s.workerCreds))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to worker at %s: %w", addr, err)
 	}

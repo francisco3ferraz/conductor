@@ -1,210 +1,102 @@
 package security
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
-func TestGenerateTokenPair(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
+func newTestAuth(t *testing.T, devMode bool) *AuthManager {
+	return NewAuthManager(&JWTConfig{
 		SecretKey:       "test-secret",
 		Issuer:          "conductor-test",
 		Audience:        "conductor",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		DevelopmentMode: false,
-	}
-
-	auth := NewAuthManager(cfg, logger)
-
-	access, refresh, err := auth.GenerateTokenPair("user123", []string{"admin"})
-	require.NoError(t, err)
-	assert.NotEmpty(t, access)
-	assert.NotEmpty(t, refresh)
-
-	// Verify access token
-	claims, err := auth.ValidateToken(access)
-	require.NoError(t, err)
-	assert.Equal(t, "user123", claims.Subject)
-
-	// Verify refresh token is cached
-	cachedToken, exists := auth.refreshCache["user123"]
-	require.True(t, exists)
-	assert.Equal(t, "user123", cachedToken.UserID)
+		DevelopmentMode: devMode,
+	}, zaptest.NewLogger(t))
 }
 
-func TestRefreshAccessToken(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  1 * time.Second,
-		RefreshTokenTTL: 10 * time.Second,
-		DevelopmentMode: false,
-	}
-
-	auth := NewAuthManager(cfg, logger)
-
-	// Generate initial token pair
-	_, refreshToken, err := auth.GenerateTokenPair("user123", []string{"admin"})
+func TestValidateToken(t *testing.T) {
+	auth := newTestAuth(t, false)
+	token, err := auth.GenerateToken("worker-1", time.Hour)
 	require.NoError(t, err)
 
-	// Wait for access token to expire
-	time.Sleep(2 * time.Second)
-
-	// Refresh access token
-	newAccessToken, err := auth.RefreshAccessToken(refreshToken)
+	claims, err := auth.ValidateToken(token)
 	require.NoError(t, err)
-	assert.NotEmpty(t, newAccessToken)
+	assert.Equal(t, "worker-1", claims.Subject)
 
-	// Verify new access token
-	claims, err := auth.ValidateToken(newAccessToken)
-	require.NoError(t, err)
-	assert.Equal(t, "user123", claims.Subject)
+	_, err = auth.ValidateToken("Bearer " + token)
+	assert.NoError(t, err, "the Bearer prefix is accepted")
 }
 
-func TestRefreshAccessToken_InvalidToken(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		DevelopmentMode: false,
-	}
+func TestValidateTokenRejects(t *testing.T) {
+	auth := newTestAuth(t, false)
 
-	auth := NewAuthManager(cfg, logger)
+	expired, err := auth.GenerateToken("worker-1", -time.Minute)
+	require.NoError(t, err)
+	_, err = auth.ValidateToken(expired)
+	assert.ErrorContains(t, err, "token is expired")
 
-	// Try to refresh with invalid token
-	_, err := auth.RefreshAccessToken("invalid-token")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid refresh token")
+	otherIssuer := NewAuthManager(&JWTConfig{SecretKey: "test-secret", Issuer: "someone-else", Audience: "conductor"}, zaptest.NewLogger(t))
+	wrongIssuer, err := otherIssuer.GenerateToken("worker-1", time.Hour)
+	require.NoError(t, err)
+	_, err = auth.ValidateToken(wrongIssuer)
+	assert.ErrorContains(t, err, "invalid issuer")
+
+	otherSecret := NewAuthManager(&JWTConfig{SecretKey: "other-secret", Issuer: "conductor-test", Audience: "conductor"}, zaptest.NewLogger(t))
+	wrongSecret, err := otherSecret.GenerateToken("worker-1", time.Hour)
+	require.NoError(t, err)
+	_, err = auth.ValidateToken(wrongSecret)
+	assert.ErrorContains(t, err, "signature is invalid")
 }
 
-func TestRefreshAccessToken_Revoked(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		DevelopmentMode: false,
+func callIntercepted(t *testing.T, auth *AuthManager, token string) (handled bool, err error) {
+	t.Helper()
+	ctx := context.Background()
+	if token != "" {
+		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer "+token))
 	}
+	handler := func(context.Context, interface{}) (interface{}, error) {
+		handled = true
+		return nil, nil
+	}
+	_, err = auth.AuthInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/proto.MasterService/SubmitJob"}, handler)
+	return handled, err
+}
 
-	auth := NewAuthManager(cfg, logger)
-
-	// Generate token pair
-	_, refreshToken, err := auth.GenerateTokenPair("user123", []string{"admin"})
+func TestAuthInterceptor(t *testing.T) {
+	auth := newTestAuth(t, false)
+	valid, err := auth.GenerateToken("client", time.Hour)
 	require.NoError(t, err)
 
-	// Revoke refresh token
-	auth.RevokeRefreshToken("user123")
+	handled, err := callIntercepted(t, auth, valid)
+	assert.NoError(t, err)
+	assert.True(t, handled)
 
-	// Try to refresh with revoked token
-	_, err = auth.RefreshAccessToken(refreshToken)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "revoked or invalid")
-}
+	handled, err = callIntercepted(t, auth, "")
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
+	assert.False(t, handled)
 
-func TestRevokeRefreshToken(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		DevelopmentMode: false,
-	}
-
-	auth := NewAuthManager(cfg, logger)
-
-	// Generate token pair
-	_, _, err := auth.GenerateTokenPair("user123", []string{"admin"})
-	require.NoError(t, err)
-
-	// Verify token exists in cache
-	_, exists := auth.refreshCache["user123"]
-	require.True(t, exists)
-
-	// Revoke token
-	auth.RevokeRefreshToken("user123")
-
-	// Verify token removed from cache
-	_, exists = auth.refreshCache["user123"]
-	assert.False(t, exists)
-}
-
-func TestRevokeRefreshToken_NotFound(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		DevelopmentMode: false,
-	}
-
-	auth := NewAuthManager(cfg, logger)
-
-	// Revoke non-existent token is OK (no-op)
-	auth.RevokeRefreshToken("non-existent-user")
+	handled, err = callIntercepted(t, auth, "not-a-jwt")
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
+	assert.False(t, handled)
 }
 
 func TestAuthInterceptor_DevelopmentMode(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		DevelopmentMode: true,
-	}
+	auth := newTestAuth(t, true)
 
-	auth := NewAuthManager(cfg, logger)
-
-	// In development mode, requests without tokens should be allowed
-	// This would be tested through actual interceptor invocation
-	// which requires setting up a full gRPC server context
-
-	assert.True(t, auth.config.DevelopmentMode)
-}
-
-func TestTokenExpiry(t *testing.T) {
-	logger := zaptest.NewLogger(t)
-	cfg := &JWTConfig{
-		SecretKey:       "test-secret",
-		Issuer:          "conductor-test",
-		Audience:        "conductor",
-		AccessTokenTTL:  1 * time.Second,
-		RefreshTokenTTL: 10 * time.Second,
-		DevelopmentMode: false,
-	}
-
-	auth := NewAuthManager(cfg, logger)
-
-	// Generate token
-	accessToken, _, err := auth.GenerateTokenPair("user123", []string{"admin"})
-	require.NoError(t, err)
-
-	// Token should be valid initially
-	_, err = auth.ValidateToken(accessToken)
+	handled, err := callIntercepted(t, auth, "")
 	assert.NoError(t, err)
+	assert.True(t, handled, "development mode lets a call without a token through")
 
-	// Wait for token to expire
-	time.Sleep(2 * time.Second)
-
-	// Token should be invalid now
-	_, err = auth.ValidateToken(accessToken)
-	assert.Error(t, err)
+	handled, err = callIntercepted(t, auth, "not-a-jwt")
+	assert.NoError(t, err)
+	assert.True(t, handled, "development mode lets a call with a bad token through")
 }

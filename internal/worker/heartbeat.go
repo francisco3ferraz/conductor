@@ -6,34 +6,38 @@ import (
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"go.uber.org/zap"
-	"google.golang.org/grpc"
 )
 
 // HeartbeatSender manages periodic heartbeat transmission to master
 type HeartbeatSender struct {
-	workerID string
-	conn     *grpc.ClientConn
-	interval time.Duration
-	getStats func() (active, completed, failed int32)
-	logger   *zap.Logger
-	stopCh   chan struct{}
+	workerID    string
+	heartbeat   func(ctx context.Context, req *proto.HeartbeatRequest) error
+	interval    time.Duration
+	heldJobs    func() []string
+	runningJobs func() []string
+	logger      *zap.Logger
+	stopCh      chan struct{}
 }
 
-// NewHeartbeatSender creates a new heartbeat sender
+// NewHeartbeatSender creates a new heartbeat sender. heartbeat delivers one
+// heartbeat to the leader; heldJobs lists the jobs the worker holds, which
+// is also its load, and runningJobs the held jobs that have started.
 func NewHeartbeatSender(
 	workerID string,
-	conn *grpc.ClientConn,
+	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error,
 	interval time.Duration,
-	getStats func() (active, completed, failed int32),
+	heldJobs func() []string,
+	runningJobs func() []string,
 	logger *zap.Logger,
 ) *HeartbeatSender {
 	return &HeartbeatSender{
-		workerID: workerID,
-		conn:     conn,
-		interval: interval,
-		getStats: getStats,
-		logger:   logger,
-		stopCh:   make(chan struct{}),
+		workerID:    workerID,
+		heartbeat:   heartbeat,
+		interval:    interval,
+		heldJobs:    heldJobs,
+		runningJobs: runningJobs,
+		logger:      logger,
+		stopCh:      make(chan struct{}),
 	}
 }
 
@@ -70,27 +74,19 @@ func (h *HeartbeatSender) Stop() {
 
 // send sends a single heartbeat to the master
 func (h *HeartbeatSender) send(ctx context.Context) error {
-	client := proto.NewMasterServiceClient(h.conn)
+	held := h.heldJobs()
+	// A held job occupies one of the worker's slots whether it is queued,
+	// running or waiting to deliver its result.
+	active := int32(len(held))
 
-	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	active, completed, failed := h.getStats()
-
-	resp, err := client.Heartbeat(sendCtx, &proto.HeartbeatRequest{
-		WorkerId: h.workerID,
-		Stats: &proto.WorkerStats{
-			ActiveJobs:    active,
-			CompletedJobs: completed,
-			FailedJobs:    failed,
-		},
+	err := h.heartbeat(ctx, &proto.HeartbeatRequest{
+		WorkerId:      h.workerID,
+		Stats:         &proto.WorkerStats{ActiveJobs: active},
+		HeldJobIds:    held,
+		RunningJobIds: h.runningJobs(),
 	})
 	if err != nil {
 		return err
-	}
-
-	if !resp.Ack {
-		h.logger.Warn("Heartbeat not acknowledged")
 	}
 
 	h.logger.Debug("Heartbeat sent",

@@ -1,0 +1,116 @@
+package scheduler
+
+import (
+	"context"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/francisco3ferraz/conductor/internal/consensus"
+	"github.com/francisco3ferraz/conductor/internal/job"
+	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"google.golang.org/grpc/credentials/insecure"
+)
+
+// newLeaderScheduler returns a scheduler on a one-node Raft cluster that has
+// elected itself leader, with a job assigned to worker-1.
+func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+
+	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
+	fsm := consensus.NewFSM(m, zap.NewNop())
+	node, err := consensus.NewRaftNode(&consensus.Config{
+		NodeID:            "node-1",
+		BindAddr:          addr,
+		DataDir:           t.TempDir(),
+		Bootstrap:         true,
+		HeartbeatTimeout:  500 * time.Millisecond,
+		ElectionTimeout:   time.Second,
+		SnapshotInterval:  time.Hour,
+		SnapshotThreshold: 1000,
+	}, fsm, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Shutdown() })
+	require.NoError(t, node.WaitForLeader(5*time.Second))
+
+	cfg := testConfig()
+	cfg.Raft.ApplyTimeout = time.Second
+	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
+	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
+	s := NewScheduler(context.Background(), node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+
+	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+	require.NoError(t, s.applier.SubmitJob(j))
+	require.NoError(t, s.applier.AssignJob(j.ID, "worker-1"))
+	return s, fsm, j.ID
+}
+
+func status(t *testing.T, fsm *consensus.FSM, id string) (job.Status, string) {
+	t.Helper()
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	return j.Status, j.AssignedTo
+}
+
+func TestReconcileRequeuesJobMissingForGracePeriod(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	t0 := time.Now()
+
+	s.reconcileAssignments("worker-1", nil, t0)
+	s.reconcileAssignments("worker-1", nil, t0.Add(11*time.Second-time.Millisecond))
+	st, worker := status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st, "still inside the 11s grace period")
+	assert.Equal(t, "worker-1", worker)
+
+	s.reconcileAssignments("worker-1", nil, t0.Add(11*time.Second))
+	st, worker = status(t, fsm, id)
+	assert.Equal(t, job.StatusPending, st)
+	assert.Equal(t, "", worker)
+}
+
+func TestReconcileKeepsJobTheWorkerHolds(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	t0 := time.Now()
+
+	s.reconcileAssignments("worker-1", []string{id}, t0)
+	s.reconcileAssignments("worker-1", []string{id}, t0.Add(time.Hour))
+
+	st, worker := status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st)
+	assert.Equal(t, "worker-1", worker)
+}
+
+// A heartbeat built just before the push arrived misses the job; the next
+// one lists it, which must restart the clock.
+func TestReconcileRestartsClockWhenJobShowsUp(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	t0 := time.Now()
+
+	s.reconcileAssignments("worker-1", nil, t0)
+	s.reconcileAssignments("worker-1", []string{id}, t0.Add(3*time.Second))
+	s.reconcileAssignments("worker-1", nil, t0.Add(6*time.Second))
+	s.reconcileAssignments("worker-1", nil, t0.Add(12*time.Second))
+
+	st, _ := status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st, "missing only since 6s, under the 11s grace period")
+}
+
+func TestReconcileIgnoresOtherWorkersJobs(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	t0 := time.Now()
+
+	s.reconcileAssignments("worker-2", nil, t0)
+	s.reconcileAssignments("worker-2", nil, t0.Add(time.Hour))
+
+	st, worker := status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st)
+	assert.Equal(t, "worker-1", worker)
+}

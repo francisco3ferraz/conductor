@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
@@ -17,6 +18,7 @@ type FSMSnapshot struct {
 	jobs            map[string]*job.Job
 	workers         map[string]*storage.WorkerInfo
 	deadLetterQueue map[string]*job.Job
+	leader          SetLeaderPayload
 }
 
 // Persist writes the snapshot to the given sink with gzip compression
@@ -31,6 +33,7 @@ func (s *FSMSnapshot) Persist(sink raft.SnapshotSink) error {
 			"jobs":              s.jobs,
 			"workers":           s.workers,
 			"dead_letter_queue": s.deadLetterQueue,
+			"leader":            s.leader,
 		}
 
 		// Use JSON encoder for streaming (more memory efficient than Marshal)
@@ -85,6 +88,7 @@ func (f *FSM) CreateSnapshot() (*FSMSnapshot, error) {
 		jobs:            jobs,
 		workers:         workers,
 		deadLetterQueue: dlq,
+		leader:          f.leader,
 	}, nil
 }
 
@@ -102,6 +106,7 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 		Jobs            map[string]*job.Job            `json:"jobs"`
 		Workers         map[string]*storage.WorkerInfo `json:"workers"`
 		DeadLetterQueue map[string]*job.Job            `json:"dead_letter_queue"`
+		Leader          SetLeaderPayload               `json:"leader"`
 	}
 
 	// Try gzip decompression first
@@ -117,13 +122,14 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
+		dlq, err := dlqOf(snapshot.Jobs, snapshot.DeadLetterQueue)
+		if err != nil {
+			return err
+		}
 		f.jobs = snapshot.Jobs
 		f.workers = snapshot.Workers
-		if snapshot.DeadLetterQueue != nil {
-			f.deadLetterQueue = snapshot.DeadLetterQueue
-		} else {
-			f.deadLetterQueue = make(map[string]*job.Job)
-		}
+		f.leader = snapshot.Leader
+		f.deadLetterQueue = dlq
 
 		f.logger.Info("Restored from uncompressed snapshot",
 			zap.Int("jobs", len(f.jobs)),
@@ -142,13 +148,14 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	dlq, err := dlqOf(snapshot.Jobs, snapshot.DeadLetterQueue)
+	if err != nil {
+		return err
+	}
 	f.jobs = snapshot.Jobs
 	f.workers = snapshot.Workers
-	if snapshot.DeadLetterQueue != nil {
-		f.deadLetterQueue = snapshot.DeadLetterQueue
-	} else {
-		f.deadLetterQueue = make(map[string]*job.Job)
-	}
+	f.leader = snapshot.Leader
+	f.deadLetterQueue = dlq
 
 	f.logger.Info("Restored from compressed snapshot",
 		zap.Int("jobs", len(f.jobs)),
@@ -156,4 +163,18 @@ func (f *FSM) RestoreFromSnapshot(rc io.ReadCloser) error {
 		zap.Int("dlq_jobs", len(f.deadLetterQueue)))
 
 	return nil
+}
+
+// dlqOf rebuilds the dead letter queue from a snapshot so each entry is the
+// job in jobs, not a separate copy: retrying from the DLQ must change the job.
+func dlqOf(jobs, snapshotDLQ map[string]*job.Job) (map[string]*job.Job, error) {
+	dlq := make(map[string]*job.Job, len(snapshotDLQ))
+	for id := range snapshotDLQ {
+		j, ok := jobs[id]
+		if !ok {
+			return nil, fmt.Errorf("snapshot DLQ holds job %s that is not in the job map", id)
+		}
+		dlq[id] = j
+	}
+	return dlq, nil
 }

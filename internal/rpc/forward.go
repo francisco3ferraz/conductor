@@ -9,7 +9,8 @@ import (
 	proto "github.com/francisco3ferraz/conductor/api/proto"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 )
 
 // connMetadata tracks connection state and lifecycle
@@ -22,6 +23,7 @@ type connMetadata struct {
 
 // ClientForwarder handles forwarding requests to the leader
 type ClientForwarder struct {
+	creds       credentials.TransportCredentials
 	logger      *zap.Logger
 	mu          sync.RWMutex
 	connections map[string]*connMetadata
@@ -32,10 +34,12 @@ type ClientForwarder struct {
 	cancel      context.CancelFunc
 }
 
-// NewClientForwarder creates a new request forwarder
-func NewClientForwarder(logger *zap.Logger) *ClientForwarder {
+// NewClientForwarder creates a new request forwarder that dials the leader
+// with creds
+func NewClientForwarder(creds credentials.TransportCredentials, logger *zap.Logger) *ClientForwarder {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &ClientForwarder{
+		creds:       creds,
 		logger:      logger,
 		connections: make(map[string]*connMetadata),
 		dialTimeout: 5 * time.Second,
@@ -165,9 +169,7 @@ func (f *ClientForwarder) getOrCreateConnection(addr string) (*grpc.ClientConn, 
 	}
 
 	// Create new connection
-	conn, err := grpc.NewClient(addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(f.creds))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s: %w", addr, err)
 	}
@@ -203,7 +205,7 @@ func (f *ClientForwarder) ForwardSubmitJob(ctx context.Context, leaderAddr strin
 	}
 
 	client := proto.NewMasterServiceClient(conn)
-	resp, err := client.SubmitJob(ctx, req)
+	resp, err := client.SubmitJob(withCallerToken(ctx), req)
 	if err != nil {
 		return nil, fmt.Errorf("leader SubmitJob request failed: %w", err)
 	}
@@ -223,11 +225,21 @@ func (f *ClientForwarder) ForwardCancelJob(ctx context.Context, leaderAddr strin
 	}
 
 	client := proto.NewMasterServiceClient(conn)
-	resp, err := client.CancelJob(ctx, req)
+	resp, err := client.CancelJob(withCallerToken(ctx), req)
 	if err != nil {
 		return nil, fmt.Errorf("leader CancelJob request failed: %w", err)
 	}
 	return resp, nil
+}
+
+// withCallerToken passes the caller's token on to the leader, so the leader
+// authenticates and authorizes the original caller, not this follower.
+func withCallerToken(ctx context.Context) context.Context {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if tokens := md.Get("authorization"); len(tokens) > 0 {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", tokens[0])
+	}
+	return ctx
 }
 
 // Close closes all forwarding connections and stops cleanup goroutine

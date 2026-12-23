@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // Helper function to create test config
@@ -39,10 +40,10 @@ func testConfig() *config.Config {
 func TestScheduler_NewScheduler(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
 
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	assert.NotNil(t, scheduler)
 	assert.NotNil(t, scheduler.registry)
@@ -54,9 +55,9 @@ func TestScheduler_NewScheduler(t *testing.T) {
 func TestScheduler_RegisterWorker(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Register directly in registry (RegisterWorker method requires Raft)
 	scheduler.registry.Register("worker-test", "localhost:9999", 5)
@@ -73,9 +74,9 @@ func TestScheduler_RegisterWorker(t *testing.T) {
 func TestScheduler_ListWorkers(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Register multiple workers directly in registry
 	scheduler.registry.Register("worker-1", "localhost:9001", 10)
@@ -99,9 +100,9 @@ func TestScheduler_ListWorkers(t *testing.T) {
 func TestScheduler_UpdateHeartbeat(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Register worker directly
 	scheduler.registry.Register("worker-1", "localhost:9001", 10)
@@ -126,9 +127,9 @@ func TestScheduler_UpdateHeartbeat(t *testing.T) {
 func TestScheduler_RemoveWorker(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Register and then remove (use registry directly to avoid Raft calls)
 	scheduler.registry.Register("worker-remove", "localhost:9999", 5)
@@ -143,9 +144,9 @@ func TestScheduler_RemoveWorker(t *testing.T) {
 func TestScheduler_CheckWorkerHealth(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Register workers directly
 	scheduler.registry.Register("worker-1", "localhost:9001", 10)
@@ -174,9 +175,9 @@ func TestScheduler_CheckWorkerHealth(t *testing.T) {
 func TestScheduler_PolicyBasedWorkerSelection(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Set to LeastLoaded policy for predictable testing
 	scheduler.SetSchedulingPolicy(NewLeastLoadedPolicy())
@@ -232,9 +233,9 @@ func TestScheduler_PolicyBasedWorkerSelection(t *testing.T) {
 func TestScheduler_SchedulePendingJobs_NoWorkers(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Schedule without workers - should not crash
 	ctx := context.Background()
@@ -246,9 +247,9 @@ func TestScheduler_SchedulePendingJobs_NoWorkers(t *testing.T) {
 func TestScheduler_Stop(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Stop should not panic
 	scheduler.Stop()
@@ -257,9 +258,9 @@ func TestScheduler_Stop(t *testing.T) {
 func TestScheduler_PolicyIgnoresInactiveWorkers(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	m := metrics.NewMetrics("test")
-	fsm := consensus.NewFSM(context.Background(), m, logger)
+	fsm := consensus.NewFSM(m, logger)
 	cfg := testConfig()
-	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, m, logger)
+	scheduler := NewScheduler(context.Background(), nil, fsm, cfg, insecure.NewCredentials(), m, logger)
 
 	// Register workers
 	scheduler.registry.Register("worker-active", "localhost:9001", 10)

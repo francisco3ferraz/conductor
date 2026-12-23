@@ -3,6 +3,8 @@ package rpc
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	proto "github.com/francisco3ferraz/conductor/api/proto"
@@ -10,33 +12,53 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
-// WorkerClient handles worker-to-master communication
-type WorkerClient struct {
-	workerID   string
-	masterAddr string
-	Client     proto.MasterServiceClient // Exported for result reporting
-	conn       *grpc.ClientConn
-	executor   *worker.Executor
-	heartbeat  *worker.HeartbeatSender
-	logger     *zap.Logger
+const (
+	// attemptTimeout bounds one call to one master, so a hung master is
+	// treated like an unreachable one.
+	attemptTimeout = 5 * time.Second
+	// retryDelay spaces out attempts while the masters elect a leader.
+	retryDelay = 500 * time.Millisecond
+)
 
-	activeJobs     int32
-	totalCompleted int32
-	totalFailed    int32
+// WorkerClient is the worker's connection to the masters. Only the leader
+// accepts worker calls, so it follows the leader: when the current master is
+// unreachable or says it is not the leader, it moves to the leader that master
+// named, or else to the next master in its list, and registers there again.
+type WorkerClient struct {
+	workerID      string
+	masterAddrs   []string
+	advertiseAddr string
+	maxJobs       int32
+	dialOpts      []grpc.DialOption
+	logger        *zap.Logger
+
+	mu           sync.Mutex
+	addr         string // master all calls go to
+	conn         *grpc.ClientConn
+	registeredAt string // master this worker last registered with
+}
+
+// reply is what a master's answer says about where worker calls belong.
+type reply struct {
+	notLeader  bool
+	leaderAddr string
 }
 
 // NewWorkerClient creates a new worker client with optional TLS and JWT credentials
 // If tlsCreds is nil, insecure connection is used
 // If jwtToken is non-empty, JWT authentication is enabled
-func NewWorkerClient(workerID, masterAddr string, executor *worker.Executor, logger *zap.Logger, tlsCreds credentials.TransportCredentials, jwtToken string) (*WorkerClient, error) {
-	// Build dial options
-	var dialOpts []grpc.DialOption
+func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string, maxJobs int32, logger *zap.Logger, tlsCreds credentials.TransportCredentials, jwtToken string) (*WorkerClient, error) {
+	if len(masterAddrs) == 0 {
+		return nil, fmt.Errorf("no master addresses: set MASTER_ADDRS")
+	}
 
-	// Determine transport credentials
+	var dialOpts []grpc.DialOption
 	if tlsCreds != nil {
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(tlsCreds))
 		logger.Info("Using TLS for master connection")
@@ -45,194 +67,221 @@ func NewWorkerClient(workerID, masterAddr string, executor *worker.Executor, log
 		logger.Warn("Using insecure connection to master - NOT FOR PRODUCTION")
 	}
 
-	// Add JWT credentials if token provided
 	if jwtToken != "" {
 		// Allow insecure only when TLS is not enabled (dev mode)
 		allowInsecure := tlsCreds == nil
-		jwtCreds := NewJWTCredentials(jwtToken, allowInsecure)
-		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(jwtCreds))
+		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(NewJWTCredentials(jwtToken, allowInsecure)))
 		logger.Info("JWT authentication enabled for master connection")
 	} else {
-		logger.Warn("No JWT token provided - requests may be rejected by RBAC")
+		logger.Warn("No JWT token provided - masters outside development mode will reject this worker")
 	}
 
-	// Connect to master
-	conn, err := grpc.NewClient(masterAddr, dialOpts...)
+	conn, err := grpc.NewClient(masterAddrs[0], dialOpts...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to master: %w", err)
+		return nil, fmt.Errorf("failed to connect to master %s: %w", masterAddrs[0], err)
 	}
 
-	client := proto.NewMasterServiceClient(conn)
-
-	wc := &WorkerClient{
-		workerID:   workerID,
-		masterAddr: masterAddr,
-		Client:     client,
-		conn:       conn,
-		executor:   executor,
-		logger:     logger,
-	}
-
-	// Create heartbeat sender
-	wc.heartbeat = worker.NewHeartbeatSender(
-		workerID,
-		conn,
-		5*time.Second,
-		wc.GetStats,
-		logger,
-	)
-
-	return wc, nil
+	return &WorkerClient{
+		workerID:      workerID,
+		masterAddrs:   masterAddrs,
+		advertiseAddr: advertiseAddr,
+		maxJobs:       maxJobs,
+		dialOpts:      dialOpts,
+		logger:        logger,
+		addr:          masterAddrs[0],
+		conn:          conn,
+	}, nil
 }
 
 // Close closes the connection to master
 func (w *WorkerClient) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.conn.Close()
 }
 
-// GetConn returns the gRPC connection (for advanced usage)
-func (w *WorkerClient) GetConn() *grpc.ClientConn {
-	return w.conn
-}
-
-// Register registers the worker with the master
-func (w *WorkerClient) Register(ctx context.Context, maxJobs int32, address string) error {
-	w.logger.Info("Registering with master",
-		zap.String("worker_id", w.workerID),
-		zap.String("master_addr", w.masterAddr),
-		zap.String("address", address),
-	)
-
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	resp, err := w.Client.RegisterWorker(ctx, &proto.RegisterWorkerRequest{
-		WorkerId:          w.workerID,
-		Address:           address,
-		MaxConcurrentJobs: maxJobs,
+// Register finds the leader and registers this worker with it.
+func (w *WorkerClient) Register(ctx context.Context) error {
+	return w.call(ctx, "register", func(context.Context, proto.MasterServiceClient) (reply, error) {
+		return reply{}, nil
 	})
-	if err != nil {
-		return fmt.Errorf("registration failed: %w", err)
-	}
-
-	if !resp.Success {
-		return fmt.Errorf("registration rejected: %s", resp.Message)
-	}
-
-	w.logger.Info("Worker registration successful",
-		zap.String("worker_id", w.workerID),
-		zap.String("message", resp.Message),
-	)
-	return nil
 }
 
-// StartHeartbeat starts sending periodic heartbeats to master
-// The interval is configured when creating the HeartbeatSender
-func (w *WorkerClient) StartHeartbeat(ctx context.Context) {
-	w.heartbeat.Start(ctx)
+// StartHeartbeat sends a heartbeat to the leader every interval until ctx
+// ends. Each one lists the jobs heldJobs returns, so the leader can re-queue
+// jobs it assigned here that never arrived, and the ones runningJobs returns,
+// so it can record them as running.
+func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, heldJobs, runningJobs func() []string) {
+	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, heldJobs, runningJobs, w.logger).Start(ctx)
 }
 
-// StopHeartbeat stops the heartbeat sender
-func (w *WorkerClient) StopHeartbeat() {
-	w.heartbeat.Stop()
-}
-
-// ExecuteJob executes a job and reports the result to master
-func (w *WorkerClient) ExecuteJob(ctx context.Context, j *job.Job) error {
-	w.logger.Info("Received job assignment",
-		zap.String("job_id", j.ID),
-		zap.String("type", j.Type.String()),
-	)
-
-	w.activeJobs++
-	defer func() { w.activeJobs-- }()
-
-	// Start the job
-	if err := j.Start(); err != nil {
-		w.logger.Error("Failed to start job",
-			zap.String("job_id", j.ID),
-			zap.Error(err))
-		w.totalFailed++
-		// Job is in invalid state, report failure
-		if reportErr := w.reportFailure(ctx, j.ID, fmt.Sprintf("failed to start job: %v", err)); reportErr != nil {
-			w.logger.Error("Failed to report job start failure", zap.Error(reportErr))
-		}
-		return fmt.Errorf("failed to start job: %w", err)
-	}
-
-	// Execute the job
-	result := w.executor.Execute(ctx, j)
-
-	// Report result to master
-	if result.Success {
-		w.totalCompleted++
-		return w.reportSuccess(ctx, j.ID, result)
-	} else {
-		w.totalFailed++
-		return w.reportFailure(ctx, j.ID, result.Error)
-	}
-}
-
-// reportSuccess reports successful job completion to master
-func (w *WorkerClient) reportSuccess(ctx context.Context, jobID string, result *job.Result) error {
-	w.logger.Info("Reporting job success",
+// ReportResult delivers a job's result to the leader. It keeps trying across
+// leader changes until ctx ends, because a result that is not delivered
+// leaves the job assigned to this worker for good.
+func (w *WorkerClient) ReportResult(ctx context.Context, jobID string, result *job.Result) error {
+	w.logger.Info("Reporting job result",
 		zap.String("job_id", jobID),
+		zap.Bool("success", result.Success),
 		zap.Int64("duration_ms", result.DurationMs),
 	)
-
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	resp, err := w.Client.ReportResult(ctx, &proto.ReportResultRequest{
+	req := &proto.ReportResultRequest{
 		JobId:    jobID,
 		WorkerId: w.workerID,
 		Result: &proto.JobResult{
-			Success:    true,
+			Success:    result.Success,
 			Output:     result.Output,
+			Error:      result.Error,
 			DurationMs: result.DurationMs,
 		},
+	}
+	return w.call(ctx, "report result", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
+		resp, err := c.ReportResult(ctx, req)
+		if err != nil {
+			return reply{}, err
+		}
+		if resp.NotLeader {
+			return reply{notLeader: true, leaderAddr: resp.LeaderAddr}, nil
+		}
+		if !resp.Success {
+			return reply{}, fmt.Errorf("result for job %s rejected: %s", jobID, resp.Message)
+		}
+		return reply{}, nil
 	})
-	if err != nil {
-		return fmt.Errorf("failed to report success: %w", err)
-	}
-
-	if !resp.Success {
-		w.logger.Warn("Result report not successful", zap.String("message", resp.Message))
-	}
-
-	return nil
 }
 
-// reportFailure reports job failure to master
-func (w *WorkerClient) reportFailure(ctx context.Context, jobID string, errMsg string) error {
-	w.logger.Warn("Reporting job failure",
-		zap.String("job_id", jobID),
-		zap.String("error", errMsg),
-	)
+func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest) error {
+	return w.call(ctx, "heartbeat", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
+		resp, err := c.Heartbeat(ctx, req)
+		if err != nil {
+			return reply{}, err
+		}
+		return reply{notLeader: resp.NotLeader, leaderAddr: resp.LeaderAddr}, nil
+	})
+}
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+func (w *WorkerClient) register(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
+	resp, err := c.RegisterWorker(ctx, &proto.RegisterWorkerRequest{
+		WorkerId:          w.workerID,
+		Address:           w.advertiseAddr,
+		MaxConcurrentJobs: w.maxJobs,
+	})
+	if err != nil {
+		return reply{}, err
+	}
+	if resp.NotLeader {
+		return reply{notLeader: true, leaderAddr: resp.LeaderAddr}, nil
+	}
+	if !resp.Success {
+		return reply{}, fmt.Errorf("registration rejected: %s", resp.Message)
+	}
+	return reply{}, nil
+}
+
+// call runs rpc on the leader, registering with that leader first if this
+// worker has not yet. While masters are unreachable or not leading it moves
+// to another master and tries again, until ctx ends.
+func (w *WorkerClient) call(ctx context.Context, name string, rpc func(context.Context, proto.MasterServiceClient) (reply, error)) error {
+	for {
+		addr, client, registered := w.current()
+
+		var r reply
+		var err error
+		if !registered {
+			r, err = attempt(ctx, client, w.register)
+			if err == nil && !r.notLeader {
+				w.markRegistered(addr)
+				w.logger.Info("Registered with leader", zap.String("master", addr))
+			}
+		}
+		if err == nil && !r.notLeader {
+			r, err = attempt(ctx, client, rpc)
+			if err == nil && !r.notLeader {
+				return nil
+			}
+		}
+		if err != nil && !unreachable(err) && !connReplaced(ctx, err) {
+			return fmt.Errorf("%s via %s: %w", name, addr, err)
+		}
+
+		w.logger.Warn("Master cannot take worker calls, trying another",
+			zap.String("call", name),
+			zap.String("master", addr),
+			zap.String("leader_hint", r.leaderAddr),
+			zap.Error(err),
+		)
+		if err := w.switchMaster(addr, r.leaderAddr); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: no leader reached: %w", name, ctx.Err())
+		case <-time.After(retryDelay):
+		}
+	}
+}
+
+func attempt(ctx context.Context, client proto.MasterServiceClient, rpc func(context.Context, proto.MasterServiceClient) (reply, error)) (reply, error) {
+	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-
-	resp, err := w.Client.ReportResult(ctx, &proto.ReportResultRequest{
-		JobId:    jobID,
-		WorkerId: w.workerID,
-		Result: &proto.JobResult{
-			Success: false,
-			Error:   errMsg,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to report failure: %w", err)
-	}
-
-	if !resp.Success {
-		w.logger.Warn("Result report not successful", zap.String("message", resp.Message))
-	}
-
-	return nil
+	return rpc(ctx, client)
 }
 
-// GetStats returns worker statistics
-func (w *WorkerClient) GetStats() (active, completed, failed int32) {
-	return w.activeJobs, w.totalCompleted, w.totalFailed
+// unreachable reports whether err means the master is down or hung, as
+// opposed to the master refusing the call.
+func unreachable(err error) bool {
+	code := status.Code(err)
+	return code == codes.Unavailable || code == codes.DeadlineExceeded
+}
+
+// connReplaced reports whether err came from another call closing this
+// call's connection while switching masters: the call was cancelled, but not
+// by its own context.
+func connReplaced(ctx context.Context, err error) bool {
+	return status.Code(err) == codes.Canceled && ctx.Err() == nil
+}
+
+func (w *WorkerClient) current() (addr string, client proto.MasterServiceClient, registered bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.addr, proto.NewMasterServiceClient(w.conn), w.registeredAt == w.addr
+}
+
+// Registered reports whether the master the worker currently talks to has
+// accepted its registration, so it can be assigned jobs.
+func (w *WorkerClient) Registered() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.registeredAt != "" && w.registeredAt == w.addr
+}
+
+func (w *WorkerClient) markRegistered(addr string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.registeredAt = addr
+}
+
+// switchMaster moves calls off the master at from: to hint if the master named
+// a leader, otherwise to the next master in the list.
+func (w *WorkerClient) switchMaster(from, hint string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.addr != from {
+		return nil // a concurrent call already moved on
+	}
+
+	next := hint
+	if next == "" || next == from {
+		// A hint outside the list gives index -1, so this starts again at the first master.
+		next = w.masterAddrs[(slices.Index(w.masterAddrs, from)+1)%len(w.masterAddrs)]
+	}
+	conn, err := grpc.NewClient(next, w.dialOpts...)
+	if err != nil {
+		return fmt.Errorf("failed to connect to master %s: %w", next, err)
+	}
+	if err := w.conn.Close(); err != nil {
+		w.logger.Warn("Failed to close connection to previous master", zap.String("master", from), zap.Error(err))
+	}
+	w.conn = conn
+	w.addr = next
+	return nil
 }

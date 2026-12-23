@@ -25,14 +25,14 @@ grpc:
 
 worker:
   worker_id: staging-worker-1
-  master_addr: staging-master.conductor.svc:9000
+  master_addrs: [staging-master.conductor.svc:9000]
   heartbeat_interval: 3s
   heartbeat_timeout: 10s
   result_timeout: 15s
   max_concurrent_jobs: 20
 
 scheduler:
-  scheduling_policy: capacity-aware
+  scheduling_policy: least-loaded
   job_timeout: 5m
   assignment_timeout: 7s
   max_retries: 3
@@ -43,8 +43,6 @@ log:
   level: info
   format: json
   output: /var/log/conductor/master.log
-  audit_enabled: true
-  audit_output: /var/log/conductor/audit.log
 
 metrics:
   enabled: true
@@ -62,16 +60,10 @@ security:
     skip_verify: false
     auto_generate: false
   jwt:
-    secret_key: ${CONDUCTOR_JWT_SECRET}
-    public_key_path: ""
+    secret_key: ${JWT_SECRET_KEY}
     issuer: conductor-staging
     audience: conductor-api
-    access_token_ttl: 15m
-    refresh_token_ttl: 168h
     skip_expiry: false
-  rbac:
-    enabled: true
-    policy_file: config/rbac-policies.json
   raft_tls:
     enabled: true
     cert_file: /etc/conductor/certs/raft.crt
@@ -80,9 +72,3 @@ security:
     server_name: conductor-raft-staging.svc
     skip_verify: false
     auto_generate: false
-  rate_limit:
-    enabled: true
-    requests_per_sec: 50   # 50 req/s per client
-    burst: 25
-    cleanup_interval: 5m
-    client_ttl: 30m

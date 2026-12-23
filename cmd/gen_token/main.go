@@ -1,50 +1,38 @@
+// Command gen_token prints a JWT that the masters accept, for use with the
+// client's -token flag. It reads the same config as the masters
+// (CONDUCTOR_PROFILE, JWT_SECRET_KEY), so the token's secret, issuer and
+// audience always match theirs. Run it from the repository root.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/francisco3ferraz/conductor/internal/config"
+	"github.com/francisco3ferraz/conductor/internal/security"
+	"go.uber.org/zap"
 )
 
 func main() {
-	secret := flag.String("secret", "production-jwt-secret-key-safe", "JWT secret key")
 	user := flag.String("user", "test-user", "User ID")
-	roles := flag.String("roles", "admin", "Comma-separated roles")
-	issuer := flag.String("issuer", "conductor-production", "Token issuer")
+	ttl := flag.Duration("ttl", 24*time.Hour, "How long the token is valid")
 	flag.Parse()
 
-	claims := jwt.MapClaims{
-		"sub":   *user,
-		"iss":   *issuer,
-		"aud":   []string{"conductor-api"},
-		"iat":   time.Now().Unix(),
-		"exp":   time.Now().Add(24 * time.Hour).Unix(),
-		"roles": strings.Split(*roles, ","),
+	cfg, err := config.Load("")
+	if err != nil {
+		log.Fatalf("Failed to load config: %v", err)
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := token.SignedString([]byte(*secret))
+	auth := security.NewAuthManager(&security.JWTConfig{
+		SecretKey: cfg.Security.JWT.SecretKey,
+		Issuer:    cfg.Security.JWT.Issuer,
+		Audience:  cfg.Security.JWT.Audience,
+	}, zap.NewNop())
+	token, err := auth.GenerateToken(*user, *ttl)
 	if err != nil {
 		log.Fatalf("Failed to sign token: %v", err)
 	}
-
-	fmt.Println(tokenString)
-
-	// Verify immediately to check for issues
-	parsed, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-		return []byte(*secret), nil
-	})
-
-	if err != nil {
-		log.Printf("ERROR: Generated token failed validation: %v", err)
-	} else if parsed.Valid {
-		log.Printf("SUCCESS: Generated token is valid")
-	}
+	fmt.Println(token)
 }

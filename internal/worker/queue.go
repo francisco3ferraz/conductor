@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"go.uber.org/zap"
@@ -62,6 +63,8 @@ func (pq *PriorityJobQueue) Pop() interface{} {
 // JobQueue manages a priority queue of jobs for worker execution
 type JobQueue struct {
 	queue    PriorityJobQueue
+	held     map[string]struct{} // job IDs from enqueue until the result is delivered
+	running  map[string]struct{} // the held jobs that have started executing
 	mu       sync.Mutex
 	notEmpty *sync.Cond
 	executor *Executor
@@ -78,6 +81,8 @@ func NewJobQueue(executor *Executor, reporter ResultReporter, concurrency int, l
 	ctx, cancel := context.WithCancel(context.Background())
 	jq := &JobQueue{
 		queue:    make(PriorityJobQueue, 0),
+		held:     make(map[string]struct{}),
+		running:  make(map[string]struct{}),
 		executor: executor,
 		reporter: reporter,
 		logger:   logger,
@@ -117,6 +122,7 @@ func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) {
 		Context: ctx,
 	}
 	heap.Push(&jq.queue, item)
+	jq.held[j.ID] = struct{}{}
 
 	jq.logger.Debug("Job enqueued",
 		zap.String("job_id", j.ID),
@@ -163,7 +169,7 @@ func (jq *JobQueue) worker(id int) {
 			zap.Int("worker_id", id))
 
 		// Mark job as running
-		if err := item.Job.Start(); err != nil {
+		if err := item.Job.Start(time.Now()); err != nil {
 			jq.logger.Error("Failed to start job",
 				zap.String("job_id", item.Job.ID),
 				zap.Error(err))
@@ -177,8 +183,12 @@ func (jq *JobQueue) worker(id int) {
 					jq.logger.Error("Failed to report job start failure", zap.Error(reportErr))
 				}
 			}
+			jq.release(item.Job.ID)
 			continue
 		}
+		jq.mu.Lock()
+		jq.running[item.Job.ID] = struct{}{}
+		jq.mu.Unlock()
 
 		// Execute with the job's context
 		result := jq.executor.Execute(item.Context, item.Job)
@@ -191,7 +201,39 @@ func (jq *JobQueue) worker(id int) {
 					zap.Error(err))
 			}
 		}
+		jq.release(item.Job.ID)
 	}
+}
+
+// release forgets a job once its result has been delivered (or given up on).
+func (jq *JobQueue) release(jobID string) {
+	jq.mu.Lock()
+	defer jq.mu.Unlock()
+	delete(jq.held, jobID)
+	delete(jq.running, jobID)
+}
+
+// RunningJobIDs returns the held jobs that have started executing.
+func (jq *JobQueue) RunningJobIDs() []string {
+	jq.mu.Lock()
+	defer jq.mu.Unlock()
+	ids := make([]string, 0, len(jq.running))
+	for id := range jq.running {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// HeldJobIDs returns every job this worker holds: queued, running, or with
+// its result not yet delivered.
+func (jq *JobQueue) HeldJobIDs() []string {
+	jq.mu.Lock()
+	defer jq.mu.Unlock()
+	ids := make([]string, 0, len(jq.held))
+	for id := range jq.held {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // Size returns the current queue size
