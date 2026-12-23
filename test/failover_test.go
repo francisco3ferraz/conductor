@@ -83,6 +83,7 @@ func TestLeaderFailover(t *testing.T) {
 		}
 	}
 	newLeader := waitForLeader(t, survivors, 10*time.Second)
+	waitForJoined(t, survivors, 10*time.Second) // a new leader announces its address only after winning
 	var follower *master
 	for _, m := range survivors {
 		if m != newLeader {
