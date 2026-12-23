@@ -23,10 +23,12 @@ import (
 )
 
 func main() {
-	// Load configuration
 	cfg, err := config.Load("")
+	if err == nil {
+		err = cfg.ValidateWorker()
+	}
 	if err != nil {
-		fmt.Printf("Failed to load config: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
 	}
 

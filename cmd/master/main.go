@@ -29,8 +29,10 @@ import (
 )
 
 func main() {
-	// Load configuration
 	cfg, err := config.Load("")
+	if err == nil {
+		err = cfg.ValidateMaster()
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)

@@ -52,6 +52,13 @@ func (ve ValidationErrors) Error() string {
 	return sb.String()
 }
 
+func (ve ValidationErrors) orNil() error {
+	if len(ve) == 0 {
+		return nil
+	}
+	return ve
+}
+
 type ClusterConfig struct {
 	NodeID    string `mapstructure:"node_id"`
 	BindAddr  string `mapstructure:"bind_addr"`
@@ -407,11 +414,10 @@ func setProdDefaults(v *viper.Viper) {
 	v.SetDefault("security.raft_tls.ca_file", "/etc/conductor/certs/ca.crt")
 }
 
-// Validate validates the configuration with detailed error messages
-func (c *Config) Validate() error {
+// ValidateMaster checks the settings only a master needs. Load cannot, because
+// workers and gen_token load the same configuration without them.
+func (c *Config) ValidateMaster() error {
 	var errors ValidationErrors
-
-	// Cluster validation
 	if c.Cluster.NodeID == "" {
 		errors = append(errors, ValidationError{"cluster.node_id", "required field is empty"})
 	}
@@ -421,6 +427,21 @@ func (c *Config) Validate() error {
 	if c.Cluster.RaftDir == "" {
 		errors = append(errors, ValidationError{"cluster.raft_dir", "required field is empty"})
 	}
+	return errors.orNil()
+}
+
+// ValidateWorker is ValidateMaster for a worker.
+func (c *Config) ValidateWorker() error {
+	var errors ValidationErrors
+	if c.Worker.WorkerID == "" {
+		errors = append(errors, ValidationError{"worker.worker_id", "required field is empty"})
+	}
+	return errors.orNil()
+}
+
+// Validate checks the settings that do not depend on which binary runs.
+func (c *Config) Validate() error {
+	var errors ValidationErrors
 
 	// Port validation
 	if c.GRPC.MasterPort <= 0 || c.GRPC.MasterPort > 65535 {
@@ -482,8 +503,5 @@ func (c *Config) Validate() error {
 		errors = append(errors, ValidationError{"security.jwt.secret_key", "must be set via the JWT_SECRET_KEY environment variable"})
 	}
 
-	if len(errors) > 0 {
-		return errors
-	}
-	return nil
+	return errors.orNil()
 }

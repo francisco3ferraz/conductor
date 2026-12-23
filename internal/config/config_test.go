@@ -99,16 +99,6 @@ func TestValidation(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "empty node ID",
-			cfg: Config{
-				Cluster: ClusterConfig{
-					NodeID:   "",
-					BindAddr: "127.0.0.1:7000",
-				},
-			},
-			wantErr: true,
-		},
-		{
 			name: "invalid port",
 			cfg: Config{
 				Cluster: ClusterConfig{
@@ -134,6 +124,22 @@ func TestValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each binary checks only its own settings: a master starts without the
+// worker's, a worker without the master's.
+func TestRoleValidation(t *testing.T) {
+	master := Config{Cluster: ClusterConfig{NodeID: "node-1", BindAddr: "127.0.0.1:7000", RaftDir: "/tmp/raft"}}
+	assert.NoError(t, master.ValidateMaster())
+	assert.EqualError(t, master.ValidateWorker(), "configuration validation failed:\n"+
+		"  - worker.worker_id: required field is empty\n")
+
+	worker := Config{Worker: WorkerConfig{WorkerID: "worker-1"}}
+	assert.NoError(t, worker.ValidateWorker())
+	assert.EqualError(t, worker.ValidateMaster(), "configuration validation failed:\n"+
+		"  - cluster.node_id: required field is empty\n"+
+		"  - cluster.bind_addr: required field is empty\n"+
+		"  - cluster.raft_dir: required field is empty\n")
 }
 
 func TestRaftConfigParsing(t *testing.T) {
