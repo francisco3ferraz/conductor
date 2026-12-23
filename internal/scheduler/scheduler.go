@@ -322,7 +322,26 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			zap.String("worker_id", worker.ID),
 			zap.Int("priority", j.Priority),
 		)
+
+		// A cancel that reached the worker before the push found nothing to stop.
+		if s.attemptEnded(assigned.AttemptID()) {
+			if err := s.cancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
+				s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
+			}
+		}
 	}
+}
+
+// attemptEnded reports whether an attempt is over: finished, cancelled or
+// followed by a newer one. An attempt newer than this master knows of is not
+// over: a deposed leader hears of attempts its successor made.
+func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
+	j, err := s.fsm.GetJob(id.JobID)
+	if err != nil {
+		return false // jobs are never deleted, so this master has not heard of it yet
+	}
+	active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
+	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && !active
 }
 
 // CancelJobOnWorker cancels a running job on a worker (exposed for master server)
