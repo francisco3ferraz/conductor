@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeMaster answers worker calls as a leader, or as a follower that names
@@ -30,6 +33,18 @@ type fakeMaster struct {
 	mu         sync.Mutex
 	registered []string
 	results    []string
+	heartbeats int
+}
+
+// Heartbeat refuses a worker this master does not list, as the real leader does.
+func (m *fakeMaster) Heartbeat(_ context.Context, req *proto.HeartbeatRequest) (*proto.HeartbeatResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !slices.Contains(m.registered, req.WorkerId) {
+		return nil, status.Error(codes.NotFound, "worker not registered")
+	}
+	m.heartbeats++
+	return &proto.HeartbeatResponse{Ack: true}, nil
 }
 
 func (m *fakeMaster) RegisterWorker(_ context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
@@ -177,6 +192,28 @@ func TestWorkerClientRetriesCallCutOffBySwitch(t *testing.T) {
 	require.NoError(t, <-done)
 	_, results := next.calls()
 	assert.Equal(t, []string{"job-1"}, results)
+}
+
+// The leader removes a worker it has not heard from for too long, for example
+// one that was paused. The next heartbeat must bring the worker back.
+func TestWorkerClientRegistersAgainAfterRemoval(t *testing.T) {
+	leader := &fakeMaster{leader: true}
+	other := &fakeMaster{leader: true}
+	c := newTestClient(t, serve(t, leader), serve(t, other))
+	require.NoError(t, c.Register(testCtx(t)))
+
+	leader.mu.Lock()
+	leader.registered = nil
+	leader.mu.Unlock()
+	require.NoError(t, c.sendHeartbeat(testCtx(t), &proto.HeartbeatRequest{WorkerId: "worker-1"}))
+
+	registered, _ := leader.calls()
+	assert.Equal(t, []string{"worker-1"}, registered)
+	leader.mu.Lock()
+	defer leader.mu.Unlock()
+	assert.Equal(t, 1, leader.heartbeats, "the refused heartbeat is sent again")
+	elsewhere, _ := other.calls()
+	assert.Empty(t, elsewhere, "it stays with the leader that removed it")
 }
 
 func TestWorkerClientReturnsRejection(t *testing.T) {
