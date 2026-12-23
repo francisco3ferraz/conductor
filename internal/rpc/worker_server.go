@@ -18,7 +18,6 @@ type WorkerServer struct {
 	logger   *zap.Logger
 }
 
-// NewWorkerServer creates a new worker gRPC server
 func NewWorkerServer(exec *worker.Executor, jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServer {
 	return &WorkerServer{
 		executor: exec,

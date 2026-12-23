@@ -193,13 +193,10 @@ func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest)
 			zap.Error(err))
 	}
 
-	// Read all jobs from FSM
 	jobs := s.fsm.ListJobs()
 
-	// Convert to protobuf format with filtering
 	pbJobs := make([]*proto.Job, 0)
 	for _, j := range jobs {
-		// Apply status filter if specified
 		if req.StatusFilter != "" && j.Status.String() != req.StatusFilter {
 			continue
 		}
@@ -207,7 +204,6 @@ func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest)
 		pbJobs = append(pbJobs, jobToProto(j))
 	}
 
-	// Simple pagination
 	start := int(req.Offset)
 	end := start + int(req.Limit)
 	if req.Limit == 0 || end > len(pbJobs) {
@@ -465,8 +461,7 @@ func (s *MasterServer) Shutdown() error {
 	return nil
 }
 
-// jobToProto converts a job.Job to proto.Job, without its timeout and result:
-// only GetJobStatus returns those.
+// jobToProto leaves out the timeout and result: only GetJobStatus returns those.
 func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
 		Id:           j.ID,

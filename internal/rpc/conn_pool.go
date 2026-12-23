@@ -20,12 +20,10 @@ type ConnPool struct {
 	conns map[string]*grpc.ClientConn
 }
 
-// NewConnPool creates a pool whose connections are secured with creds.
 func NewConnPool(creds credentials.TransportCredentials) *ConnPool {
 	return &ConnPool{creds: creds, conns: make(map[string]*grpc.ClientConn)}
 }
 
-// Get returns the connection to addr, creating it on first use.
 func (p *ConnPool) Get(addr string) (*grpc.ClientConn, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -49,7 +47,6 @@ func (p *ConnPool) Get(addr string) (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// Close closes every connection in the pool.
 func (p *ConnPool) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -217,7 +217,6 @@ func (s *Scheduler) Stop() {
 		s.recoveryManager.Stop()
 	}
 
-	// Close all worker connections
 	if err := s.workerConns.Close(); err != nil {
 		s.logger.Error("Failed to close worker connections", zap.Error(err))
 	}
