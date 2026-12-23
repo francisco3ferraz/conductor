@@ -210,32 +210,17 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 	for !queue.IsEmpty() {
 		j := queue.Dequeue()
 
-		// Read again for each job: the last one took a slot, and a push can
-		// block long enough for its worker to be removed.
-		availableWorkers := s.availableWorkers()
-		if len(availableWorkers) == 0 {
-			s.logger.Debug("No available workers")
-			break
-		}
-
 		s.mu.RLock()
 		policy := s.policy
 		s.mu.RUnlock()
 
 		start := time.Now()
-		worker := policy.SelectWorker(j, availableWorkers)
-		schedulingLatency := time.Since(start).Seconds()
-
+		// Read again for each job: the last one took a slot, and a push can
+		// block long enough for its worker to be removed.
+		worker := policy.SelectWorker(j, s.availableWorkers())
 		if worker == nil {
-			s.logger.Warn("Policy returned no worker for job", zap.String("job_id", j.ID))
-			if s.metrics != nil {
-				policyName := "unknown"
-				if policy != nil {
-					policyName = policy.Name()
-				}
-				s.metrics.RecordSchedulingAttempt(policyName, "no_worker", schedulingLatency)
-			}
-			continue
+			s.logger.Debug("No available workers")
+			break
 		}
 
 		// Recorded before the push, so a new leader knows who may be running the job.
@@ -246,14 +231,8 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
 			)
-			if s.metrics != nil {
-				policyName := "unknown"
-				if policy != nil {
-					policyName = policy.Name()
-				}
-				s.metrics.RecordSchedulingAttempt(policyName, "raft_error", schedulingLatency)
-				s.metrics.AssignmentFailures.WithLabelValues("raft_error").Inc()
-			}
+			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "raft_error").Inc()
+			s.metrics.AssignmentFailures.WithLabelValues("raft_error").Inc()
 			continue
 		}
 
@@ -264,14 +243,8 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				zap.Error(err),
 			)
 
-			if s.metrics != nil {
-				policyName := "unknown"
-				if policy != nil {
-					policyName = policy.Name()
-				}
-				s.metrics.RecordSchedulingAttempt(policyName, "send_error", schedulingLatency)
-				s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
-			}
+			s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "send_error").Inc()
+			s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
 
 			if rollbackErr := s.applier.UnassignJob(assigned.AttemptID()); rollbackErr != nil {
 				s.logger.Error("Failed to rollback job assignment",
@@ -286,13 +259,8 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			continue
 		}
 
-		if s.metrics != nil {
-			policyName := "unknown"
-			if policy != nil {
-				policyName = policy.Name()
-			}
-			s.metrics.RecordSchedulingAttempt(policyName, "success", schedulingLatency)
-		}
+		s.metrics.SchedulingAttempts.WithLabelValues(policy.Name(), "success").Inc()
+		s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
 
 		// The worker's next heartbeat corrects this; until then later jobs in
 		// this pass must see the slot as taken.

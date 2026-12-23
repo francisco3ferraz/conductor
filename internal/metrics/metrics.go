@@ -63,7 +63,7 @@ func NewMetricsWithRegistry(reg prometheus.Registerer, namespace string) *Metric
 			prometheus.HistogramOpts{
 				Namespace: namespace,
 				Name:      "scheduling_latency_seconds",
-				Help:      "Time taken to schedule a job",
+				Help:      "Time from picking a worker for a job until the worker accepted it",
 				Buckets:   []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1},
 			},
 		),
@@ -118,9 +118,4 @@ func (m *Metrics) UpdateJobMetrics(jobType, status string, duration float64) {
 	if duration > 0 {
 		m.JobDuration.WithLabelValues(jobType, status).Observe(duration)
 	}
-}
-
-func (m *Metrics) RecordSchedulingAttempt(policy, result string, latency float64) {
-	m.SchedulingAttempts.WithLabelValues(policy, result).Inc()
-	m.SchedulingLatency.Observe(latency)
 }

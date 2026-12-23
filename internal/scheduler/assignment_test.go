@@ -10,6 +10,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/worker"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -101,6 +102,35 @@ func TestPushThatTimedOutButArrivedIsReplacedByTheNextAttempt(t *testing.T) {
 	st, _ = status(t, fsm, id)
 	assert.Equal(t, job.StatusAssigned, st)
 	assert.True(t, queue.Cancel(job.AttemptID{JobID: id, Attempt: 2}))
+}
+
+func TestSchedulingLatencyLastsUntilTheWorkerAccepts(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t)
+	pushes := 0
+	submitToRealWorker(t, s, &slowNetwork{carry: func(context.Context, func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error) {
+		if pushes++; pushes == 1 {
+			return &proto.AssignJobResponse{Accepted: false}, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+		return &proto.AssignJobResponse{Accepted: true}, nil
+	}})
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(s.metrics.SchedulingLatency)
+	latency := func() (count uint64, seconds float64) {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		h := families[0].GetMetric()[0].GetHistogram()
+		return h.GetSampleCount(), h.GetSampleSum()
+	}
+
+	s.schedulePendingJobs(context.Background())
+	count, _ := latency()
+	assert.Zero(t, count, "the worker refused the job")
+
+	s.schedulePendingJobs(context.Background())
+	count, seconds := latency()
+	assert.Equal(t, uint64(1), count)
+	assert.GreaterOrEqual(t, seconds, 0.1)
 }
 
 func serveWorker(t *testing.T, w proto.WorkerServiceServer) string {
