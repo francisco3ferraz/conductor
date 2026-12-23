@@ -53,8 +53,9 @@ func AllowPlaintextToken() Option {
 	}
 }
 
-// WithTLS uses mTLS if all three files are given, server-only TLS against caFile
-// if just that one is, and otherwise server-only TLS against the system's CAs.
+// WithTLS checks the server against caFile, or against the system's CAs if it is
+// empty. It presents a client certificate if certFile and keyFile are given; one
+// without the other makes New fail.
 func WithTLS(caFile, certFile, keyFile string, skipVerify bool) Option {
 	return func(o *clientOptions) {
 		o.tlsConfig = &tlsConfig{
@@ -83,43 +84,29 @@ func New(masterAddr string, opts ...Option) (*Client, error) {
 	dialOptions := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 
 	if options.tlsConfig != nil {
-		var creds credentials.TransportCredentials
+		tlsConfig := &tls.Config{InsecureSkipVerify: options.tlsConfig.skipVerify}
 
-		if options.tlsConfig.caFile != "" && options.tlsConfig.certFile != "" && options.tlsConfig.keyFile != "" {
+		if options.tlsConfig.certFile != "" || options.tlsConfig.keyFile != "" {
 			cert, err := tls.LoadX509KeyPair(options.tlsConfig.certFile, options.tlsConfig.keyFile)
 			if err != nil {
 				return nil, fmt.Errorf("failed to load client cert/key: %w", err)
 			}
+			tlsConfig.Certificates = []tls.Certificate{cert}
+		}
 
+		if options.tlsConfig.caFile != "" {
 			caCert, err := os.ReadFile(options.tlsConfig.caFile)
 			if err != nil {
 				return nil, fmt.Errorf("failed to read CA cert: %w", err)
 			}
 
-			caCertPool := x509.NewCertPool()
-			if !caCertPool.AppendCertsFromPEM(caCert) {
+			tlsConfig.RootCAs = x509.NewCertPool()
+			if !tlsConfig.RootCAs.AppendCertsFromPEM(caCert) {
 				return nil, fmt.Errorf("failed to append CA cert to pool")
 			}
-
-			tlsConfig := &tls.Config{
-				Certificates:       []tls.Certificate{cert},
-				RootCAs:            caCertPool,
-				InsecureSkipVerify: options.tlsConfig.skipVerify,
-			}
-			creds = credentials.NewTLS(tlsConfig)
-		} else if options.tlsConfig.caFile != "" {
-			var err error
-			creds, err = credentials.NewClientTLSFromFile(options.tlsConfig.caFile, "")
-			if err != nil {
-				return nil, fmt.Errorf("failed to load CA cert: %w", err)
-			}
-		} else {
-			creds = credentials.NewTLS(&tls.Config{
-				InsecureSkipVerify: options.tlsConfig.skipVerify,
-			})
 		}
 
-		dialOptions = append(dialOptions, grpc.WithTransportCredentials(creds))
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
 	} else {
 		dialOptions = append(dialOptions, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}

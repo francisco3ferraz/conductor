@@ -90,3 +90,4 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 | `api/proto`, `internal/client` | The gRPC API, and the Go client the CLI uses |
 | `config/` | The development, staging and production profiles |
 | `test/` | End-to-end tests |
+| `docs/adr/` | Design decisions and the reasons for them |

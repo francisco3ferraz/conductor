@@ -113,14 +113,13 @@ func (w *Client) Heartbeat(ctx context.Context, jobs *JobQueue) error {
 
 func (w *Client) heartbeats(interval time.Duration, jobs *JobQueue) *heartbeatSender {
 	heartbeat := func(ctx context.Context, req *proto.HeartbeatRequest) error {
-		req.Stats.ActiveJobs = int32(jobs.load())
 		ended, err := w.sendHeartbeat(ctx, req)
 		for _, a := range ended {
 			jobs.Cancel(job.AttemptID{JobID: a.JobId, Attempt: a.Attempt})
 		}
 		return err
 	}
-	return newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger)
+	return newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, jobs.load, w.logger)
 }
 
 // ReportResult keeps trying across leader changes until ctx ends, because

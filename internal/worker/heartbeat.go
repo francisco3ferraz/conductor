@@ -14,6 +14,7 @@ type heartbeatSender struct {
 	interval  time.Duration
 	held      func() []*proto.JobAttempt
 	running   func() []*proto.JobAttempt
+	load      func() int
 	logger    *zap.Logger
 }
 
@@ -23,6 +24,7 @@ func newHeartbeatSender(
 	interval time.Duration,
 	held func() []*proto.JobAttempt,
 	running func() []*proto.JobAttempt,
+	load func() int,
 	logger *zap.Logger,
 ) *heartbeatSender {
 	return &heartbeatSender{
@@ -31,6 +33,7 @@ func newHeartbeatSender(
 		interval:  interval,
 		held:      held,
 		running:   running,
+		load:      load,
 		logger:    logger,
 	}
 }
@@ -60,13 +63,12 @@ func (h *heartbeatSender) start(ctx context.Context) {
 }
 
 func (h *heartbeatSender) send(ctx context.Context) error {
-	held := h.held()
-	active := int32(len(held))
+	active := int32(h.load())
 
 	err := h.heartbeat(ctx, &proto.HeartbeatRequest{
 		WorkerId: h.workerID,
 		Stats:    &proto.WorkerStats{ActiveJobs: active},
-		Held:     held,
+		Held:     h.held(),
 		Running:  h.running(),
 	})
 	if err != nil {
