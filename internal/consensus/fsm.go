@@ -266,7 +266,7 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 
 	job, exists := f.jobs[p.JobID]
 	if !exists {
-		return fmt.Errorf("CompleteJob: job not found: %s", p.JobID)
+		return fmt.Errorf("CompleteJob: job %w: %s", storage.ErrNotFound, p.JobID)
 	}
 	if job.AssignedTo != p.WorkerID {
 		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
@@ -300,7 +300,7 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 
 	j, exists := f.jobs[p.JobID]
 	if !exists {
-		return fmt.Errorf("FailJob: job not found: %s", p.JobID)
+		return fmt.Errorf("FailJob: job %w: %s", storage.ErrNotFound, p.JobID)
 	}
 	// A report from an earlier assignee must not spend the current attempt.
 	if j.AssignedTo != p.WorkerID {
@@ -346,7 +346,7 @@ func (f *FSM) applyCancelJob(payload json.RawMessage) interface{} {
 
 	j, exists := f.jobs[p.JobID]
 	if !exists {
-		return fmt.Errorf("CancelJob: job not found: %s", p.JobID)
+		return fmt.Errorf("CancelJob: job %w: %s", storage.ErrNotFound, p.JobID)
 	}
 	if err := j.Cancel(p.At); err != nil {
 		return fmt.Errorf("failed to cancel job %s: %w", p.JobID, err)
@@ -364,7 +364,7 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) interface{} {
 
 	j, exists := f.deadLetterQueue[p.JobID]
 	if !exists {
-		return fmt.Errorf("RetryFromDLQ: job not in DLQ: %s", p.JobID)
+		return fmt.Errorf("RetryFromDLQ: dead-lettered job %w: %s", storage.ErrNotFound, p.JobID)
 	}
 
 	// Remove from DLQ

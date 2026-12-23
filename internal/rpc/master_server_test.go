@@ -13,6 +13,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -190,6 +191,65 @@ func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
 			assert.Equal(t, codes.InvalidArgument, status.Code(err), "negative offset")
 		})
 	}
+}
+
+func TestErrorsCarryTheirGRPCCode(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newLeaderMaster(t)
+	s.cfg.Scheduler.MaxPendingJobs = 10
+	sched := &fakeScheduler{workers: 1}
+	s.SetScheduler(sched)
+	completed, failed := assignJob(t, s), assignJob(t, s)
+	require.NoError(t, s.applier.CompleteJob(completed, "worker-1", &job.Result{Success: true}))
+	for attempt := 1; attempt <= 4; attempt++ {
+		require.NoError(t, s.applier.FailJob(failed, "worker-1", "boom"))
+		if attempt < 4 {
+			require.NoError(t, s.applier.AssignJob(failed, "worker-1"))
+		}
+	}
+
+	code := func(_ any, err error) codes.Code { return status.Code(err) }
+	report := func(jobID string, success bool) codes.Code {
+		return code(s.ReportResult(ctx, &proto.ReportResultRequest{JobId: jobID, WorkerId: "worker-1", Result: &proto.JobResult{Success: success}}))
+	}
+	assert.Equal(t, codes.NotFound, code(s.GetJobStatus(ctx, &proto.GetJobStatusRequest{JobId: "nope"})))
+	assert.Equal(t, codes.NotFound, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: "nope"})))
+	assert.Equal(t, codes.FailedPrecondition, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: completed})))
+	assert.Equal(t, codes.FailedPrecondition, code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: failed})))
+	assert.Equal(t, codes.NotFound, code(s.RetryFromDLQ(ctx, &proto.RetryFromDLQRequest{JobId: completed})))
+	assert.Equal(t, codes.OK, code(s.RetryFromDLQ(ctx, &proto.RetryFromDLQRequest{JobId: failed})))
+	assert.Equal(t, codes.NotFound, report("nope", true))
+	assert.Equal(t, codes.NotFound, report("nope", false))
+	assert.Equal(t, codes.FailedPrecondition, report(completed, true))
+	assert.Equal(t, codes.FailedPrecondition, report(completed, false))
+
+	submit := &proto.SubmitJobRequest{Type: "test_sleep"}
+	sched.pending = 10
+	assert.Equal(t, codes.ResourceExhausted, code(s.SubmitJob(ctx, submit)))
+	sched.pending, sched.workers = 0, 0
+	assert.Equal(t, codes.Unavailable, code(s.SubmitJob(ctx, submit)))
+}
+
+// Raft failing to commit says nothing about the command, so the caller should
+// retry: a worker told anything else would drop its result.
+func TestUncommittedCommandsAreUnavailable(t *testing.T) {
+	for _, err := range []error{raft.ErrEnqueueTimeout, raft.ErrLeadershipLost, raft.ErrRaftShutdown} {
+		assert.Equal(t, codes.Unavailable, status.Code(applyError(fmt.Errorf("failed to apply command: %w", err))), err.Error())
+	}
+}
+
+func TestWorkerStopsReportingAResultTheMasterRefuses(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	id := assignJob(t, s)
+	require.NoError(t, s.applier.CancelJob(id))
+	other := &fakeMaster{leader: true}
+	c := newTestClient(t, serve(t, s), serve(t, other))
+
+	err := c.ReportResult(testCtx(t), id, &job.Result{Error: "context canceled"})
+
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	registered, _ := other.calls()
+	assert.Empty(t, registered, "a refused result must not send the worker to another master")
 }
 
 func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
