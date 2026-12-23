@@ -81,6 +81,7 @@ func (a *ApplyCommand) SetLeader(nodeID, grpcAddr string) error {
 	return a.apply(CommandSetLeader, SetLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
 }
 
+// RemoveWorker also spends one attempt of every job the worker held.
 func (a *ApplyCommand) RemoveWorker(workerID string) error {
-	return a.apply(CommandRemoveWorker, RemoveWorkerPayload{WorkerID: workerID})
+	return a.apply(CommandRemoveWorker, RemoveWorkerPayload{WorkerID: workerID, At: time.Now()})
 }

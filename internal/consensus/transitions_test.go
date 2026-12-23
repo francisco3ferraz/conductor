@@ -8,6 +8,7 @@ import (
 
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
+	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,9 +31,17 @@ func apply(t *testing.T, fsm *consensus.FSM, cmdType string, payload any) error 
 	return err
 }
 
+func registerWorker(t *testing.T, fsm *consensus.FSM, id string) {
+	t.Helper()
+	require.NoError(t, apply(t, fsm, consensus.CommandRegisterWorker, consensus.RegisterWorkerPayload{
+		Worker: &storage.WorkerInfo{ID: id, Address: id + ":9001", MaxConcurrentJobs: 4},
+	}))
+}
+
 // assignedJob submits a job allowing 3 attempts and assigns it to worker-1.
 func assignedJob(t *testing.T, fsm *consensus.FSM) string {
 	t.Helper()
+	registerWorker(t, fsm, "worker-1")
 	j := job.New(job.TypeDataAnalysis, []byte("data"), 5, 3, 0, "node-1")
 	require.NoError(t, apply(t, fsm, consensus.CommandSubmitJob, consensus.SubmitJobPayload{Job: j}))
 	require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: j.ID, WorkerID: "worker-1"}))
@@ -125,6 +134,7 @@ func TestRetryFromDLQAfterSnapshotRestore(t *testing.T) {
 func reassigned(t *testing.T, fsm *consensus.FSM) string {
 	t.Helper()
 	id := assignedJob(t, fsm)
+	registerWorker(t, fsm, "worker-2")
 	require.NoError(t, apply(t, fsm, consensus.CommandUnassignJob, consensus.UnassignJobPayload{JobID: id}))
 	require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: id, WorkerID: "worker-2"}))
 	return id
@@ -187,6 +197,68 @@ func TestJobEndTimesComeFromThePayload(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, want.Equal(j.CompletedAt), "job %s: CompletedAt = %v, want %v", j.Status, j.CompletedAt, want)
 	}
+}
+
+// The leader can die right after any log entry, so the entry that removes a
+// worker must also free its jobs: a later entry might never be written.
+func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {
+	fsm := newFSM()
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	earlier := at.Add(-time.Minute)
+
+	assigned, running, completed := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, consensus.CommandStartJob, consensus.StartJobPayload{JobID: running, WorkerID: "worker-1", StartedAt: earlier}))
+	require.NoError(t, apply(t, fsm, consensus.CommandCompleteJob, consensus.CompleteJobPayload{JobID: completed, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: earlier}))
+	lastAttempt := assignedJob(t, fsm)
+	for range 2 {
+		require.NoError(t, apply(t, fsm, consensus.CommandFailJob, consensus.FailJobPayload{JobID: lastAttempt, WorkerID: "worker-1", Error: "boom"}))
+		require.NoError(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: lastAttempt, WorkerID: "worker-1"}))
+	}
+	others := reassigned(t, fsm)
+
+	require.NoError(t, apply(t, fsm, consensus.CommandRemoveWorker, consensus.RemoveWorkerPayload{WorkerID: "worker-1", At: at}))
+
+	workers := fsm.ListWorkers()
+	require.Len(t, workers, 1)
+	assert.Equal(t, "worker-2", workers[0].ID)
+
+	for _, tc := range []struct {
+		name, id   string
+		status     job.Status
+		assignedTo string
+		retries    int
+		endedAt    time.Time
+	}{
+		{"assigned", assigned, job.StatusPending, "", 1, at},
+		{"running", running, job.StatusPending, "", 1, at},
+		{"on its last attempt", lastAttempt, job.StatusFailed, "worker-1", 3, at},
+		{"completed", completed, job.StatusCompleted, "worker-1", 0, earlier},
+		{"on another worker", others, job.StatusAssigned, "worker-2", 0, time.Time{}},
+	} {
+		j, err := fsm.GetJob(tc.id)
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, j.Status, tc.name)
+		assert.Equal(t, tc.assignedTo, j.AssignedTo, tc.name)
+		assert.Equal(t, tc.retries, j.RetryCount, tc.name)
+		assert.True(t, tc.endedAt.Equal(j.CompletedAt), "%s: CompletedAt = %v, want %v", tc.name, j.CompletedAt, tc.endedAt)
+	}
+	dlq := fsm.ListDLQJobs()
+	require.Len(t, dlq, 1)
+	assert.Equal(t, lastAttempt, dlq[0].ID)
+}
+
+func TestAssignToRemovedWorkerIsRejected(t *testing.T) {
+	fsm := newFSM()
+	id := assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, consensus.CommandUnassignJob, consensus.UnassignJobPayload{JobID: id}))
+	require.NoError(t, apply(t, fsm, consensus.CommandRemoveWorker, consensus.RemoveWorkerPayload{WorkerID: "worker-1"}))
+
+	assert.Error(t, apply(t, fsm, consensus.CommandAssignJob, consensus.AssignJobPayload{JobID: id, WorkerID: "worker-1"}))
+
+	j, err := fsm.GetJob(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusPending, j.Status)
+	assert.Equal(t, "", j.AssignedTo)
 }
 
 func TestCancelCompletedJobIsRejected(t *testing.T) {
