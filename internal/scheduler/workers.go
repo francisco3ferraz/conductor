@@ -60,10 +60,11 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 }
 
 // RecordWorkerHeartbeat records a registered worker's load and the state of
-// its jobs.
-func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) {
+// its jobs. It returns the held attempts that are over. The worker can hold one
+// when it was removed while paused, or when a cancel did not reach it.
+func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt) {
 	if !s.leading() {
-		return // takeLeadership is about to discard all loads
+		return nil // takeLeadership is about to discard all loads
 	}
 	now := time.Now()
 
@@ -76,6 +77,13 @@ func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held,
 
 	s.recordStarts(workerID, running, now)
 	s.reconcileAssignments(workerID, held, now)
+
+	for _, a := range held {
+		if s.attemptEnded(job.AttemptID{JobID: a.JobId, Attempt: a.Attempt}) {
+			ended = append(ended, a)
+		}
+	}
+	return ended
 }
 
 // WorkerLoad returns what a worker last reported. ok is false on a master that

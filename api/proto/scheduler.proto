@@ -152,6 +152,8 @@ message HeartbeatResponse {
   int32 assigned_jobs_count = 2;  // Number of jobs assigned to this worker
   bool not_leader = 3;
   string leader_addr = 4;
+  // The held attempts that are over, which the worker must stop.
+  repeated JobAttempt ended = 5;
 }
 
 message WorkerStats {

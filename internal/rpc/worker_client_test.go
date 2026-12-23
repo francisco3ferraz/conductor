@@ -207,7 +207,8 @@ func TestWorkerClientRegistersAgainAfterRemoval(t *testing.T) {
 	leader.mu.Lock()
 	leader.registered = nil
 	leader.mu.Unlock()
-	require.NoError(t, c.sendHeartbeat(testCtx(t), &proto.HeartbeatRequest{WorkerId: "worker-1"}))
+	_, err := c.sendHeartbeat(testCtx(t), &proto.HeartbeatRequest{WorkerId: "worker-1"})
+	require.NoError(t, err)
 
 	registered, _ := leader.calls()
 	assert.Equal(t, []string{"worker-1"}, registered)

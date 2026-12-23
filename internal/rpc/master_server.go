@@ -26,7 +26,7 @@ import (
 // Scheduler interface for worker management
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
-	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt)
+	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
 	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
 	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
 	GetWorkerCount() int
@@ -236,7 +236,7 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 	}
 	if j.AssignedTo != "" {
 		if err := s.scheduler.CancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "user_cancelled"); err != nil {
-			// Still cancelled: the worker wastes its time, and its result is refused.
+			// Still cancelled: the worker stops the job at its next heartbeat.
 			s.logger.Warn("Failed to cancel job on worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", j.AssignedTo),
@@ -328,10 +328,11 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 	if _, err := s.fsm.GetWorker(req.WorkerId); err != nil {
 		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
-	s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)
+	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)
 
 	return &proto.HeartbeatResponse{
-		Ack: true,
+		Ack:   true,
+		Ended: ended,
 	}, nil
 }
 

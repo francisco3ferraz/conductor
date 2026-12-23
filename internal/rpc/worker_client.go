@@ -111,9 +111,17 @@ func (w *WorkerClient) Register(ctx context.Context) error {
 // StartHeartbeat sends a heartbeat to the leader every interval until ctx
 // ends. Each one lists the attempts jobs holds, so the leader can re-queue jobs
 // it assigned here that never arrived, and the ones it is running, so the
-// leader can record them as running.
+// leader can record them as running. Attempts the leader says are over are
+// cancelled.
 func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, jobs *worker.JobQueue) {
-	worker.NewHeartbeatSender(w.workerID, w.sendHeartbeat, interval, jobs.Held, jobs.Running, w.logger).Start(ctx)
+	heartbeat := func(ctx context.Context, req *proto.HeartbeatRequest) error {
+		ended, err := w.sendHeartbeat(ctx, req)
+		for _, a := range ended {
+			jobs.Cancel(job.AttemptID{JobID: a.JobId, Attempt: a.Attempt})
+		}
+		return err
+	}
+	worker.NewHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger).Start(ctx)
 }
 
 // ReportResult delivers a job's result to the leader. It keeps trying across
@@ -152,8 +160,9 @@ func (w *WorkerClient) ReportResult(ctx context.Context, id job.AttemptID, resul
 	})
 }
 
-func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest) error {
-	return w.call(ctx, "heartbeat", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
+// sendHeartbeat returns the held attempts that the leader says are over.
+func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest) (ended []*proto.JobAttempt, err error) {
+	err = w.call(ctx, "heartbeat", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
 		resp, err := c.Heartbeat(ctx, req)
 		if status.Code(err) == codes.NotFound {
 			// The leader removed this worker while it was silent, for example
@@ -167,8 +176,10 @@ func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRe
 		if err != nil {
 			return reply{}, err
 		}
+		ended = resp.Ended
 		return reply{notLeader: resp.NotLeader, leaderAddr: resp.LeaderAddr}, nil
 	})
+	return ended, err
 }
 
 func (w *WorkerClient) register(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
