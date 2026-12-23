@@ -1,6 +1,11 @@
 # Staging. Defaults are in internal/config/config.go.
 #
-# Set through the environment on every node: JWT_SECRET_KEY.
+# Set per node through the environment:
+#   every node: JWT_SECRET_KEY
+#   master:     NODE_ID, ADVERTISE_HOST, and JOIN_ADDR (the leader's gRPC
+#               address) or, on the first master of a new cluster,
+#               BOOTSTRAP=true
+#   worker:     WORKER_ID, WORKER_ADVERTISE_HOST
 
 cluster:
   node_id: staging-node-1

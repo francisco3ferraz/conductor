@@ -85,10 +85,14 @@ func main() {
 		}
 	}
 
-	// Initialize Raft node with TLS
+	_, raftPort, err := net.SplitHostPort(cfg.Cluster.BindAddr)
+	if err != nil {
+		logger.Fatal("Invalid Raft bind address", zap.Error(err))
+	}
 	raftConfig := &consensus.Config{
 		NodeID:            cfg.Cluster.NodeID,
 		BindAddr:          cfg.Cluster.BindAddr,
+		AdvertiseAddr:     net.JoinHostPort(cfg.Cluster.AdvertiseHost, raftPort),
 		DataDir:           cfg.Cluster.RaftDir,
 		Bootstrap:         cfg.Cluster.Bootstrap,
 		JoinAddr:          cfg.Cluster.JoinAddr,
@@ -140,6 +144,7 @@ func main() {
 	logger.Info("Raft node initialized",
 		zap.String("node_id", raftConfig.NodeID),
 		zap.String("bind_addr", raftConfig.BindAddr),
+		zap.String("advertise_addr", raftConfig.AdvertiseAddr),
 		zap.Bool("bootstrap", raftConfig.Bootstrap),
 	)
 
@@ -173,7 +178,7 @@ func main() {
 
 		resp, err := client.JoinCluster(authCtx, &proto.JoinClusterRequest{
 			NodeId:  cfg.Cluster.NodeID,
-			Address: cfg.Cluster.BindAddr,
+			Address: raftConfig.AdvertiseAddr,
 		})
 		if err != nil {
 			logger.Fatal("Failed to join cluster", zap.Error(err))

@@ -30,6 +30,7 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 	node, err := consensus.NewRaftNode(&consensus.Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,
+		AdvertiseAddr:     addr,
 		DataDir:           t.TempDir(),
 		Bootstrap:         true,
 		HeartbeatTimeout:  500 * time.Millisecond,

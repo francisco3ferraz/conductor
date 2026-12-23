@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -171,7 +172,8 @@ func buildBinaries(t *testing.T) string {
 	return dir
 }
 
-func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts) *master {
+// startMaster starts a master on localhost; extraEnv overrides its settings.
+func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts, extraEnv ...string) *master {
 	t.Helper()
 	m := &master{
 		nodeID:   fmt.Sprintf("master-%d", n),
@@ -190,12 +192,13 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
 		"JOIN_ADDR=" + joinAddr,
 	}
-	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), append(env, certs.env()...))
+	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), slices.Concat(env, certs.env(), extraEnv))
 	return m
 }
 
-// startWorker starts a worker whose gRPC server listens on grpcPort.
-func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts) *exec.Cmd {
+// startWorker starts a worker whose gRPC server listens on grpcPort; extraEnv
+// overrides its settings.
+func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts, extraEnv ...string) *exec.Cmd {
 	t.Helper()
 	env := []string{
 		"WORKER_ID=" + id,
@@ -203,7 +206,7 @@ func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int
 		fmt.Sprintf("GRPC_WORKER_PORT=%d", grpcPort),
 		fmt.Sprintf("WORKER_HTTP_PORT=%d", freePort(t)),
 	}
-	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), append(env, certs.env()...))
+	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), slices.Concat(env, certs.env(), extraEnv))
 }
 
 func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {

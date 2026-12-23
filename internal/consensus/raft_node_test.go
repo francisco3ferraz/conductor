@@ -25,6 +25,7 @@ func nodeConfig(t *testing.T) *consensus.Config {
 	return &consensus.Config{
 		NodeID:            "node-1",
 		BindAddr:          addr,
+		AdvertiseAddr:     addr,
 		DataDir:           t.TempDir(),
 		HeartbeatTimeout:  500 * time.Millisecond,
 		ElectionTimeout:   time.Second,
@@ -49,7 +50,7 @@ func writeState(t *testing.T, cfg *consensus.Config) {
 	raftCfg := raft.DefaultConfig()
 	raftCfg.LocalID = raft.ServerID(cfg.NodeID)
 	require.NoError(t, raft.BootstrapCluster(raftCfg, logs, stable, snapshots, nil, raft.Configuration{
-		Servers: []raft.Server{{ID: raft.ServerID(cfg.NodeID), Address: raft.ServerAddress(cfg.BindAddr)}},
+		Servers: []raft.Server{{ID: raft.ServerID(cfg.NodeID), Address: raft.ServerAddress(cfg.AdvertiseAddr)}},
 	}))
 }
 
@@ -69,6 +70,36 @@ func TestNewRaftNodeRestartsFromExistingState(t *testing.T) {
 	}
 }
 
+// A node listening on every interface must give the cluster its advertised
+// address, both in the membership (what others dial) and in the messages it
+// sends as leader (what followers report).
+func TestRaftNodeAdvertisesItsAddress(t *testing.T) {
+	for name, tlsConfig := range map[string]*tls.Config{"plain TCP": nil, "TLS": {}} {
+		t.Run(name, func(t *testing.T) {
+			cfg := nodeConfig(t)
+			_, port, err := net.SplitHostPort(cfg.BindAddr)
+			require.NoError(t, err)
+			cfg.BindAddr = "0.0.0.0:" + port
+			cfg.AdvertiseAddr = "127.0.0.2:" + port
+			cfg.Bootstrap = true
+			cfg.TLSConfig = tlsConfig
+
+			node, err := consensus.NewRaftNode(cfg, newFSM(), zap.NewNop())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = node.Shutdown() })
+			require.NoError(t, node.WaitForLeader(5*time.Second))
+
+			assert.Equal(t, "127.0.0.2:"+port, node.Leader())
+			members, err := node.GetConfiguration()
+			require.NoError(t, err)
+			assert.Equal(t, []raft.Server{{ID: "node-1", Address: raft.ServerAddress("127.0.0.2:" + port)}}, members.Servers)
+			isMember, err := node.IsMember()
+			require.NoError(t, err)
+			assert.True(t, isMember)
+		})
+	}
+}
+
 func TestNewRaftNodeRefusesToWaitForever(t *testing.T) {
 	_, err := consensus.NewRaftNode(nodeConfig(t), newFSM(), zap.NewNop())
 	assert.EqualError(t, err, "node has no Raft state, does not bootstrap a cluster and has no join address, so it can never become part of one")
@@ -77,7 +108,7 @@ func TestNewRaftNodeRefusesToWaitForever(t *testing.T) {
 func TestNewRaftNodeReturnsBootstrapError(t *testing.T) {
 	cfg := nodeConfig(t)
 	cfg.Bootstrap = true
-	cfg.BindAddr = ""
+	cfg.AdvertiseAddr = ""
 	cfg.TLSConfig = &tls.Config{} // the plain transport already refuses the address
 
 	_, err := consensus.NewRaftNode(cfg, newFSM(), zap.NewNop())

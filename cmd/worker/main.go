@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -91,14 +92,11 @@ func main() {
 	// Create job executor
 	exec := worker.NewExecutor(cfg.Worker.WorkerID, logger)
 
-	// Determine worker's gRPC address to advertise (use WORKER_ADDR env var or default)
-	advertiseAddr := fmt.Sprintf("localhost:%d", cfg.GRPC.WorkerPort)
-
 	// Create worker client with TLS and JWT credentials
 	workerClient, err := rpc.NewWorkerClient(
 		cfg.Worker.WorkerID,
 		cfg.Worker.MasterAddrs,
-		advertiseAddr,
+		net.JoinHostPort(cfg.Worker.AdvertiseHost, strconv.Itoa(cfg.GRPC.WorkerPort)),
 		int32(cfg.Worker.MaxConcurrentJobs),
 		logger,
 		tlsCreds, // nil for insecure, or valid credentials for TLS

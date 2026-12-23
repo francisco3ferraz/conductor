@@ -1,3 +1,6 @@
 # Development. Defaults are in internal/config/config.go.
 #
 # Set through the environment on every node: JWT_SECRET_KEY.
+
+worker:
+  advertise_host: localhost

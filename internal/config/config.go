@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -61,12 +62,13 @@ func (ve ValidationErrors) orNil() error {
 }
 
 type ClusterConfig struct {
-	NodeID    string `mapstructure:"node_id"`
-	BindAddr  string `mapstructure:"bind_addr"`
-	RaftDir   string `mapstructure:"raft_dir"`
-	Bootstrap bool   `mapstructure:"bootstrap"`
-	JoinAddr  string `mapstructure:"join_addr"` // Address of existing cluster member to join
-	HTTPPort  int    `mapstructure:"http_port"`
+	NodeID        string `mapstructure:"node_id"`
+	BindAddr      string `mapstructure:"bind_addr"`      // Raft
+	AdvertiseHost string `mapstructure:"advertise_host"` // Host other nodes reach this one at; Load takes it from BindAddr if unset
+	RaftDir       string `mapstructure:"raft_dir"`
+	Bootstrap     bool   `mapstructure:"bootstrap"`
+	JoinAddr      string `mapstructure:"join_addr"` // The leader's gRPC address, not its Raft one
+	HTTPPort      int    `mapstructure:"http_port"`
 }
 
 type RaftConfig struct {
@@ -85,7 +87,8 @@ type GRPCConfig struct {
 
 type WorkerConfig struct {
 	WorkerID          string        `mapstructure:"worker_id"`
-	MasterAddrs       []string      `mapstructure:"master_addrs"` // Every master; the worker finds the leader among them
+	AdvertiseHost     string        `mapstructure:"advertise_host"` // Host masters reach this worker at
+	MasterAddrs       []string      `mapstructure:"master_addrs"`   // Every master; the worker finds the leader among them
 	HeartbeatInterval time.Duration `mapstructure:"heartbeat_interval"`
 	HeartbeatTimeout  time.Duration `mapstructure:"heartbeat_timeout"`
 	MaxConcurrentJobs int           `mapstructure:"max_concurrent_jobs"`
@@ -201,6 +204,12 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	cfg.Profile = profile
+	if cfg.Cluster.AdvertiseHost == "" {
+		// ValidateMaster reports a malformed bind_addr.
+		if host, _, err := net.SplitHostPort(cfg.Cluster.BindAddr); err == nil && isReachableHost(host) {
+			cfg.Cluster.AdvertiseHost = host
+		}
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -214,6 +223,7 @@ func bindEnvVars(v *viper.Viper) {
 	// Cluster
 	v.BindEnv("cluster.node_id", "NODE_ID")
 	v.BindEnv("cluster.bind_addr", "BIND_ADDR")
+	v.BindEnv("cluster.advertise_host", "ADVERTISE_HOST")
 	v.BindEnv("cluster.http_port", "HTTP_PORT")
 	v.BindEnv("cluster.raft_dir", "RAFT_DIR")
 	v.BindEnv("cluster.bootstrap", "BOOTSTRAP")
@@ -233,6 +243,7 @@ func bindEnvVars(v *viper.Viper) {
 
 	// Worker
 	v.BindEnv("worker.worker_id", "WORKER_ID")
+	v.BindEnv("worker.advertise_host", "WORKER_ADVERTISE_HOST")
 	v.BindEnv("worker.master_addrs", "MASTER_ADDRS", "MASTER_ADDR") // comma-separated
 	v.BindEnv("worker.heartbeat_interval", "WORKER_HEARTBEAT_INTERVAL")
 	v.BindEnv("worker.heartbeat_timeout", "WORKER_HEARTBEAT_TIMEOUT")
@@ -368,8 +379,11 @@ func (c *Config) ValidateMaster() error {
 	if c.Cluster.NodeID == "" {
 		errors = append(errors, ValidationError{"cluster.node_id", "required field is empty"})
 	}
-	if c.Cluster.BindAddr == "" {
-		errors = append(errors, ValidationError{"cluster.bind_addr", "required field is empty"})
+	if _, _, err := net.SplitHostPort(c.Cluster.BindAddr); err != nil {
+		errors = append(errors, ValidationError{"cluster.bind_addr", fmt.Sprintf("must be host:port: %v", err)})
+	}
+	if !isReachableHost(c.Cluster.AdvertiseHost) {
+		errors = append(errors, ValidationError{"cluster.advertise_host", fmt.Sprintf("must be the host other nodes use to reach this one, got %q; set ADVERTISE_HOST or bind to a specific host", c.Cluster.AdvertiseHost)})
 	}
 	if c.Cluster.RaftDir == "" {
 		errors = append(errors, ValidationError{"cluster.raft_dir", "required field is empty"})
@@ -383,7 +397,16 @@ func (c *Config) ValidateWorker() error {
 	if c.Worker.WorkerID == "" {
 		errors = append(errors, ValidationError{"worker.worker_id", "required field is empty"})
 	}
+	if !isReachableHost(c.Worker.AdvertiseHost) {
+		errors = append(errors, ValidationError{"worker.advertise_host", fmt.Sprintf("must be the host masters use to reach this worker, got %q; set WORKER_ADVERTISE_HOST", c.Worker.AdvertiseHost)})
+	}
 	return errors.orNil()
+}
+
+// isReachableHost is false for an empty host and for 0.0.0.0 and ::, which
+// mean "every interface" when listening but name no machine when dialing.
+func isReachableHost(host string) bool {
+	return host != "" && !net.ParseIP(host).IsUnspecified()
 }
 
 // Validate checks the settings that do not depend on which binary runs.
