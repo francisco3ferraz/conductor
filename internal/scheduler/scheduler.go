@@ -13,10 +13,10 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/failover"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/storage"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -36,10 +36,7 @@ type Scheduler struct {
 	failureDetector *failover.FailureDetector
 	recoveryManager *failover.RecoveryManager
 
-	// Connection pooling for worker gRPC connections, dialled with workerCreds
-	workerConns map[string]*grpc.ClientConn
-	workerCreds credentials.TransportCredentials
-	connMu      sync.RWMutex
+	workerConns *rpc.ConnPool
 
 	// Parent context for lifecycle management
 	ctx context.Context
@@ -66,8 +63,7 @@ func NewScheduler(ctx context.Context, raftNode *consensus.RaftNode, fsm *consen
 		cfg:          cfg,
 		registry:     worker.NewRegistry(),
 		policy:       NewLeastLoadedPolicy(), // Default to least-loaded policy
-		workerConns:  make(map[string]*grpc.ClientConn),
-		workerCreds:  workerCreds,
+		workerConns:  rpc.NewConnPool(workerCreds),
 		ctx:          ctx,
 		metrics:      metrics,
 		missingSince: make(map[string]map[string]time.Time),
@@ -222,16 +218,9 @@ func (s *Scheduler) Stop() {
 	}
 
 	// Close all worker connections
-	s.connMu.Lock()
-	for addr, conn := range s.workerConns {
-		if err := conn.Close(); err != nil {
-			s.logger.Error("Failed to close worker connection",
-				zap.String("addr", addr),
-				zap.Error(err))
-		}
+	if err := s.workerConns.Close(); err != nil {
+		s.logger.Error("Failed to close worker connections", zap.Error(err))
 	}
-	s.workerConns = make(map[string]*grpc.ClientConn)
-	s.connMu.Unlock()
 
 	close(s.stopCh)
 	s.logger.Info("Scheduler stopped")
@@ -672,38 +661,4 @@ func (s *Scheduler) GetPendingJobCount() int {
 		}
 	}
 	return count
-}
-
-// getWorkerConnection gets or creates a pooled gRPC connection to a worker
-func (s *Scheduler) getWorkerConnection(addr string) (*grpc.ClientConn, error) {
-	s.connMu.RLock()
-	conn, exists := s.workerConns[addr]
-	s.connMu.RUnlock()
-
-	// Check if we have an existing healthy connection
-	if exists {
-		state := conn.GetState()
-		if state.String() == "READY" || state.String() == "IDLE" {
-			return conn, nil
-		}
-		// Connection is unhealthy, remove it
-		s.connMu.Lock()
-		delete(s.workerConns, addr)
-		s.connMu.Unlock()
-		conn.Close()
-	}
-
-	// Create new connection
-	newConn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(s.workerCreds))
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to worker at %s: %w", addr, err)
-	}
-
-	// Store in pool
-	s.connMu.Lock()
-	s.workerConns[addr] = newConn
-	s.connMu.Unlock()
-
-	s.logger.Debug("Created new worker connection", zap.String("addr", addr))
-	return newConn, nil
 }

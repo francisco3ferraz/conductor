@@ -14,7 +14,7 @@ import (
 // sendJobToWorker sends a job assignment to a worker via gRPC
 func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *worker.WorkerInfo) error {
 	// Get pooled connection to worker instead of creating a new one each time
-	conn, err := s.getWorkerConnection(w.Address)
+	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker %s at %s: %w", w.ID, w.Address, err)
 	}
@@ -64,7 +64,7 @@ func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID
 	}
 
 	// Get pooled connection to worker
-	conn, err := s.getWorkerConnection(w.Address)
+	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
 		return fmt.Errorf("failed to get connection to worker: %w", err)
 	}
