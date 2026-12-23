@@ -356,7 +356,7 @@ func setProdDefaults(v *viper.Viper) {
 }
 
 // ValidateMaster checks the settings only a master needs. Load cannot, because
-// workers and gen_token load the same configuration without them.
+// workers and gentoken load the same configuration without them.
 func (c *Config) ValidateMaster() error {
 	var errors ValidationErrors
 	if c.Cluster.NodeID == "" {

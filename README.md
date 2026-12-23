@@ -6,7 +6,7 @@ A distributed job scheduler in Go. Three masters replicate every job and worker 
 - **Worker failover.** Workers send a heartbeat every 3 s. The leader drops a worker it hasn't heard from in 10 s and gives its jobs to other workers, which costs each job one attempt.
 - **A job lifecycle that holds under failure.** A job moves from pending to assigned, then running, then completed, failed or cancelled. A cancelled or completed job is never reopened, and a failed one only on request. Jobs run at least once, so each assignment gets a new attempt number, and the state machine refuses a result from any attempt but the current one. A worker never runs two attempts of a job at once, and the reply to its heartbeat names the attempts that are over, which it stops. A job may fail `scheduler.max_retries` times in all (3 by default, 5 in production) unless its submission sets another number, then it moves to a dead-letter queue (the `ListDLQ` and `RetryFromDLQ` RPCs, which the CLI does not offer). If a job has a timeout, an attempt that overruns it is stopped and counts as failed.
 - **Scheduling.** Every 2 s the leader assigns the pending jobs, highest priority first, to the least-loaded worker by default (`round-robin` is the alternative). A worker's load counts the jobs it holds.
-- **Security.** With TLS on, as it is by default in staging and production, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile. A client token, which `gen_token` prints, cannot join a master, register a worker or report a result: those calls need a node token, which each node signs for itself, a new one for every call. Every profile refuses to start without `JWT_SECRET_KEY`.
+- **Security.** With TLS on, as it is by default in staging and production, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile. A client token, which `gentoken` prints, cannot join a master, register a worker or report a result: those calls need a node token, which each node signs for itself, a new one for every call. Every profile refuses to start without `JWT_SECRET_KEY`.
 - **Metrics.** Each master serves Prometheus metrics on `:9090/metrics`; workers have none. The job gauges read the replicated state, so every master reports the same ones. The counters and histograms start at zero in each process. The job ones count the log entries that process applied, so they can differ on a master that restarted, and the scheduling ones only move on the leader.
 
 ## Run it
@@ -77,7 +77,7 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 | Folder | What |
 | --- | --- |
 | `cmd/master`, `cmd/worker` | The two node binaries, with their `/health` and `/ready` endpoints |
-| `cmd/client`, `cmd/gen_token` | The CLI client, and a tool that prints a client token |
+| `cmd/client`, `cmd/gentoken` | The CLI client, and a tool that prints a client token |
 | `internal/consensus` | Raft node, state machine, snapshots and the commands it applies |
 | `internal/scheduler` | Assignment loop, policies, job timeouts, worker health, leadership takeover |
 | `internal/rpc` | gRPC servers, the worker's client, forwarding to the leader, interceptors |
@@ -85,6 +85,6 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 | `internal/job` | A job and the status changes it allows |
 | `internal/security` | TLS certificates and JWT auth |
 | `internal/config`, `internal/metrics` | Settings with their defaults and validation, and the Prometheus metrics |
-| `api/proto`, `pkg/client` | The gRPC API and a Go client for it |
+| `api/proto`, `internal/client` | The gRPC API, and the Go client the CLI uses |
 | `config/` | The development, staging and production profiles |
 | `test/` | End-to-end tests |

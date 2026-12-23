@@ -107,7 +107,7 @@ fmt: ## Format Go source files
 
 fmt-check: ## Fail if a Go source file is not formatted
 	@echo "==> Checking formatting..."
-	@out=$$(gofmt -l api cmd internal pkg test) && [ -z "$$out" ] || { echo "Not formatted: $$out"; exit 1; }
+	@out=$$(gofmt -l api cmd internal test) && [ -z "$$out" ] || { echo "Not formatted: $$out"; exit 1; }
 
 vet: ## Run go vet
 	@echo "==> Running go vet..."

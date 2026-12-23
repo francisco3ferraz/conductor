@@ -1,3 +1,4 @@
+// Command client submits, inspects and cancels jobs from the command line.
 package main
 
 import (
@@ -7,13 +8,11 @@ import (
 	"log"
 	"time"
 
-	"github.com/francisco3ferraz/conductor/pkg/client"
+	"github.com/francisco3ferraz/conductor/internal/client"
 )
 
-const (
-	// MaxPayloadSize is gRPC's default limit on a received message.
-	MaxPayloadSize = 4 * 1024 * 1024
-)
+// maxPayloadSize is gRPC's default limit on a received message.
+const maxPayloadSize = 4 * 1024 * 1024
 
 func main() {
 	addr := flag.String("addr", "localhost:9000", "Master server address")
@@ -32,7 +31,7 @@ func main() {
 
 	flag.Parse()
 
-	var opts []client.ClientOption
+	var opts []client.Option
 	if *caCert != "" || *certFile != "" || *keyFile != "" || *insecureSkipVerify {
 		opts = append(opts, client.WithTLS(*caCert, *certFile, *keyFile, *insecureSkipVerify))
 	}
@@ -40,7 +39,7 @@ func main() {
 		opts = append(opts, client.WithToken(*token))
 	}
 
-	c, err := client.NewClient(*addr, opts...)
+	c, err := client.New(*addr, opts...)
 	if err != nil {
 		log.Fatalf("Failed to connect: %v", err)
 	}
@@ -52,8 +51,8 @@ func main() {
 	switch *action {
 	case "submit":
 		payloadBytes := []byte(*payload)
-		if len(payloadBytes) > MaxPayloadSize {
-			log.Fatalf("Payload exceeds maximum size of %d bytes (4MB). Got %d bytes", MaxPayloadSize, len(payloadBytes))
+		if len(payloadBytes) > maxPayloadSize {
+			log.Fatalf("Payload exceeds maximum size of %d bytes (4MB). Got %d bytes", maxPayloadSize, len(payloadBytes))
 		}
 
 		var jobID string
