@@ -16,7 +16,7 @@ worker:
 
 scheduler:
   assignment_timeout: 10s
-  max_retries: 5
+  max_attempts: 5
 
 security:
   tls:

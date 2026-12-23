@@ -52,7 +52,7 @@ func TestCancelledJobIsNotRetried(t *testing.T) {
 	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCancelled, j.Status)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 0, j.FailedAttempts)
 }
 
 func TestLateFailureDoesNotReopenCompletedJob(t *testing.T) {
@@ -65,7 +65,7 @@ func TestLateFailureDoesNotReopenCompletedJob(t *testing.T) {
 	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCompleted, j.Status)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 0, j.FailedAttempts)
 }
 
 // exhaust fails an assigned job that allows 3 failures until it is dead-lettered.
@@ -118,7 +118,7 @@ func TestRetryFromDLQAfterSnapshotRestore(t *testing.T) {
 	j, err := restored.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, j.Status)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 0, j.FailedAttempts)
 	assert.Empty(t, restored.ListDLQJobs())
 }
 
@@ -143,7 +143,7 @@ func TestFailureFromPreviousAssigneeIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusAssigned, j.Status)
 	assert.Equal(t, "worker-2", j.AssignedTo)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 0, j.FailedAttempts)
 }
 
 func TestCompletionFromPreviousAssigneeIsRejected(t *testing.T) {
@@ -328,11 +328,11 @@ func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {
 	assert.Equal(t, "worker-2", workers[0].ID)
 
 	for _, tc := range []struct {
-		name, id   string
-		status     job.Status
-		assignedTo string
-		retries    int
-		endedAt    time.Time
+		name, id       string
+		status         job.Status
+		assignedTo     string
+		failedAttempts int
+		endedAt        time.Time
 	}{
 		{"assigned", assigned, job.StatusPending, "", 1, at},
 		{"running", running, job.StatusPending, "", 1, at},
@@ -344,7 +344,7 @@ func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.status, j.Status, tc.name)
 		assert.Equal(t, tc.assignedTo, j.AssignedTo, tc.name)
-		assert.Equal(t, tc.retries, j.RetryCount, tc.name)
+		assert.Equal(t, tc.failedAttempts, j.FailedAttempts, tc.name)
 		assert.True(t, tc.endedAt.Equal(j.CompletedAt), "%s: CompletedAt = %v, want %v", tc.name, j.CompletedAt, tc.endedAt)
 	}
 	dlq := fsm.ListDLQJobs()

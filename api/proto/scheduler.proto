@@ -30,7 +30,7 @@ message SubmitJobRequest {
   string type = 1;           // "image_processing", "web_scraping", "data_analysis" or "test_sleep"
   bytes payload = 2;
   int32 priority = 3;        // Higher runs first
-  int32 max_retries = 4;     // 0 = the cluster's scheduler.max_retries
+  int32 max_attempts = 4;    // 0 = the cluster's scheduler.max_attempts
   int64 timeout_seconds = 5; // 0 = no timeout
 }
 
@@ -79,8 +79,8 @@ message Job {
   google.protobuf.Timestamp started_at = 8;
   google.protobuf.Timestamp completed_at = 9;
   JobResult result = 10;
-  int32 retry_count = 11;
-  int32 max_retries = 12;
+  int32 failed_attempts = 11;
+  int32 max_attempts = 12;
   string error_message = 13;
   int64 timeout_seconds = 14;
   int64 attempt = 15;          // How many times the job has been assigned; names the latest assignment

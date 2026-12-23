@@ -69,7 +69,7 @@ func TestValidation(t *testing.T) {
 		},
 		Scheduler: SchedulerConfig{
 			SchedulingPolicy: "least-loaded",
-			MaxRetries:       3,
+			MaxAttempts:      3,
 			JobRetention:     24 * time.Hour,
 		},
 		Raft: RaftConfig{

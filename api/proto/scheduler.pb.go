@@ -27,7 +27,7 @@ type SubmitJobRequest struct {
 	Type           string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"` // "image_processing", "web_scraping", "data_analysis" or "test_sleep"
 	Payload        []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
 	Priority       int32                  `protobuf:"varint,3,opt,name=priority,proto3" json:"priority,omitempty"`                                   // Higher runs first
-	MaxRetries     int32                  `protobuf:"varint,4,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`             // 0 = the cluster's scheduler.max_retries
+	MaxAttempts    int32                  `protobuf:"varint,4,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`          // 0 = the cluster's scheduler.max_attempts
 	TimeoutSeconds int64                  `protobuf:"varint,5,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"` // 0 = no timeout
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -84,9 +84,9 @@ func (x *SubmitJobRequest) GetPriority() int32 {
 	return 0
 }
 
-func (x *SubmitJobRequest) GetMaxRetries() int32 {
+func (x *SubmitJobRequest) GetMaxAttempts() int32 {
 	if x != nil {
-		return x.MaxRetries
+		return x.MaxAttempts
 	}
 	return 0
 }
@@ -466,8 +466,8 @@ type Job struct {
 	StartedAt      *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
 	CompletedAt    *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`
 	Result         *JobResult             `protobuf:"bytes,10,opt,name=result,proto3" json:"result,omitempty"`
-	RetryCount     int32                  `protobuf:"varint,11,opt,name=retry_count,json=retryCount,proto3" json:"retry_count,omitempty"`
-	MaxRetries     int32                  `protobuf:"varint,12,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`
+	FailedAttempts int32                  `protobuf:"varint,11,opt,name=failed_attempts,json=failedAttempts,proto3" json:"failed_attempts,omitempty"`
+	MaxAttempts    int32                  `protobuf:"varint,12,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
 	ErrorMessage   string                 `protobuf:"bytes,13,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	TimeoutSeconds int64                  `protobuf:"varint,14,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	Attempt        int64                  `protobuf:"varint,15,opt,name=attempt,proto3" json:"attempt,omitempty"` // How many times the job has been assigned; names the latest assignment
@@ -575,16 +575,16 @@ func (x *Job) GetResult() *JobResult {
 	return nil
 }
 
-func (x *Job) GetRetryCount() int32 {
+func (x *Job) GetFailedAttempts() int32 {
 	if x != nil {
-		return x.RetryCount
+		return x.FailedAttempts
 	}
 	return 0
 }
 
-func (x *Job) GetMaxRetries() int32 {
+func (x *Job) GetMaxAttempts() int32 {
 	if x != nil {
-		return x.MaxRetries
+		return x.MaxAttempts
 	}
 	return 0
 }
@@ -1823,13 +1823,12 @@ var File_api_proto_scheduler_proto protoreflect.FileDescriptor
 
 const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\n" +
-	"\x19api/proto/scheduler.proto\x12\x05proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x01\n" +
+	"\x19api/proto/scheduler.proto\x12\x05proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa8\x01\n" +
 	"\x10SubmitJobRequest\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12\x1a\n" +
-	"\bpriority\x18\x03 \x01(\x05R\bpriority\x12\x1f\n" +
-	"\vmax_retries\x18\x04 \x01(\x05R\n" +
-	"maxRetries\x12'\n" +
+	"\bpriority\x18\x03 \x01(\x05R\bpriority\x12!\n" +
+	"\fmax_attempts\x18\x04 \x01(\x05R\vmaxAttempts\x12'\n" +
 	"\x0ftimeout_seconds\x18\x05 \x01(\x03R\x0etimeoutSeconds\"\\\n" +
 	"\x11SubmitJobResponse\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x16\n" +
@@ -1852,7 +1851,7 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"G\n" +
 	"\x11CancelJobResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xa1\x04\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xab\x04\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x18\n" +
@@ -1867,11 +1866,9 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"started_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12=\n" +
 	"\fcompleted_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\x12(\n" +
 	"\x06result\x18\n" +
-	" \x01(\v2\x10.proto.JobResultR\x06result\x12\x1f\n" +
-	"\vretry_count\x18\v \x01(\x05R\n" +
-	"retryCount\x12\x1f\n" +
-	"\vmax_retries\x18\f \x01(\x05R\n" +
-	"maxRetries\x12#\n" +
+	" \x01(\v2\x10.proto.JobResultR\x06result\x12'\n" +
+	"\x0ffailed_attempts\x18\v \x01(\x05R\x0efailedAttempts\x12!\n" +
+	"\fmax_attempts\x18\f \x01(\x05R\vmaxAttempts\x12#\n" +
 	"\rerror_message\x18\r \x01(\tR\ferrorMessage\x12'\n" +
 	"\x0ftimeout_seconds\x18\x0e \x01(\x03R\x0etimeoutSeconds\x12\x18\n" +
 	"\aattempt\x18\x0f \x01(\x03R\aattempt\"=\n" +

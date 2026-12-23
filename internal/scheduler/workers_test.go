@@ -104,7 +104,7 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	got, err := fsm.Job(j.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusPending, got.Status)
-	assert.Equal(t, 1, got.RetryCount, "only the removal counts as a failure")
+	assert.Equal(t, 1, got.FailedAttempts, "only the removal counts as a failure")
 	assert.Equal(t, "worker worker-1 failed", got.ErrorMessage)
 }
 

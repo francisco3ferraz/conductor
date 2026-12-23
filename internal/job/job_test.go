@@ -17,8 +17,8 @@ func TestNewJob(t *testing.T) {
 	assert.Equal(t, payload, j.Payload)
 	assert.Equal(t, 5, j.Priority)
 	assert.Equal(t, StatusPending, j.Status)
-	assert.Equal(t, 3, j.MaxRetries)
-	assert.Equal(t, 0, j.RetryCount)
+	assert.Equal(t, 3, j.MaxAttempts)
+	assert.Equal(t, 0, j.FailedAttempts)
 }
 
 func TestJobStateMachine(t *testing.T) {
@@ -53,20 +53,20 @@ func TestJobFailAndRetry(t *testing.T) {
 	err := j.Fail("network error", time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, StatusPending, j.Status)
-	assert.Equal(t, 1, j.RetryCount)
+	assert.Equal(t, 1, j.FailedAttempts)
 	assert.Empty(t, j.AssignedTo)
 
 	j.Assign("worker-2")
 	j.Start(time.Now())
 	j.Fail("timeout", time.Now())
 
-	assert.Equal(t, 2, j.RetryCount)
+	assert.Equal(t, 2, j.FailedAttempts)
 
 	j.Assign("worker-3")
 	j.Start(time.Now())
 	j.Fail("persistent error", time.Now())
 
-	assert.Equal(t, 3, j.RetryCount)
+	assert.Equal(t, 3, j.FailedAttempts)
 	assert.Equal(t, StatusFailed, j.Status)
 }
 
@@ -86,7 +86,7 @@ func TestJobFailRequiresActiveAttempt(t *testing.T) {
 	}{{pending, StatusPending}, {completed, StatusCompleted}, {cancelled, StatusCancelled}} {
 		assert.Error(t, tc.job.Fail("late failure", time.Now()), "fail from %s", tc.want)
 		assert.Equal(t, tc.want, tc.job.Status)
-		assert.Equal(t, 0, tc.job.RetryCount)
+		assert.Equal(t, 0, tc.job.FailedAttempts)
 	}
 }
 

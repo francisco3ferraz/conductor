@@ -92,7 +92,7 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	assert.Equal(t, "image_processing", sent.Type)
 	assert.Equal(t, []byte("test payload"), sent.Payload)
 	assert.Equal(t, int32(5), sent.Priority)
-	assert.Equal(t, int32(3), sent.MaxRetries)
+	assert.Equal(t, int32(3), sent.MaxAttempts)
 	assert.Equal(t, int64(60), sent.TimeoutSeconds)
 }
 

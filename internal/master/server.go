@@ -83,12 +83,12 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit reached (%d/%d)", pending, limit)
 	}
 
-	maxRetries := int(req.MaxRetries)
-	if maxRetries == 0 {
-		maxRetries = s.cfg.Scheduler.MaxRetries
+	maxAttempts := int(req.MaxAttempts)
+	if maxAttempts == 0 {
+		maxAttempts = s.cfg.Scheduler.MaxAttempts
 	}
 
-	j := job.New(jobType, req.Payload, int(req.Priority), maxRetries, req.GetTimeoutSeconds(), s.raftNode.NodeID())
+	j := job.New(jobType, req.Payload, int(req.Priority), maxAttempts, req.GetTimeoutSeconds(), s.raftNode.NodeID())
 
 	s.logger.Info("Submitting job via gRPC",
 		zap.String("job_id", j.ID),
@@ -375,17 +375,17 @@ func (s *Server) Shutdown() error {
 // jobToProto leaves out the timeout and result: only GetJobStatus returns those.
 func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
-		Id:           j.ID,
-		Type:         j.Type.String(),
-		Payload:      j.Payload,
-		Priority:     int32(j.Priority),
-		Status:       j.Status.String(),
-		AssignedTo:   j.AssignedTo,
-		CreatedAt:    timestamppb.New(j.CreatedAt),
-		RetryCount:   int32(j.RetryCount),
-		MaxRetries:   int32(j.MaxRetries),
-		ErrorMessage: j.ErrorMessage,
-		Attempt:      j.Attempt,
+		Id:             j.ID,
+		Type:           j.Type.String(),
+		Payload:        j.Payload,
+		Priority:       int32(j.Priority),
+		Status:         j.Status.String(),
+		AssignedTo:     j.AssignedTo,
+		CreatedAt:      timestamppb.New(j.CreatedAt),
+		FailedAttempts: int32(j.FailedAttempts),
+		MaxAttempts:    int32(j.MaxAttempts),
+		ErrorMessage:   j.ErrorMessage,
+		Attempt:        j.Attempt,
 	}
 
 	if !j.StartedAt.IsZero() {

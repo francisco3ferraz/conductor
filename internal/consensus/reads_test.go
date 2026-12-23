@@ -27,7 +27,7 @@ func TestReadJobsAreNotChangedByLaterCommands(t *testing.T) {
 
 	for name, j := range reads {
 		assert.Equal(t, job.StatusFailed, j.Status, name)
-		assert.Equal(t, 3, j.RetryCount, name)
+		assert.Equal(t, 3, j.FailedAttempts, name)
 	}
 }
 
