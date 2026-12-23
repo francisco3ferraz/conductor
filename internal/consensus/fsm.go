@@ -435,28 +435,37 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 	return f.RestoreFromSnapshot(rc)
 }
 
-// GetJob retrieves a job by ID (read-only)
+// Jobs are handed out as copies, because Apply keeps changing the originals.
+// The copies share Payload and Result, which Apply replaces but never modifies.
+
 func (f *FSM) GetJob(id string) (*job.Job, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-
-	j, exists := f.jobs[id]
-	if !exists {
-		return nil, storage.ErrNotFound
-	}
-	return j, nil
+	return copyOf(f.jobs, id)
 }
 
-// ListJobs lists all jobs (read-only)
 func (f *FSM) ListJobs() []*job.Job {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	return copyAll(f.jobs)
+}
 
-	jobs := make([]*job.Job, 0, len(f.jobs))
-	for _, j := range f.jobs {
-		jobs = append(jobs, j)
+func copyOf(jobs map[string]*job.Job, id string) (*job.Job, error) {
+	j, exists := jobs[id]
+	if !exists {
+		return nil, storage.ErrNotFound
 	}
-	return jobs
+	c := *j
+	return &c, nil
+}
+
+func copyAll(jobs map[string]*job.Job) []*job.Job {
+	copies := make([]*job.Job, 0, len(jobs))
+	for _, j := range jobs {
+		c := *j
+		copies = append(copies, &c)
+	}
+	return copies
 }
 
 // JobCounts returns how many jobs are pending, assigned or running, and in
@@ -488,26 +497,14 @@ func (f *FSM) ListWorkers() []*storage.WorkerInfo {
 	return workers
 }
 
-// ListDLQJobs lists all jobs in the dead letter queue (read-only)
 func (f *FSM) ListDLQJobs() []*job.Job {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-
-	jobs := make([]*job.Job, 0, len(f.deadLetterQueue))
-	for _, j := range f.deadLetterQueue {
-		jobs = append(jobs, j)
-	}
-	return jobs
+	return copyAll(f.deadLetterQueue)
 }
 
-// GetDLQJob retrieves a job from DLQ by ID (read-only)
 func (f *FSM) GetDLQJob(id string) (*job.Job, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-
-	j, exists := f.deadLetterQueue[id]
-	if !exists {
-		return nil, storage.ErrNotFound
-	}
-	return j, nil
+	return copyOf(f.deadLetterQueue, id)
 }

@@ -21,14 +21,14 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *wo
 
 	client := proto.NewWorkerServiceClient(conn)
 
-	// Convert job to proto
 	pbJob := &proto.Job{
-		Id:           j.ID,
-		Type:         j.Type.String(),
-		Payload:      j.Payload,
-		Priority:     int32(j.Priority),
-		Status:       j.Status.String(),
-		AssignedTo:   j.AssignedTo,
+		Id:       j.ID,
+		Type:     j.Type.String(),
+		Payload:  j.Payload,
+		Priority: int32(j.Priority),
+		// j was read before the assignment was recorded, so it still says pending.
+		Status:       job.StatusAssigned.String(),
+		AssignedTo:   w.ID,
 		CreatedAt:    timestamppb.New(j.CreatedAt),
 		RetryCount:   int32(j.RetryCount),
 		MaxRetries:   int32(j.MaxRetries),

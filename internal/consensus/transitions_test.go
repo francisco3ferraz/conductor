@@ -96,7 +96,7 @@ func TestJobEntersDLQOnlyOnLastFailedAttempt(t *testing.T) {
 	assert.Equal(t, job.StatusFailed, j.Status)
 	dlq, err := fsm.GetDLQJob(id)
 	require.NoError(t, err)
-	assert.Same(t, j, dlq)
+	assert.Equal(t, j, dlq)
 }
 
 func TestRetryFromDLQAfterSnapshotRestore(t *testing.T) {
