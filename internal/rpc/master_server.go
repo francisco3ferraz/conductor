@@ -243,34 +243,27 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 		return s.forwarder.ForwardCancelJob(ctx, leader, req)
 	}
 
-	// Verify job exists
-	j, err := s.fsm.GetJob(req.JobId)
-	if err != nil {
-		return &proto.CancelJobResponse{
-			Success: false,
-			Message: "job not found",
-		}, err
-	}
-
 	s.logger.Info("Cancelling job via gRPC", zap.String("job_id", req.JobId))
 
-	// Cancel job on worker if it's assigned
-	if j.AssignedTo != "" && (j.Status == job.StatusAssigned || j.Status == job.StatusRunning) {
+	// Recorded before the worker is told: once told, the worker reports the
+	// job as failed, which would retry a job not yet marked cancelled.
+	if err := s.applier.CancelJob(req.JobId); err != nil {
+		return nil, err
+	}
+
+	j, err := s.fsm.GetJob(req.JobId)
+	if err != nil {
+		return nil, err
+	}
+	if j.AssignedTo != "" {
 		if err := s.scheduler.CancelJobOnWorker(ctx, j.ID, j.AssignedTo, "user_cancelled"); err != nil {
-			s.logger.Warn("Failed to cancel job on worker (will still mark as cancelled)",
+			// Still cancelled: the worker wastes its time, and its result is refused.
+			s.logger.Warn("Failed to cancel job on worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", j.AssignedTo),
 				zap.Error(err),
 			)
-			// Continue anyway - we'll mark it as cancelled in Raft
 		}
-	}
-
-	if err := s.applier.CancelJob(j.ID); err != nil {
-		return &proto.CancelJobResponse{
-			Success: false,
-			Message: fmt.Sprintf("failed to cancel: %v", err),
-		}, err
 	}
 
 	return &proto.CancelJobResponse{
