@@ -42,25 +42,25 @@ type Scheduler interface {
 // MasterServer implements the gRPC MasterService
 type MasterServer struct {
 	proto.UnimplementedMasterServiceServer
-	raftNode  *consensus.RaftNode
-	fsm       *consensus.FSM
-	applier   *consensus.ApplyCommand
-	scheduler Scheduler
-	forwarder *ClientForwarder
-	cfg       *config.Config
-	logger    *zap.Logger
+	raftNode    *consensus.RaftNode
+	fsm         *consensus.FSM
+	applier     *consensus.ApplyCommand
+	scheduler   Scheduler
+	masterConns *ConnPool
+	cfg         *config.Config
+	logger      *zap.Logger
 }
 
 // NewMasterServer creates a new master gRPC server. peerCreds secure the
 // calls it forwards to the leader.
 func NewMasterServer(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, peerCreds credentials.TransportCredentials, logger *zap.Logger) *MasterServer {
 	return &MasterServer{
-		raftNode:  raftNode,
-		fsm:       fsm,
-		applier:   consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
-		forwarder: NewClientForwarder(peerCreds, logger),
-		cfg:       cfg,
-		logger:    logger,
+		raftNode:    raftNode,
+		fsm:         fsm,
+		applier:     consensus.NewApplyCommand(raftNode, cfg.Raft.ApplyTimeout),
+		masterConns: NewConnPool(peerCreds),
+		cfg:         cfg,
+		logger:      logger,
 	}
 }
 
@@ -77,20 +77,8 @@ func (s *MasterServer) SetScheduler(scheduler Scheduler) {
 
 // SubmitJob handles job submission via gRPC
 func (s *MasterServer) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.leaderGRPCAddr()
-		if leader == "" {
-			return &proto.SubmitJobResponse{
-				JobId:   "",
-				Status:  "error",
-				Message: "no leader available",
-			}, fmt.Errorf("no leader available")
-		}
-
-		// Forward request to leader
-		s.logger.Info("Forwarding SubmitJob to leader", zap.String("leader", leader))
-		return s.forwarder.ForwardSubmitJob(ctx, leader, req)
+		return forward(ctx, s, req, proto.MasterServiceClient.SubmitJob)
 	}
 
 	jobType, err := job.ParseType(req.Type)
@@ -146,14 +134,30 @@ func applyError(err error) error {
 	}
 }
 
+// catchUp waits until the FSM has applied every write made before this call, so
+// a client that reads after writing sees its write. It fails on a leader that
+// has lost its majority, whose state may be out of date.
+func (s *MasterServer) catchUp(ctx context.Context) error {
+	timeout := s.cfg.Raft.BarrierTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline))
+	}
+	if timeout <= 0 { // Raft would take this as no timeout at all
+		return status.Error(codes.DeadlineExceeded, "no time left to read from Raft")
+	}
+	if err := s.raftNode.Barrier(timeout); err != nil {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	return nil
+}
+
 // GetJobStatus retrieves job status via gRPC
 func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
-	// Ensure read-your-writes consistency: wait for all pending writes to apply
-	// This guarantees clients see their own writes
-	if err := s.raftNode.Barrier(5 * time.Second); err != nil {
-		s.logger.Warn("barrier timeout during GetJobStatus, proceeding with potentially stale read",
-			zap.Error(err))
-		// Proceed anyway - stale reads are better than no reads
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.GetJobStatus)
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
 	}
 
 	j, err := s.fsm.GetJob(req.JobId)
@@ -179,10 +183,11 @@ func (s *MasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobStatus
 
 // ListJobs lists jobs with optional filtering
 func (s *MasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
-	// Ensure read-your-writes consistency
-	if err := s.raftNode.Barrier(5 * time.Second); err != nil {
-		s.logger.Warn("barrier timeout during ListJobs, proceeding with potentially stale read",
-			zap.Error(err))
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.ListJobs)
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
 	}
 
 	jobs := s.fsm.ListJobs()
@@ -222,22 +227,8 @@ func jobPage(jobs []*job.Job, limit, offset int32) ([]*proto.Job, error) {
 
 // CancelJob cancels a running or pending job
 func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.leaderGRPCAddr()
-		if leader == "" {
-			return &proto.CancelJobResponse{
-				Success: false,
-				Message: "no leader available",
-			}, fmt.Errorf("no leader available")
-		}
-
-		// Forward request to leader
-		s.logger.Info("Forwarding CancelJob to leader",
-			zap.String("leader", leader),
-			zap.String("job_id", req.JobId),
-		)
-		return s.forwarder.ForwardCancelJob(ctx, leader, req)
+		return forward(ctx, s, req, proto.MasterServiceClient.CancelJob)
 	}
 
 	s.logger.Info("Cancelling job via gRPC", zap.String("job_id", req.JobId))
@@ -419,9 +410,8 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 func (s *MasterServer) Shutdown() error {
 	s.logger.Info("Shutting down master server")
 
-	// Close forwarder connections
-	if err := s.forwarder.Close(); err != nil {
-		s.logger.Error("Failed to close forwarder connections", zap.Error(err))
+	if err := s.masterConns.Close(); err != nil {
+		s.logger.Error("Failed to close connections to other masters", zap.Error(err))
 		return err
 	}
 
@@ -456,9 +446,12 @@ func jobToProto(j *job.Job) *proto.Job {
 
 // ListDLQ returns all jobs in the dead letter queue
 func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
-	s.logger.Info("Listing dead letter queue jobs",
-		zap.Int32("limit", req.Limit),
-		zap.Int32("offset", req.Offset))
+	if !s.raftNode.IsLeader() {
+		return forward(ctx, s, req, proto.MasterServiceClient.ListDLQ)
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
+	}
 
 	jobs := s.fsm.ListDLQJobs()
 
@@ -475,16 +468,8 @@ func (s *MasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (
 
 // RetryFromDLQ retries a job from the dead letter queue
 func (s *MasterServer) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQRequest) (*proto.RetryFromDLQResponse, error) {
-	// Check if we're the leader
 	if !s.raftNode.IsLeader() {
-		leader := s.raftNode.Leader()
-		s.logger.Warn("Not leader, cannot retry DLQ job",
-			zap.String("job_id", req.JobId),
-			zap.String("leader", leader))
-		return &proto.RetryFromDLQResponse{
-			Success: false,
-			Message: fmt.Sprintf("Not leader. Current leader: %s", leader),
-		}, nil
+		return forward(ctx, s, req, proto.MasterServiceClient.RetryFromDLQ)
 	}
 
 	s.logger.Info("Retrying job from dead letter queue", zap.String("job_id", req.JobId))

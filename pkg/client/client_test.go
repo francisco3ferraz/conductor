@@ -425,6 +425,27 @@ func TestClient_WaitForJobCompletion_ContextCancelled(t *testing.T) {
 	assert.Contains(t, err.Error(), "deadline exceeded")
 }
 
+func TestClient_WaitForJobCompletion_SurvivesAnElection(t *testing.T) {
+	calls := 0
+	mock := &MockMasterServer{
+		getJobStatusFunc: func(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
+			calls++
+			if calls == 1 {
+				return nil, status.Error(codes.Unavailable, "no leader available")
+			}
+			return &proto.GetJobStatusResponse{Job: &proto.Job{Id: req.JobId, Status: "completed"}}, nil
+		},
+	}
+	client, err := NewClient(startMockServer(t, mock))
+	require.NoError(t, err)
+	defer client.Close()
+
+	job, err := client.WaitForJobCompletion(context.Background(), "job-123", 10*time.Millisecond)
+
+	require.NoError(t, err)
+	assert.Equal(t, "completed", job.Status)
+}
+
 func TestClient_WaitForJobCompletion_GetStatusError(t *testing.T) {
 	mock := &MockMasterServer{
 		getJobStatusFunc: func(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {

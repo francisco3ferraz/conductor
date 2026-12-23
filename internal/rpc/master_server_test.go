@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"testing"
 	"time"
 
@@ -27,17 +26,21 @@ import (
 // configured to give jobs 4 attempts by default.
 func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
+	s := newMaster(t, "node-1", deadAddr(t), true)
+	require.NoError(t, s.raftNode.WaitForLeader(5*time.Second))
+	return s, s.fsm
+}
 
+// newMaster returns a master that bootstraps a cluster of its own, or else
+// waits to be added to one.
+func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *MasterServer {
+	t.Helper()
 	fsm := consensus.NewFSM(metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test"), zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
-		NodeID:            "node-1",
-		BindAddr:          addr,
+		NodeID:            nodeID,
+		BindAddr:          raftAddr,
 		DataDir:           t.TempDir(),
-		Bootstrap:         true,
+		Bootstrap:         bootstrap,
 		HeartbeatTimeout:  500 * time.Millisecond,
 		ElectionTimeout:   time.Second,
 		SnapshotInterval:  time.Hour,
@@ -45,13 +48,12 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 	}, fsm, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Shutdown() })
-	require.NoError(t, node.WaitForLeader(5*time.Second))
 
 	cfg := &config.Config{
-		Raft:      config.RaftConfig{ApplyTimeout: time.Second},
+		Raft:      config.RaftConfig{ApplyTimeout: time.Second, BarrierTimeout: time.Second},
 		Scheduler: config.SchedulerConfig{MaxRetries: 4},
 	}
-	return NewMasterServer(node, fsm, cfg, insecure.NewCredentials(), zap.NewNop()), fsm
+	return NewMasterServer(node, fsm, cfg, insecure.NewCredentials(), zap.NewNop())
 }
 
 // The leader's address must be the gRPC one clients can call, not its Raft
