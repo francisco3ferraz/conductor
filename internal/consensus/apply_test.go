@@ -42,7 +42,7 @@ func newSingleNode(t *testing.T) (*consensus.FSM, *consensus.ApplyCommand) {
 func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	fsm, apply := newSingleNode(t)
 
-	err := apply.CompleteJob("job-missing", "worker-1", &job.Result{Success: true})
+	err := apply.CompleteJob(job.AttemptID{JobID: "job-missing", Attempt: 1}, "worker-1", &job.Result{Success: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "job not found: job-missing")
 
@@ -50,9 +50,11 @@ func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	require.NoError(t, apply.RegisterWorker(&storage.WorkerInfo{ID: "worker-2"}))
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, apply.SubmitJob(j))
-	require.NoError(t, apply.AssignJob(j.ID, "worker-1"))
+	assigned, err := apply.AssignJob(j.ID, "worker-1")
+	require.NoError(t, err)
+	assert.Equal(t, job.AttemptID{JobID: j.ID, Attempt: 1}, assigned.AttemptID())
 
-	err = apply.AssignJob(j.ID, "worker-2")
+	_, err = apply.AssignJob(j.ID, "worker-2")
 	require.Error(t, err, "a job that is already assigned cannot be assigned again")
 	assert.Contains(t, err.Error(), "cannot assign job in status assigned")
 

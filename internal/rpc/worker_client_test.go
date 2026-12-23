@@ -138,7 +138,7 @@ func TestWorkerClientSkipsUnreachableMaster(t *testing.T) {
 	c := newTestClient(t, deadAddr(t), serve(t, leader))
 
 	require.NoError(t, c.Register(testCtx(t)))
-	require.NoError(t, c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}))
+	require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: "job-1", Attempt: 1}, &job.Result{Success: true}))
 
 	registered, results := leader.calls()
 	assert.Equal(t, []string{"worker-1"}, registered)
@@ -152,7 +152,7 @@ func TestWorkerClientFollowsLeaderHint(t *testing.T) {
 	follower := &fakeMaster{leaderHint: leaderAddr}
 	c := newTestClient(t, serve(t, follower), deadAddr(t))
 
-	require.NoError(t, c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}))
+	require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: "job-1", Attempt: 1}, &job.Result{Success: true}))
 
 	registered, results := leader.calls()
 	assert.Equal(t, []string{"worker-1"}, registered, "the worker registers with a new leader before reporting")
@@ -167,7 +167,7 @@ func TestWorkerClientRegistersAgainAfterLeaderChange(t *testing.T) {
 	require.NoError(t, c.Register(testCtx(t)))
 
 	first.leader = false // first steps down without knowing the new leader
-	require.NoError(t, c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}))
+	require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: "job-1", Attempt: 1}, &job.Result{Success: true}))
 
 	registered, results := second.calls()
 	assert.Equal(t, []string{"worker-1"}, registered)
@@ -185,7 +185,9 @@ func TestWorkerClientRetriesCallCutOffBySwitch(t *testing.T) {
 	require.NoError(t, c.Register(testCtx(t)))
 
 	done := make(chan error, 1)
-	go func() { done <- c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true}) }()
+	go func() {
+		done <- c.ReportResult(testCtx(t), job.AttemptID{JobID: "job-1", Attempt: 1}, &job.Result{Success: true})
+	}()
 	<-stuck.resultStarted
 	require.NoError(t, c.switchMaster(stuckAddr, ""))
 
@@ -205,7 +207,8 @@ func TestWorkerClientRegistersAgainAfterRemoval(t *testing.T) {
 	leader.mu.Lock()
 	leader.registered = nil
 	leader.mu.Unlock()
-	require.NoError(t, c.sendHeartbeat(testCtx(t), &proto.HeartbeatRequest{WorkerId: "worker-1"}))
+	_, err := c.sendHeartbeat(testCtx(t), &proto.HeartbeatRequest{WorkerId: "worker-1"})
+	require.NoError(t, err)
 
 	registered, _ := leader.calls()
 	assert.Equal(t, []string{"worker-1"}, registered)
@@ -221,7 +224,7 @@ func TestWorkerClientReturnsRejection(t *testing.T) {
 	other := &fakeMaster{leader: true}
 	c := newTestClient(t, serve(t, leader), serve(t, other))
 
-	err := c.ReportResult(testCtx(t), "job-1", &job.Result{Success: true})
+	err := c.ReportResult(testCtx(t), job.AttemptID{JobID: "job-1", Attempt: 1}, &job.Result{Success: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "job not found")
 

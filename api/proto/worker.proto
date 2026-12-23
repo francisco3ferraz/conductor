@@ -28,6 +28,7 @@ message WorkerCancelJobRequest {
   string worker_id = 1;
   string job_id = 2;
   string reason = 3; // e.g., "timeout", "user_cancelled"
+  int64 attempt = 4;
 }
 
 message WorkerCancelJobResponse {

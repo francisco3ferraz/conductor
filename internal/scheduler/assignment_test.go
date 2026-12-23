@@ -4,18 +4,23 @@ import (
 	"context"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
+	"github.com/francisco3ferraz/conductor/internal/rpc"
+	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 )
 
-// fakeWorker accepts every job and records it.
+// fakeWorker accepts every job and records it, and passes each cancel to onCancel.
 type fakeWorker struct {
 	proto.UnimplementedWorkerServiceServer
-	jobs chan *proto.Job
+	jobs     chan *proto.Job
+	onCancel func(*proto.WorkerCancelJobRequest)
 }
 
 func (w *fakeWorker) AssignJob(_ context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
@@ -23,18 +28,98 @@ func (w *fakeWorker) AssignJob(_ context.Context, req *proto.AssignJobRequest) (
 	return &proto.AssignJobResponse{Accepted: true}, nil
 }
 
-// A worker only starts a job that arrives as assigned.
-func TestPushedJobIsAssignedToTheWorker(t *testing.T) {
-	s, _, _ := newLeaderScheduler(t)
+func (w *fakeWorker) CancelJob(_ context.Context, req *proto.WorkerCancelJobRequest) (*proto.WorkerCancelJobResponse, error) {
+	w.onCancel(req)
+	return &proto.WorkerCancelJobResponse{Cancelled: true}, nil
+}
+
+// slowNetwork is a real worker behind a network that decides when a push is
+// delivered and answered.
+type slowNetwork struct {
+	*rpc.WorkerServer
+	carry func(ctx context.Context, deliver func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error)
+}
+
+func (n *slowNetwork) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
+	return n.carry(ctx, func() (*proto.AssignJobResponse, error) { return n.WorkerServer.AssignJob(ctx, req) })
+}
+
+// submitToRealWorker submits a job that runs 30s unless stopped. The only
+// worker with a free slot is worker-2, whose job queue it returns.
+func submitToRealWorker(t *testing.T, s *Scheduler, network *slowNetwork) (string, *worker.JobQueue) {
+	t.Helper()
+	queue := worker.NewJobQueue(worker.NewExecutor("worker-2", zap.NewNop()), nil, 2, zap.NewNop())
+	queue.Start()
+	t.Cleanup(queue.Stop)
+	network.WorkerServer = rpc.NewWorkerServer(queue, zap.NewNop())
+	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, network), 2))
+	s.loads["worker-1"] = workerLoad{activeJobs: 10}
+	j := job.New(job.TypeTestSleep, nil, 5, 3, 0, "node-1")
+	require.NoError(t, s.applier.SubmitJob(j))
+	return j.ID, queue
+}
+
+func TestJobCancelledBeforeItsPushArrivesIsStopped(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	var id string
+	id, queue := submitToRealWorker(t, s, &slowNetwork{carry: func(_ context.Context, deliver func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error) {
+		assert.NoError(t, s.applier.CancelJob(id))
+		assert.Error(t, s.CancelJobOnWorker(context.Background(), job.AttemptID{JobID: id, Attempt: 1}, "worker-2", "user_cancelled"), "the worker does not hold the job yet")
+		return deliver()
+	}})
+
+	s.schedulePendingJobs(context.Background())
+
+	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
+	st, _ := status(t, fsm, id)
+	assert.Equal(t, job.StatusCancelled, st)
+}
+
+// The master gives up on the first push, so it assigns the job again, but the
+// worker did receive that push and is running it.
+func TestPushThatTimedOutButArrivedIsReplacedByTheNextAttempt(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	s.cfg.Scheduler.AssignmentTimeout = 200 * time.Millisecond
+	pushes := 0
+	id, queue := submitToRealWorker(t, s, &slowNetwork{carry: func(ctx context.Context, deliver func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error) {
+		resp, err := deliver()
+		if pushes++; pushes == 1 {
+			<-ctx.Done()
+		}
+		return resp, err
+	}})
+
+	s.schedulePendingJobs(context.Background())
+	st, _ := status(t, fsm, id)
+	require.Equal(t, job.StatusPending, st)
+	require.Equal(t, attempts(id, 1), queue.Held())
+
+	s.schedulePendingJobs(context.Background())
+
+	require.Eventually(t, func() bool { return len(queue.Held()) == 1 && len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, attempts(id, 2), queue.Running())
+	st, _ = status(t, fsm, id)
+	assert.Equal(t, job.StatusAssigned, st)
+	assert.True(t, queue.Cancel(job.AttemptID{JobID: id, Attempt: 2}))
+}
+
+func serveWorker(t *testing.T, w proto.WorkerServiceServer) string {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	w := &fakeWorker{jobs: make(chan *proto.Job, 1)}
 	srv := grpc.NewServer()
 	proto.RegisterWorkerServiceServer(srv, w)
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
+	return l.Addr().String()
+}
 
-	require.NoError(t, s.RegisterWorker("worker-2", l.Addr().String(), 1))
+// A worker only starts a job that arrives as assigned.
+func TestPushedJobIsAssignedToTheWorker(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t)
+	w := &fakeWorker{jobs: make(chan *proto.Job, 1)}
+
+	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, w), 1))
 	s.loads["worker-1"] = workerLoad{activeJobs: 10} // full, so the job goes to worker-2
 	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
 	require.NoError(t, s.applier.SubmitJob(j))
@@ -42,6 +127,7 @@ func TestPushedJobIsAssignedToTheWorker(t *testing.T) {
 
 	pushed := <-w.jobs
 	assert.Equal(t, j.ID, pushed.Id)
+	assert.Equal(t, int64(1), pushed.Attempt)
 	assert.Equal(t, "assigned", pushed.Status)
 	assert.Equal(t, "worker-2", pushed.AssignedTo)
 }

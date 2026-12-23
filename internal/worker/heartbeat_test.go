@@ -14,12 +14,14 @@ import (
 // The leader's least-loaded policy reads ActiveJobs, so it must count every
 // job the worker holds, not just the one executing.
 func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
+	held := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}, {JobId: "job-b", Attempt: 2}, {JobId: "job-c", Attempt: 1}}
+	running := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}}
 	var sent *proto.HeartbeatRequest
 	h := NewHeartbeatSender("worker-1",
 		func(_ context.Context, req *proto.HeartbeatRequest) error { sent = req; return nil },
 		time.Second,
-		func() []string { return []string{"job-a", "job-b", "job-c"} },
-		func() []string { return []string{"job-a"} },
+		func() []*proto.JobAttempt { return held },
+		func() []*proto.JobAttempt { return running },
 		zap.NewNop(),
 	)
 
@@ -27,6 +29,6 @@ func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 
 	assert.Equal(t, "worker-1", sent.WorkerId)
 	assert.Equal(t, int32(3), sent.Stats.ActiveJobs)
-	assert.Equal(t, []string{"job-a", "job-b", "job-c"}, sent.HeldJobIds)
-	assert.Equal(t, []string{"job-a"}, sent.RunningJobIds)
+	assert.Equal(t, held, sent.Held)
+	assert.Equal(t, running, sent.Running)
 }

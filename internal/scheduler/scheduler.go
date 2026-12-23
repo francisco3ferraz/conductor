@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
@@ -39,10 +40,6 @@ type Scheduler struct {
 
 	// readyTerm is the last Raft term takeLeadership finished in.
 	readyTerm atomic.Uint64
-
-	// reconcileMu makes overlapping heartbeats take turns: acting twice on one
-	// lost job could take away its next assignment.
-	reconcileMu sync.Mutex
 
 	stopCh chan struct{}
 }
@@ -179,28 +176,20 @@ func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
 				zap.Duration("elapsed", time.Since(j.StartedAt)),
 			)
 
-			// Cancel job on worker BEFORE failing in Raft
-			if j.AssignedTo != "" {
-				if err := s.cancelJobOnWorker(ctx, j.ID, j.AssignedTo, "timeout"); err != nil {
-					s.logger.Error("Failed to cancel job on worker",
-						zap.String("job_id", j.ID),
-						zap.String("worker_id", j.AssignedTo),
-						zap.Error(err),
-					)
-					// Continue anyway - worker might be dead
-				} else {
-					s.logger.Info("Successfully cancelled job on worker",
-						zap.String("job_id", j.ID),
-						zap.String("worker_id", j.AssignedTo),
-					)
-				}
-			}
-
-			// Then fail the job in Raft FSM
+			// Recorded before the worker is told: once told, the worker reports
+			// "context canceled", which would be recorded instead of the timeout.
 			timeoutErr := fmt.Sprintf("job timed out after %v", j.TimeoutDuration())
-			if err := s.applier.FailJob(j.ID, j.AssignedTo, timeoutErr); err != nil {
+			if err := s.applier.FailJob(j.AttemptID(), j.AssignedTo, timeoutErr); err != nil {
 				s.logger.Error("Failed to timeout job",
 					zap.String("job_id", j.ID),
+					zap.Error(err),
+				)
+				continue
+			}
+			if err := s.cancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "timeout"); err != nil {
+				s.logger.Error("Failed to cancel job on worker",
+					zap.String("job_id", j.ID),
+					zap.String("worker_id", j.AssignedTo),
 					zap.Error(err),
 				)
 			}
@@ -262,7 +251,8 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		}
 
 		// First mark as assigned in Raft so it won't be picked up again
-		if err := s.applier.AssignJob(j.ID, worker.ID); err != nil {
+		assigned, err := s.applier.AssignJob(j.ID, worker.ID)
+		if err != nil {
 			s.logger.Error("Failed to assign job in Raft",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
@@ -280,7 +270,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		}
 
 		// Now actually send the job to the worker via gRPC
-		if err := s.sendJobToWorker(ctx, j, worker.WorkerInfo); err != nil {
+		if err := s.sendJobToWorker(ctx, assigned, worker.WorkerInfo); err != nil {
 			s.logger.Error("Failed to send job to worker, rolling back assignment",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
@@ -297,8 +287,8 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			}
 
 			// CRITICAL: Rollback the Raft assignment to prevent orphaned jobs
-			if rollbackErr := s.applier.UnassignJob(j.ID); rollbackErr != nil {
-				s.logger.Error("Failed to rollback job assignment - job may be orphaned",
+			if rollbackErr := s.applier.UnassignJob(assigned.AttemptID()); rollbackErr != nil {
+				s.logger.Error("Failed to rollback job assignment",
 					zap.String("job_id", j.ID),
 					zap.Error(rollbackErr),
 				)
@@ -332,12 +322,31 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			zap.String("worker_id", worker.ID),
 			zap.Int("priority", j.Priority),
 		)
+
+		// A cancel that reached the worker before the push found nothing to stop.
+		if s.attemptEnded(assigned.AttemptID()) {
+			if err := s.cancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
+				s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
+			}
+		}
 	}
 }
 
+// attemptEnded reports whether an attempt is over: finished, cancelled or
+// followed by a newer one. An attempt newer than this master knows of is not
+// over: a deposed leader hears of attempts its successor made.
+func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
+	j, err := s.fsm.GetJob(id.JobID)
+	if err != nil {
+		return false // jobs are never deleted, so this master has not heard of it yet
+	}
+	active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
+	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && !active
+}
+
 // CancelJobOnWorker cancels a running job on a worker (exposed for master server)
-func (s *Scheduler) CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error {
-	return s.cancelJobOnWorker(ctx, jobID, workerID, reason)
+func (s *Scheduler) CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error {
+	return s.cancelJobOnWorker(ctx, id, workerID, reason)
 }
 
 // SetSchedulingPolicy sets the scheduling policy for job assignment
@@ -352,14 +361,15 @@ func (s *Scheduler) SetSchedulingPolicy(policy SchedulingPolicy) {
 // recordStarts moves the jobs a worker reports running from assigned to
 // running in Raft, which starts their timeout. The start time is when the
 // leader heard about it, up to one heartbeat after the worker began.
-func (s *Scheduler) recordStarts(workerID string, runningJobIDs []string, now time.Time) {
-	for _, id := range runningJobIDs {
-		j, err := s.fsm.GetJob(id)
-		if err != nil || j.AssignedTo != workerID || j.Status != job.StatusAssigned {
+func (s *Scheduler) recordStarts(workerID string, running []*proto.JobAttempt, now time.Time) {
+	for _, a := range running {
+		id := job.AttemptID{JobID: a.JobId, Attempt: a.Attempt}
+		j, err := s.fsm.GetJob(id.JobID)
+		if err != nil || j.AttemptID() != id || j.AssignedTo != workerID || j.Status != job.StatusAssigned {
 			continue // already recorded, or no longer this worker's attempt
 		}
 		if err := s.applier.StartJob(id, workerID, now); err != nil {
-			s.logger.Error("Failed to record job start", zap.String("job_id", id), zap.Error(err))
+			s.logger.Error("Failed to record job start", zap.String("job_id", id.JobID), zap.Error(err))
 		}
 	}
 }
@@ -375,45 +385,43 @@ func (s *Scheduler) lostAssignmentGrace() time.Duration {
 // reconcileAssignments re-queues jobs that Raft gives to workerID but the
 // worker does not hold. An assigned job was never received (a leader recorded
 // the assignment and died before pushing it), so it is re-queued without
-// spending an attempt. A running job was lost by the worker, for example in a
+// counting a failure. A running job was lost by the worker, for example in a
 // restart, so the attempt counts as failed.
-func (s *Scheduler) reconcileAssignments(workerID string, heldJobIDs []string, now time.Time) {
-	held := make(map[string]bool, len(heldJobIDs))
-	for _, id := range heldJobIDs {
-		held[id] = true
+func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.JobAttempt, now time.Time) {
+	held := make(map[job.AttemptID]bool, len(heldAttempts))
+	for _, a := range heldAttempts {
+		held[job.AttemptID{JobID: a.JobId, Attempt: a.Attempt}] = true
 	}
-
-	s.reconcileMu.Lock()
-	defer s.reconcileMu.Unlock()
 
 	s.loadsMu.Lock()
 	prev := s.loads[workerID].missingSince
 	s.loadsMu.Unlock()
 
 	// Rebuilt on every heartbeat, so jobs that completed or arrived drop out.
-	missing := make(map[string]time.Time)
+	missing := make(map[job.AttemptID]time.Time)
 	for _, j := range s.fsm.ListJobs() {
+		id := j.AttemptID()
 		active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
-		if j.AssignedTo != workerID || !active || held[j.ID] {
+		if j.AssignedTo != workerID || !active || held[id] {
 			continue
 		}
-		since, seen := prev[j.ID]
+		since, seen := prev[id]
 		if !seen {
 			since = now
 		}
 		if now.Sub(since) < s.lostAssignmentGrace() {
-			missing[j.ID] = since
+			missing[id] = since
 			continue
 		}
 		var err error
 		if j.Status == job.StatusAssigned {
-			err = s.applier.UnassignJob(j.ID)
+			err = s.applier.UnassignJob(id)
 		} else {
-			err = s.applier.FailJob(j.ID, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
+			err = s.applier.FailJob(id, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
 		}
 		if err != nil {
 			s.logger.Error("Failed to re-queue lost job", zap.String("job_id", j.ID), zap.Error(err))
-			missing[j.ID] = since
+			missing[id] = since
 			continue
 		}
 		s.logger.Warn("Re-queued job its worker does not hold",

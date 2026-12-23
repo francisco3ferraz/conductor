@@ -61,8 +61,9 @@ func TestFollowerForwardsDLQCalls(t *testing.T) {
 	leader, _, viaFollower := newPair(t)
 	require.NoError(t, leader.applier.SubmitJob(&job.Job{ID: "job-1", MaxRetries: 1}))
 	require.NoError(t, leader.applier.RegisterWorker(&storage.WorkerInfo{ID: "worker-1"}))
-	require.NoError(t, leader.applier.AssignJob("job-1", "worker-1"))
-	require.NoError(t, leader.applier.FailJob("job-1", "worker-1", "boom"))
+	assigned, err := leader.applier.AssignJob("job-1", "worker-1")
+	require.NoError(t, err)
+	require.NoError(t, leader.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
 
 	dlq, err := viaFollower.ListDLQ(testCtx(t), &proto.ListDLQRequest{})
 	require.NoError(t, err)
@@ -80,7 +81,7 @@ func TestFollowerForwardsDLQCalls(t *testing.T) {
 func TestFollowerKeepsTheLeadersErrorCode(t *testing.T) {
 	leader, _, viaFollower := newPair(t)
 	id := assignJob(t, leader)
-	require.NoError(t, leader.applier.CompleteJob(id, "worker-1", &job.Result{Success: true}))
+	require.NoError(t, leader.applier.CompleteJob(job.AttemptID{JobID: id, Attempt: 1}, "worker-1", &job.Result{Success: true}))
 
 	_, err := viaFollower.GetJobStatus(testCtx(t), &proto.GetJobStatusRequest{JobId: "nope"})
 	assert.Equal(t, codes.NotFound, status.Code(err))

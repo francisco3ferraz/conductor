@@ -28,6 +28,7 @@ func NewExecutor(workerID string, logger *zap.Logger) *Executor {
 func (e *Executor) Execute(ctx context.Context, j *job.Job) *job.Result {
 	e.logger.Info("Executing job",
 		zap.String("job_id", j.ID),
+		zap.Int64("attempt", j.Attempt),
 		zap.String("type", j.Type.String()),
 		zap.String("worker_id", e.workerID),
 	)
@@ -59,6 +60,7 @@ func (e *Executor) Execute(ctx context.Context, j *job.Job) *job.Result {
 
 	e.logger.Info("Job execution complete",
 		zap.String("job_id", j.ID),
+		zap.Int64("attempt", j.Attempt),
 		zap.Bool("success", result.Success),
 		zap.Duration("duration", duration),
 	)

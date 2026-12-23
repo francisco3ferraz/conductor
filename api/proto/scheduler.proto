@@ -90,6 +90,13 @@ message Job {
   int32 max_retries = 12;
   string error_message = 13;
   int64 timeout_seconds = 14;  // Job timeout in seconds (0 = no timeout)
+  int64 attempt = 15;          // How many times the job has been assigned; names the latest assignment
+}
+
+// One assignment of a job to a worker.
+message JobAttempt {
+  string job_id = 1;
+  int64 attempt = 2;
 }
 
 message JobResult {
@@ -132,12 +139,12 @@ message RegisterWorkerResponse {
 message HeartbeatRequest {
   string worker_id = 1;
   WorkerStats stats = 2;
-  // Every job the worker holds, from the push until its result is delivered.
+  // Every attempt the worker holds, from the push until its result is delivered.
   // The leader re-queues jobs it assigned to this worker that are not listed.
-  repeated string held_job_ids = 3;
-  // The held jobs that have started executing. The leader records them as
-  // running, which starts their timeout.
-  repeated string running_job_ids = 4;
+  repeated JobAttempt held = 3;
+  // The held attempts that have started executing. The leader records their
+  // jobs as running, which starts their timeout.
+  repeated JobAttempt running = 4;
 }
 
 message HeartbeatResponse {
@@ -145,6 +152,8 @@ message HeartbeatResponse {
   int32 assigned_jobs_count = 2;  // Number of jobs assigned to this worker
   bool not_leader = 3;
   string leader_addr = 4;
+  // The held attempts that are over, which the worker must stop.
+  repeated JobAttempt ended = 5;
 }
 
 message WorkerStats {
@@ -159,6 +168,7 @@ message ReportResultRequest {
   string job_id = 1;
   string worker_id = 2;
   JobResult result = 3;
+  int64 attempt = 4;
 }
 
 message ReportResultResponse {

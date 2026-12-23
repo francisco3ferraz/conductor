@@ -30,6 +30,7 @@ func NewWorkerServer(jobQueue *worker.JobQueue, logger *zap.Logger) *WorkerServe
 func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
 	w.logger.Info("Received job assignment",
 		zap.String("job_id", req.Job.Id),
+		zap.Int64("attempt", req.Job.Attempt),
 		zap.String("type", req.Job.Type),
 		zap.Int32("priority", req.Job.Priority),
 	)
@@ -40,7 +41,9 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 	}
 
 	// Not ctx: it ends when this call returns, and the job runs longer.
-	w.jobQueue.Enqueue(context.Background(), j)
+	if err := w.jobQueue.Enqueue(context.Background(), j); err != nil {
+		return &proto.AssignJobResponse{Accepted: false, Message: err.Error()}, nil
+	}
 
 	return &proto.AssignJobResponse{
 		Accepted: true,
@@ -52,10 +55,11 @@ func (w *WorkerServer) AssignJob(ctx context.Context, req *proto.AssignJobReques
 func (w *WorkerServer) CancelJob(ctx context.Context, req *proto.WorkerCancelJobRequest) (*proto.WorkerCancelJobResponse, error) {
 	w.logger.Info("Received job cancellation request",
 		zap.String("job_id", req.JobId),
+		zap.Int64("attempt", req.Attempt),
 		zap.String("reason", req.Reason),
 	)
 
-	if w.jobQueue.Cancel(req.JobId) {
+	if w.jobQueue.Cancel(job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}) {
 		return &proto.WorkerCancelJobResponse{
 			Cancelled: true,
 			Message:   fmt.Sprintf("Job %s cancelled: %s", req.JobId, req.Reason),
@@ -89,6 +93,7 @@ func protoToJob(pj *proto.Job) (*job.Job, error) {
 		MaxRetries:     int(pj.MaxRetries),
 		ErrorMessage:   pj.ErrorMessage,
 		TimeoutSeconds: pj.TimeoutSeconds,
+		Attempt:        pj.Attempt,
 	}
 
 	if pj.CreatedAt != nil {

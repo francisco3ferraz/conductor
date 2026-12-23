@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// sendJobToWorker sends a job assignment to a worker via gRPC
+// sendJobToWorker sends an assigned job to its worker via gRPC
 func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *storage.WorkerInfo) error {
 	conn, err := s.workerConns.Get(w.Address)
 	if err != nil {
@@ -22,17 +22,17 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *st
 	client := proto.NewWorkerServiceClient(conn)
 
 	pbJob := &proto.Job{
-		Id:       j.ID,
-		Type:     j.Type.String(),
-		Payload:  j.Payload,
-		Priority: int32(j.Priority),
-		// j was read before the assignment was recorded, so it still says pending.
-		Status:       job.StatusAssigned.String(),
-		AssignedTo:   w.ID,
+		Id:           j.ID,
+		Type:         j.Type.String(),
+		Payload:      j.Payload,
+		Priority:     int32(j.Priority),
+		Status:       j.Status.String(),
+		AssignedTo:   j.AssignedTo,
 		CreatedAt:    timestamppb.New(j.CreatedAt),
 		RetryCount:   int32(j.RetryCount),
 		MaxRetries:   int32(j.MaxRetries),
 		ErrorMessage: j.ErrorMessage,
+		Attempt:      j.Attempt,
 	}
 
 	// Send job to worker with timeout, derived from parent context for proper cancellation
@@ -55,7 +55,7 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *st
 }
 
 // cancelJobOnWorker sends a cancellation request to a worker via gRPC
-func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID, reason string) error {
+func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, id job.AttemptID, workerID, reason string) error {
 	w, err := s.fsm.GetWorker(workerID)
 	if err != nil {
 		return fmt.Errorf("worker %s: %w", workerID, err)
@@ -75,7 +75,8 @@ func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID
 
 	resp, err := client.CancelJob(ctx, &proto.WorkerCancelJobRequest{
 		WorkerId: workerID,
-		JobId:    jobID,
+		JobId:    id.JobID,
+		Attempt:  id.Attempt,
 		Reason:   reason,
 	})
 	if err != nil {
@@ -87,7 +88,8 @@ func (s *Scheduler) cancelJobOnWorker(parentCtx context.Context, jobID, workerID
 	}
 
 	s.logger.Info("Job cancelled on worker",
-		zap.String("job_id", jobID),
+		zap.String("job_id", id.JobID),
+		zap.Int64("attempt", id.Attempt),
 		zap.String("worker_id", workerID),
 		zap.String("reason", reason),
 	)

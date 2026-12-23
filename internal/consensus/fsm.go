@@ -62,13 +62,15 @@ type AssignJobPayload struct {
 // StartedAt is set by the leader, so all replicas store the same time.
 type StartJobPayload struct {
 	JobID     string    `json:"job_id"`
+	Attempt   int64     `json:"attempt"`
 	WorkerID  string    `json:"worker_id"`
 	StartedAt time.Time `json:"started_at"`
 }
 
 // UnassignJobPayload is the payload for unassigning a job (rollback)
 type UnassignJobPayload struct {
-	JobID string `json:"job_id"`
+	JobID   string `json:"job_id"`
+	Attempt int64  `json:"attempt"`
 }
 
 // CompleteJobPayload is the payload for completing a job. WorkerID is the
@@ -77,6 +79,7 @@ type UnassignJobPayload struct {
 // store the same time.
 type CompleteJobPayload struct {
 	JobID    string      `json:"job_id"`
+	Attempt  int64       `json:"attempt"`
 	WorkerID string      `json:"worker_id"`
 	Result   *job.Result `json:"result"`
 	At       time.Time   `json:"at"`
@@ -86,6 +89,7 @@ type CompleteJobPayload struct {
 // whose attempt failed; it must match the job's current assignee.
 type FailJobPayload struct {
 	JobID    string    `json:"job_id"`
+	Attempt  int64     `json:"attempt"`
 	WorkerID string    `json:"worker_id"`
 	Error    string    `json:"error"`
 	At       time.Time `json:"at"`
@@ -189,6 +193,21 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) interface{} {
 	return nil
 }
 
+// jobOnAttempt returns a job if attempt is its current one. It is called while
+// applying, not before proposing, because the job can change in between.
+func (f *FSM) jobOnAttempt(jobID string, attempt int64) (*job.Job, error) {
+	j, exists := f.jobs[jobID]
+	if !exists {
+		return nil, fmt.Errorf("job %w: %s", storage.ErrNotFound, jobID)
+	}
+	if j.Attempt != attempt {
+		return nil, fmt.Errorf("job %s is on attempt %d, not %d", jobID, j.Attempt, attempt)
+	}
+	return j, nil
+}
+
+// applyAssignJob responds with a copy of the assigned job, so the leader pushes
+// the attempt this command created even if the job has changed since.
 func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	var p AssignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
@@ -213,7 +232,8 @@ func (f *FSM) applyAssignJob(payload json.RawMessage) interface{} {
 	f.logger.Debug("Job assigned",
 		zap.String("job_id", p.JobID),
 		zap.String("worker_id", p.WorkerID))
-	return nil
+	assigned := *job
+	return &assigned
 }
 
 func (f *FSM) applyStartJob(payload json.RawMessage) interface{} {
@@ -222,9 +242,9 @@ func (f *FSM) applyStartJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("failed to unmarshal StartJobPayload: %w", err)
 	}
 
-	j, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("StartJob: job not found: %s", p.JobID)
+	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
+	if err != nil {
+		return fmt.Errorf("StartJob: %w", err)
 	}
 	if j.AssignedTo != p.WorkerID {
 		return fmt.Errorf("StartJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
@@ -243,9 +263,9 @@ func (f *FSM) applyUnassignJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("failed to unmarshal UnassignJobPayload: %w", err)
 	}
 
-	j, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("UnassignJob: job not found: %s", p.JobID)
+	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
+	if err != nil {
+		return fmt.Errorf("UnassignJob: %w", err)
 	}
 
 	// Only unassign if currently assigned (prevents double unassign)
@@ -271,9 +291,9 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("failed to unmarshal CompleteJobPayload: %w", err)
 	}
 
-	job, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("CompleteJob: job %w: %s", storage.ErrNotFound, p.JobID)
+	job, err := f.jobOnAttempt(p.JobID, p.Attempt)
+	if err != nil {
+		return fmt.Errorf("CompleteJob: %w", err)
 	}
 	if job.AssignedTo != p.WorkerID {
 		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
@@ -305,11 +325,10 @@ func (f *FSM) applyFailJob(payload json.RawMessage) interface{} {
 		return fmt.Errorf("failed to unmarshal FailJobPayload: %w", err)
 	}
 
-	j, exists := f.jobs[p.JobID]
-	if !exists {
-		return fmt.Errorf("FailJob: job %w: %s", storage.ErrNotFound, p.JobID)
+	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
+	if err != nil {
+		return fmt.Errorf("FailJob: %w", err)
 	}
-	// A report from an earlier assignee must not spend the current attempt.
 	if j.AssignedTo != p.WorkerID {
 		return fmt.Errorf("FailJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
 	}

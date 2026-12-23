@@ -75,6 +75,20 @@ type Job struct {
 	MaxRetries     int
 	ErrorMessage   string
 	TimeoutSeconds int64 // Job timeout in seconds (0 = no timeout)
+	// Attempt counts assignments and never goes down, unlike RetryCount, which
+	// a retry from the dead letter queue resets.
+	Attempt int64
+}
+
+// AttemptID names one assignment of a job.
+type AttemptID struct {
+	JobID   string
+	Attempt int64
+}
+
+// AttemptID names the job's latest assignment.
+func (j *Job) AttemptID() AttemptID {
+	return AttemptID{JobID: j.ID, Attempt: j.Attempt}
 }
 
 // New creates a new job with a globally unique ID
@@ -92,13 +106,14 @@ func New(jobType Type, payload []byte, priority int, maxRetries int, timeoutSeco
 	}
 }
 
-// Assign assigns the job to a worker
+// Assign assigns the job to a worker, as a new attempt
 func (j *Job) Assign(workerID string) error {
 	if j.Status != StatusPending {
 		return fmt.Errorf("cannot assign job in status %s", j.Status)
 	}
 	j.Status = StatusAssigned
 	j.AssignedTo = workerID
+	j.Attempt++
 	return nil
 }
 
@@ -222,6 +237,7 @@ func (j *Job) Clone() *Job {
 		MaxRetries:     j.MaxRetries,
 		ErrorMessage:   j.ErrorMessage,
 		TimeoutSeconds: j.TimeoutSeconds,
+		Attempt:        j.Attempt,
 	}
 }
 

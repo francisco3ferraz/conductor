@@ -26,9 +26,9 @@ import (
 // Scheduler interface for worker management
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
-	RecordWorkerHeartbeat(workerID string, activeJobs int, heldJobIDs, runningJobIDs []string)
+	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
 	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
-	CancelJobOnWorker(ctx context.Context, jobID, workerID, reason string) error
+	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
 	GetWorkerCount() int
 	GetPendingJobCount() int
 }
@@ -235,8 +235,8 @@ func (s *MasterServer) CancelJob(ctx context.Context, req *proto.CancelJobReques
 		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JobId)
 	}
 	if j.AssignedTo != "" {
-		if err := s.scheduler.CancelJobOnWorker(ctx, j.ID, j.AssignedTo, "user_cancelled"); err != nil {
-			// Still cancelled: the worker wastes its time, and its result is refused.
+		if err := s.scheduler.CancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "user_cancelled"); err != nil {
+			// Still cancelled: the worker stops the job at its next heartbeat.
 			s.logger.Warn("Failed to cancel job on worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", j.AssignedTo),
@@ -328,10 +328,11 @@ func (s *MasterServer) Heartbeat(ctx context.Context, req *proto.HeartbeatReques
 	if _, err := s.fsm.GetWorker(req.WorkerId); err != nil {
 		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
-	s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.HeldJobIds, req.RunningJobIds)
+	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)
 
 	return &proto.HeartbeatResponse{
-		Ack: true,
+		Ack:   true,
+		Ended: ended,
 	}, nil
 }
 
@@ -344,6 +345,7 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 
 	s.logger.Info("Job result reported",
 		zap.String("job_id", req.JobId),
+		zap.Int64("attempt", req.Attempt),
 		zap.String("worker_id", req.WorkerId),
 		zap.Bool("success", req.Result.Success),
 	)
@@ -357,11 +359,12 @@ func (s *MasterServer) ReportResult(ctx context.Context, req *proto.ReportResult
 	}
 
 	// Apply result to Raft cluster
+	id := job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}
 	var err error
 	if result.Success {
-		err = s.applier.CompleteJob(req.JobId, req.WorkerId, result)
+		err = s.applier.CompleteJob(id, req.WorkerId, result)
 	} else {
-		err = s.applier.FailJob(req.JobId, req.WorkerId, result.Error)
+		err = s.applier.FailJob(id, req.WorkerId, result.Error)
 	}
 
 	if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
@@ -404,6 +407,7 @@ func jobToProto(j *job.Job) *proto.Job {
 		RetryCount:   int32(j.RetryCount),
 		MaxRetries:   int32(j.MaxRetries),
 		ErrorMessage: j.ErrorMessage,
+		Attempt:      j.Attempt,
 	}
 
 	if !j.StartedAt.IsZero() {

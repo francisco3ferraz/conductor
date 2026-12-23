@@ -10,32 +10,32 @@ import (
 
 // HeartbeatSender manages periodic heartbeat transmission to master
 type HeartbeatSender struct {
-	workerID    string
-	heartbeat   func(ctx context.Context, req *proto.HeartbeatRequest) error
-	interval    time.Duration
-	heldJobs    func() []string
-	runningJobs func() []string
-	logger      *zap.Logger
+	workerID  string
+	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error
+	interval  time.Duration
+	held      func() []*proto.JobAttempt
+	running   func() []*proto.JobAttempt
+	logger    *zap.Logger
 }
 
 // NewHeartbeatSender creates a new heartbeat sender. heartbeat delivers one
-// heartbeat to the leader; heldJobs lists the jobs the worker holds, which
-// is also its load, and runningJobs the held jobs that have started.
+// heartbeat to the leader; held lists the attempts the worker holds, which
+// is also its load, and running the held attempts that have started.
 func NewHeartbeatSender(
 	workerID string,
 	heartbeat func(ctx context.Context, req *proto.HeartbeatRequest) error,
 	interval time.Duration,
-	heldJobs func() []string,
-	runningJobs func() []string,
+	held func() []*proto.JobAttempt,
+	running func() []*proto.JobAttempt,
 	logger *zap.Logger,
 ) *HeartbeatSender {
 	return &HeartbeatSender{
-		workerID:    workerID,
-		heartbeat:   heartbeat,
-		interval:    interval,
-		heldJobs:    heldJobs,
-		runningJobs: runningJobs,
-		logger:      logger,
+		workerID:  workerID,
+		heartbeat: heartbeat,
+		interval:  interval,
+		held:      held,
+		running:   running,
+		logger:    logger,
 	}
 }
 
@@ -64,16 +64,16 @@ func (h *HeartbeatSender) Start(ctx context.Context) {
 
 // send sends a single heartbeat to the master
 func (h *HeartbeatSender) send(ctx context.Context) error {
-	held := h.heldJobs()
+	held := h.held()
 	// A held job occupies one of the worker's slots whether it is queued,
 	// running or waiting to deliver its result.
 	active := int32(len(held))
 
 	err := h.heartbeat(ctx, &proto.HeartbeatRequest{
-		WorkerId:      h.workerID,
-		Stats:         &proto.WorkerStats{ActiveJobs: active},
-		HeldJobIds:    held,
-		RunningJobIds: h.runningJobs(),
+		WorkerId: h.workerID,
+		Stats:    &proto.WorkerStats{ActiveJobs: active},
+		Held:     held,
+		Running:  h.running(),
 	})
 	if err != nil {
 		return err

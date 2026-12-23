@@ -475,6 +475,7 @@ type Job struct {
 	MaxRetries     int32                  `protobuf:"varint,12,opt,name=max_retries,json=maxRetries,proto3" json:"max_retries,omitempty"`
 	ErrorMessage   string                 `protobuf:"bytes,13,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	TimeoutSeconds int64                  `protobuf:"varint,14,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"` // Job timeout in seconds (0 = no timeout)
+	Attempt        int64                  `protobuf:"varint,15,opt,name=attempt,proto3" json:"attempt,omitempty"`                                     // How many times the job has been assigned; names the latest assignment
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -607,6 +608,66 @@ func (x *Job) GetTimeoutSeconds() int64 {
 	return 0
 }
 
+func (x *Job) GetAttempt() int64 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+// One assignment of a job to a worker.
+type JobAttempt struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	Attempt       int64                  `protobuf:"varint,2,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobAttempt) Reset() {
+	*x = JobAttempt{}
+	mi := &file_api_proto_scheduler_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobAttempt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobAttempt) ProtoMessage() {}
+
+func (x *JobAttempt) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_scheduler_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobAttempt.ProtoReflect.Descriptor instead.
+func (*JobAttempt) Descriptor() ([]byte, []int) {
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *JobAttempt) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
+func (x *JobAttempt) GetAttempt() int64 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
 type JobResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
@@ -619,7 +680,7 @@ type JobResult struct {
 
 func (x *JobResult) Reset() {
 	*x = JobResult{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[9]
+	mi := &file_api_proto_scheduler_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -631,7 +692,7 @@ func (x *JobResult) String() string {
 func (*JobResult) ProtoMessage() {}
 
 func (x *JobResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[9]
+	mi := &file_api_proto_scheduler_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -644,7 +705,7 @@ func (x *JobResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobResult.ProtoReflect.Descriptor instead.
 func (*JobResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *JobResult) GetSuccess() bool {
@@ -686,7 +747,7 @@ type JoinClusterRequest struct {
 
 func (x *JoinClusterRequest) Reset() {
 	*x = JoinClusterRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[10]
+	mi := &file_api_proto_scheduler_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -698,7 +759,7 @@ func (x *JoinClusterRequest) String() string {
 func (*JoinClusterRequest) ProtoMessage() {}
 
 func (x *JoinClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[10]
+	mi := &file_api_proto_scheduler_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -711,7 +772,7 @@ func (x *JoinClusterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinClusterRequest.ProtoReflect.Descriptor instead.
 func (*JoinClusterRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *JoinClusterRequest) GetNodeId() string {
@@ -739,7 +800,7 @@ type JoinClusterResponse struct {
 
 func (x *JoinClusterResponse) Reset() {
 	*x = JoinClusterResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[11]
+	mi := &file_api_proto_scheduler_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -751,7 +812,7 @@ func (x *JoinClusterResponse) String() string {
 func (*JoinClusterResponse) ProtoMessage() {}
 
 func (x *JoinClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[11]
+	mi := &file_api_proto_scheduler_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -764,7 +825,7 @@ func (x *JoinClusterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinClusterResponse.ProtoReflect.Descriptor instead.
 func (*JoinClusterResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *JoinClusterResponse) GetSuccess() bool {
@@ -801,7 +862,7 @@ type RegisterWorkerRequest struct {
 
 func (x *RegisterWorkerRequest) Reset() {
 	*x = RegisterWorkerRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[12]
+	mi := &file_api_proto_scheduler_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -813,7 +874,7 @@ func (x *RegisterWorkerRequest) String() string {
 func (*RegisterWorkerRequest) ProtoMessage() {}
 
 func (x *RegisterWorkerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[12]
+	mi := &file_api_proto_scheduler_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -826,7 +887,7 @@ func (x *RegisterWorkerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterWorkerRequest.ProtoReflect.Descriptor instead.
 func (*RegisterWorkerRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RegisterWorkerRequest) GetWorkerId() string {
@@ -872,7 +933,7 @@ type RegisterWorkerResponse struct {
 
 func (x *RegisterWorkerResponse) Reset() {
 	*x = RegisterWorkerResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[13]
+	mi := &file_api_proto_scheduler_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -884,7 +945,7 @@ func (x *RegisterWorkerResponse) String() string {
 func (*RegisterWorkerResponse) ProtoMessage() {}
 
 func (x *RegisterWorkerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[13]
+	mi := &file_api_proto_scheduler_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -897,7 +958,7 @@ func (x *RegisterWorkerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterWorkerResponse.ProtoReflect.Descriptor instead.
 func (*RegisterWorkerResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RegisterWorkerResponse) GetSuccess() bool {
@@ -932,19 +993,19 @@ type HeartbeatRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	Stats    *WorkerStats           `protobuf:"bytes,2,opt,name=stats,proto3" json:"stats,omitempty"`
-	// Every job the worker holds, from the push until its result is delivered.
+	// Every attempt the worker holds, from the push until its result is delivered.
 	// The leader re-queues jobs it assigned to this worker that are not listed.
-	HeldJobIds []string `protobuf:"bytes,3,rep,name=held_job_ids,json=heldJobIds,proto3" json:"held_job_ids,omitempty"`
-	// The held jobs that have started executing. The leader records them as
-	// running, which starts their timeout.
-	RunningJobIds []string `protobuf:"bytes,4,rep,name=running_job_ids,json=runningJobIds,proto3" json:"running_job_ids,omitempty"`
+	Held []*JobAttempt `protobuf:"bytes,3,rep,name=held,proto3" json:"held,omitempty"`
+	// The held attempts that have started executing. The leader records their
+	// jobs as running, which starts their timeout.
+	Running       []*JobAttempt `protobuf:"bytes,4,rep,name=running,proto3" json:"running,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[14]
+	mi := &file_api_proto_scheduler_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -956,7 +1017,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[14]
+	mi := &file_api_proto_scheduler_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -969,7 +1030,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *HeartbeatRequest) GetWorkerId() string {
@@ -986,16 +1047,16 @@ func (x *HeartbeatRequest) GetStats() *WorkerStats {
 	return nil
 }
 
-func (x *HeartbeatRequest) GetHeldJobIds() []string {
+func (x *HeartbeatRequest) GetHeld() []*JobAttempt {
 	if x != nil {
-		return x.HeldJobIds
+		return x.Held
 	}
 	return nil
 }
 
-func (x *HeartbeatRequest) GetRunningJobIds() []string {
+func (x *HeartbeatRequest) GetRunning() []*JobAttempt {
 	if x != nil {
-		return x.RunningJobIds
+		return x.Running
 	}
 	return nil
 }
@@ -1006,13 +1067,15 @@ type HeartbeatResponse struct {
 	AssignedJobsCount int32                  `protobuf:"varint,2,opt,name=assigned_jobs_count,json=assignedJobsCount,proto3" json:"assigned_jobs_count,omitempty"` // Number of jobs assigned to this worker
 	NotLeader         bool                   `protobuf:"varint,3,opt,name=not_leader,json=notLeader,proto3" json:"not_leader,omitempty"`
 	LeaderAddr        string                 `protobuf:"bytes,4,opt,name=leader_addr,json=leaderAddr,proto3" json:"leader_addr,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The held attempts that are over, which the worker must stop.
+	Ended         []*JobAttempt `protobuf:"bytes,5,rep,name=ended,proto3" json:"ended,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[15]
+	mi := &file_api_proto_scheduler_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1024,7 +1087,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[15]
+	mi := &file_api_proto_scheduler_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1037,7 +1100,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *HeartbeatResponse) GetAck() bool {
@@ -1068,6 +1131,13 @@ func (x *HeartbeatResponse) GetLeaderAddr() string {
 	return ""
 }
 
+func (x *HeartbeatResponse) GetEnded() []*JobAttempt {
+	if x != nil {
+		return x.Ended
+	}
+	return nil
+}
+
 type WorkerStats struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ActiveJobs    int32                  `protobuf:"varint,1,opt,name=active_jobs,json=activeJobs,proto3" json:"active_jobs,omitempty"`
@@ -1081,7 +1151,7 @@ type WorkerStats struct {
 
 func (x *WorkerStats) Reset() {
 	*x = WorkerStats{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[16]
+	mi := &file_api_proto_scheduler_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1093,7 +1163,7 @@ func (x *WorkerStats) String() string {
 func (*WorkerStats) ProtoMessage() {}
 
 func (x *WorkerStats) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[16]
+	mi := &file_api_proto_scheduler_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1106,7 +1176,7 @@ func (x *WorkerStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerStats.ProtoReflect.Descriptor instead.
 func (*WorkerStats) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *WorkerStats) GetActiveJobs() int32 {
@@ -1149,13 +1219,14 @@ type ReportResultRequest struct {
 	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
 	WorkerId      string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	Result        *JobResult             `protobuf:"bytes,3,opt,name=result,proto3" json:"result,omitempty"`
+	Attempt       int64                  `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReportResultRequest) Reset() {
 	*x = ReportResultRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[17]
+	mi := &file_api_proto_scheduler_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1167,7 +1238,7 @@ func (x *ReportResultRequest) String() string {
 func (*ReportResultRequest) ProtoMessage() {}
 
 func (x *ReportResultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[17]
+	mi := &file_api_proto_scheduler_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1180,7 +1251,7 @@ func (x *ReportResultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportResultRequest.ProtoReflect.Descriptor instead.
 func (*ReportResultRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ReportResultRequest) GetJobId() string {
@@ -1204,6 +1275,13 @@ func (x *ReportResultRequest) GetResult() *JobResult {
 	return nil
 }
 
+func (x *ReportResultRequest) GetAttempt() int64 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
 type ReportResultResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
@@ -1216,7 +1294,7 @@ type ReportResultResponse struct {
 
 func (x *ReportResultResponse) Reset() {
 	*x = ReportResultResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[18]
+	mi := &file_api_proto_scheduler_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1228,7 +1306,7 @@ func (x *ReportResultResponse) String() string {
 func (*ReportResultResponse) ProtoMessage() {}
 
 func (x *ReportResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[18]
+	mi := &file_api_proto_scheduler_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1241,7 +1319,7 @@ func (x *ReportResultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportResultResponse.ProtoReflect.Descriptor instead.
 func (*ReportResultResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ReportResultResponse) GetSuccess() bool {
@@ -1283,7 +1361,7 @@ type ListDLQRequest struct {
 
 func (x *ListDLQRequest) Reset() {
 	*x = ListDLQRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[19]
+	mi := &file_api_proto_scheduler_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1295,7 +1373,7 @@ func (x *ListDLQRequest) String() string {
 func (*ListDLQRequest) ProtoMessage() {}
 
 func (x *ListDLQRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[19]
+	mi := &file_api_proto_scheduler_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1308,7 +1386,7 @@ func (x *ListDLQRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDLQRequest.ProtoReflect.Descriptor instead.
 func (*ListDLQRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListDLQRequest) GetLimit() int32 {
@@ -1335,7 +1413,7 @@ type ListDLQResponse struct {
 
 func (x *ListDLQResponse) Reset() {
 	*x = ListDLQResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[20]
+	mi := &file_api_proto_scheduler_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1347,7 +1425,7 @@ func (x *ListDLQResponse) String() string {
 func (*ListDLQResponse) ProtoMessage() {}
 
 func (x *ListDLQResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[20]
+	mi := &file_api_proto_scheduler_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1360,7 +1438,7 @@ func (x *ListDLQResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDLQResponse.ProtoReflect.Descriptor instead.
 func (*ListDLQResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListDLQResponse) GetJobs() []*Job {
@@ -1386,7 +1464,7 @@ type RetryFromDLQRequest struct {
 
 func (x *RetryFromDLQRequest) Reset() {
 	*x = RetryFromDLQRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[21]
+	mi := &file_api_proto_scheduler_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1398,7 +1476,7 @@ func (x *RetryFromDLQRequest) String() string {
 func (*RetryFromDLQRequest) ProtoMessage() {}
 
 func (x *RetryFromDLQRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[21]
+	mi := &file_api_proto_scheduler_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1411,7 +1489,7 @@ func (x *RetryFromDLQRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryFromDLQRequest.ProtoReflect.Descriptor instead.
 func (*RetryFromDLQRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RetryFromDLQRequest) GetJobId() string {
@@ -1431,7 +1509,7 @@ type RetryFromDLQResponse struct {
 
 func (x *RetryFromDLQResponse) Reset() {
 	*x = RetryFromDLQResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[22]
+	mi := &file_api_proto_scheduler_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1443,7 +1521,7 @@ func (x *RetryFromDLQResponse) String() string {
 func (*RetryFromDLQResponse) ProtoMessage() {}
 
 func (x *RetryFromDLQResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[22]
+	mi := &file_api_proto_scheduler_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1456,7 +1534,7 @@ func (x *RetryFromDLQResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryFromDLQResponse.ProtoReflect.Descriptor instead.
 func (*RetryFromDLQResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RetryFromDLQResponse) GetSuccess() bool {
@@ -1482,7 +1560,7 @@ type GetClusterHealthRequest struct {
 
 func (x *GetClusterHealthRequest) Reset() {
 	*x = GetClusterHealthRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[23]
+	mi := &file_api_proto_scheduler_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1494,7 +1572,7 @@ func (x *GetClusterHealthRequest) String() string {
 func (*GetClusterHealthRequest) ProtoMessage() {}
 
 func (x *GetClusterHealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[23]
+	mi := &file_api_proto_scheduler_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1507,7 +1585,7 @@ func (x *GetClusterHealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClusterHealthRequest.ProtoReflect.Descriptor instead.
 func (*GetClusterHealthRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{24}
 }
 
 type GetClusterHealthResponse struct {
@@ -1527,7 +1605,7 @@ type GetClusterHealthResponse struct {
 
 func (x *GetClusterHealthResponse) Reset() {
 	*x = GetClusterHealthResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[24]
+	mi := &file_api_proto_scheduler_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1539,7 +1617,7 @@ func (x *GetClusterHealthResponse) String() string {
 func (*GetClusterHealthResponse) ProtoMessage() {}
 
 func (x *GetClusterHealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[24]
+	mi := &file_api_proto_scheduler_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1552,7 +1630,7 @@ func (x *GetClusterHealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClusterHealthResponse.ProtoReflect.Descriptor instead.
 func (*GetClusterHealthResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GetClusterHealthResponse) GetLeaderId() string {
@@ -1627,7 +1705,7 @@ type ListWorkersRequest struct {
 
 func (x *ListWorkersRequest) Reset() {
 	*x = ListWorkersRequest{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[25]
+	mi := &file_api_proto_scheduler_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1639,7 +1717,7 @@ func (x *ListWorkersRequest) String() string {
 func (*ListWorkersRequest) ProtoMessage() {}
 
 func (x *ListWorkersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[25]
+	mi := &file_api_proto_scheduler_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1652,7 +1730,7 @@ func (x *ListWorkersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkersRequest.ProtoReflect.Descriptor instead.
 func (*ListWorkersRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ListWorkersRequest) GetStatusFilter() string {
@@ -1672,7 +1750,7 @@ type ListWorkersResponse struct {
 
 func (x *ListWorkersResponse) Reset() {
 	*x = ListWorkersResponse{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[26]
+	mi := &file_api_proto_scheduler_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1684,7 +1762,7 @@ func (x *ListWorkersResponse) String() string {
 func (*ListWorkersResponse) ProtoMessage() {}
 
 func (x *ListWorkersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[26]
+	mi := &file_api_proto_scheduler_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1697,7 +1775,7 @@ func (x *ListWorkersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWorkersResponse.ProtoReflect.Descriptor instead.
 func (*ListWorkersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListWorkersResponse) GetWorkers() []*WorkerInfo {
@@ -1729,7 +1807,7 @@ type WorkerInfo struct {
 
 func (x *WorkerInfo) Reset() {
 	*x = WorkerInfo{}
-	mi := &file_api_proto_scheduler_proto_msgTypes[27]
+	mi := &file_api_proto_scheduler_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1741,7 +1819,7 @@ func (x *WorkerInfo) String() string {
 func (*WorkerInfo) ProtoMessage() {}
 
 func (x *WorkerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_scheduler_proto_msgTypes[27]
+	mi := &file_api_proto_scheduler_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1754,7 +1832,7 @@ func (x *WorkerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerInfo.ProtoReflect.Descriptor instead.
 func (*WorkerInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_scheduler_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *WorkerInfo) GetId() string {
@@ -1839,7 +1917,7 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"G\n" +
 	"\x11CancelJobResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\x87\x04\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xa1\x04\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x18\n" +
@@ -1860,7 +1938,12 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\vmax_retries\x18\f \x01(\x05R\n" +
 	"maxRetries\x12#\n" +
 	"\rerror_message\x18\r \x01(\tR\ferrorMessage\x12'\n" +
-	"\x0ftimeout_seconds\x18\x0e \x01(\x03R\x0etimeoutSeconds\"t\n" +
+	"\x0ftimeout_seconds\x18\x0e \x01(\x03R\x0etimeoutSeconds\x12\x18\n" +
+	"\aattempt\x18\x0f \x01(\x03R\aattempt\"=\n" +
+	"\n" +
+	"JobAttempt\x12\x15\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x18\n" +
+	"\aattempt\x18\x02 \x01(\x03R\aattempt\"t\n" +
 	"\tJobResult\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x16\n" +
 	"\x06output\x18\x02 \x01(\fR\x06output\x12\x14\n" +
@@ -1888,20 +1971,20 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\n" +
 	"not_leader\x18\x03 \x01(\bR\tnotLeader\x12\x1f\n" +
 	"\vleader_addr\x18\x04 \x01(\tR\n" +
-	"leaderAddr\"\xa3\x01\n" +
+	"leaderAddr\"\xad\x01\n" +
 	"\x10HeartbeatRequest\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12(\n" +
-	"\x05stats\x18\x02 \x01(\v2\x12.proto.WorkerStatsR\x05stats\x12 \n" +
-	"\fheld_job_ids\x18\x03 \x03(\tR\n" +
-	"heldJobIds\x12&\n" +
-	"\x0frunning_job_ids\x18\x04 \x03(\tR\rrunningJobIds\"\x95\x01\n" +
+	"\x05stats\x18\x02 \x01(\v2\x12.proto.WorkerStatsR\x05stats\x12%\n" +
+	"\x04held\x18\x03 \x03(\v2\x11.proto.JobAttemptR\x04held\x12+\n" +
+	"\arunning\x18\x04 \x03(\v2\x11.proto.JobAttemptR\arunning\"\xbe\x01\n" +
 	"\x11HeartbeatResponse\x12\x10\n" +
 	"\x03ack\x18\x01 \x01(\bR\x03ack\x12.\n" +
 	"\x13assigned_jobs_count\x18\x02 \x01(\x05R\x11assignedJobsCount\x12\x1d\n" +
 	"\n" +
 	"not_leader\x18\x03 \x01(\bR\tnotLeader\x12\x1f\n" +
 	"\vleader_addr\x18\x04 \x01(\tR\n" +
-	"leaderAddr\"\xb6\x01\n" +
+	"leaderAddr\x12'\n" +
+	"\x05ended\x18\x05 \x03(\v2\x11.proto.JobAttemptR\x05ended\"\xb6\x01\n" +
 	"\vWorkerStats\x12\x1f\n" +
 	"\vactive_jobs\x18\x01 \x01(\x05R\n" +
 	"activeJobs\x12%\n" +
@@ -1909,11 +1992,12 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\vfailed_jobs\x18\x03 \x01(\x05R\n" +
 	"failedJobs\x12\x1b\n" +
 	"\tcpu_usage\x18\x04 \x01(\x01R\bcpuUsage\x12!\n" +
-	"\fmemory_usage\x18\x05 \x01(\x01R\vmemoryUsage\"s\n" +
+	"\fmemory_usage\x18\x05 \x01(\x01R\vmemoryUsage\"\x8d\x01\n" +
 	"\x13ReportResultRequest\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12(\n" +
-	"\x06result\x18\x03 \x01(\v2\x10.proto.JobResultR\x06result\"\x8a\x01\n" +
+	"\x06result\x18\x03 \x01(\v2\x10.proto.JobResultR\x06result\x12\x18\n" +
+	"\aattempt\x18\x04 \x01(\x03R\aattempt\"\x8a\x01\n" +
 	"\x14ReportResultResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1d\n" +
@@ -1989,7 +2073,7 @@ func file_api_proto_scheduler_proto_rawDescGZIP() []byte {
 	return file_api_proto_scheduler_proto_rawDescData
 }
 
-var file_api_proto_scheduler_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_api_proto_scheduler_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_api_proto_scheduler_proto_goTypes = []any{
 	(*SubmitJobRequest)(nil),         // 0: proto.SubmitJobRequest
 	(*SubmitJobResponse)(nil),        // 1: proto.SubmitJobResponse
@@ -2000,72 +2084,76 @@ var file_api_proto_scheduler_proto_goTypes = []any{
 	(*CancelJobRequest)(nil),         // 6: proto.CancelJobRequest
 	(*CancelJobResponse)(nil),        // 7: proto.CancelJobResponse
 	(*Job)(nil),                      // 8: proto.Job
-	(*JobResult)(nil),                // 9: proto.JobResult
-	(*JoinClusterRequest)(nil),       // 10: proto.JoinClusterRequest
-	(*JoinClusterResponse)(nil),      // 11: proto.JoinClusterResponse
-	(*RegisterWorkerRequest)(nil),    // 12: proto.RegisterWorkerRequest
-	(*RegisterWorkerResponse)(nil),   // 13: proto.RegisterWorkerResponse
-	(*HeartbeatRequest)(nil),         // 14: proto.HeartbeatRequest
-	(*HeartbeatResponse)(nil),        // 15: proto.HeartbeatResponse
-	(*WorkerStats)(nil),              // 16: proto.WorkerStats
-	(*ReportResultRequest)(nil),      // 17: proto.ReportResultRequest
-	(*ReportResultResponse)(nil),     // 18: proto.ReportResultResponse
-	(*ListDLQRequest)(nil),           // 19: proto.ListDLQRequest
-	(*ListDLQResponse)(nil),          // 20: proto.ListDLQResponse
-	(*RetryFromDLQRequest)(nil),      // 21: proto.RetryFromDLQRequest
-	(*RetryFromDLQResponse)(nil),     // 22: proto.RetryFromDLQResponse
-	(*GetClusterHealthRequest)(nil),  // 23: proto.GetClusterHealthRequest
-	(*GetClusterHealthResponse)(nil), // 24: proto.GetClusterHealthResponse
-	(*ListWorkersRequest)(nil),       // 25: proto.ListWorkersRequest
-	(*ListWorkersResponse)(nil),      // 26: proto.ListWorkersResponse
-	(*WorkerInfo)(nil),               // 27: proto.WorkerInfo
-	nil,                              // 28: proto.RegisterWorkerRequest.CapabilitiesEntry
-	nil,                              // 29: proto.WorkerInfo.CapabilitiesEntry
-	(*timestamppb.Timestamp)(nil),    // 30: google.protobuf.Timestamp
+	(*JobAttempt)(nil),               // 9: proto.JobAttempt
+	(*JobResult)(nil),                // 10: proto.JobResult
+	(*JoinClusterRequest)(nil),       // 11: proto.JoinClusterRequest
+	(*JoinClusterResponse)(nil),      // 12: proto.JoinClusterResponse
+	(*RegisterWorkerRequest)(nil),    // 13: proto.RegisterWorkerRequest
+	(*RegisterWorkerResponse)(nil),   // 14: proto.RegisterWorkerResponse
+	(*HeartbeatRequest)(nil),         // 15: proto.HeartbeatRequest
+	(*HeartbeatResponse)(nil),        // 16: proto.HeartbeatResponse
+	(*WorkerStats)(nil),              // 17: proto.WorkerStats
+	(*ReportResultRequest)(nil),      // 18: proto.ReportResultRequest
+	(*ReportResultResponse)(nil),     // 19: proto.ReportResultResponse
+	(*ListDLQRequest)(nil),           // 20: proto.ListDLQRequest
+	(*ListDLQResponse)(nil),          // 21: proto.ListDLQResponse
+	(*RetryFromDLQRequest)(nil),      // 22: proto.RetryFromDLQRequest
+	(*RetryFromDLQResponse)(nil),     // 23: proto.RetryFromDLQResponse
+	(*GetClusterHealthRequest)(nil),  // 24: proto.GetClusterHealthRequest
+	(*GetClusterHealthResponse)(nil), // 25: proto.GetClusterHealthResponse
+	(*ListWorkersRequest)(nil),       // 26: proto.ListWorkersRequest
+	(*ListWorkersResponse)(nil),      // 27: proto.ListWorkersResponse
+	(*WorkerInfo)(nil),               // 28: proto.WorkerInfo
+	nil,                              // 29: proto.RegisterWorkerRequest.CapabilitiesEntry
+	nil,                              // 30: proto.WorkerInfo.CapabilitiesEntry
+	(*timestamppb.Timestamp)(nil),    // 31: google.protobuf.Timestamp
 }
 var file_api_proto_scheduler_proto_depIdxs = []int32{
 	8,  // 0: proto.GetJobStatusResponse.job:type_name -> proto.Job
 	8,  // 1: proto.ListJobsResponse.jobs:type_name -> proto.Job
-	30, // 2: proto.Job.created_at:type_name -> google.protobuf.Timestamp
-	30, // 3: proto.Job.started_at:type_name -> google.protobuf.Timestamp
-	30, // 4: proto.Job.completed_at:type_name -> google.protobuf.Timestamp
-	9,  // 5: proto.Job.result:type_name -> proto.JobResult
-	28, // 6: proto.RegisterWorkerRequest.capabilities:type_name -> proto.RegisterWorkerRequest.CapabilitiesEntry
-	16, // 7: proto.HeartbeatRequest.stats:type_name -> proto.WorkerStats
-	9,  // 8: proto.ReportResultRequest.result:type_name -> proto.JobResult
-	8,  // 9: proto.ListDLQResponse.jobs:type_name -> proto.Job
-	27, // 10: proto.ListWorkersResponse.workers:type_name -> proto.WorkerInfo
-	30, // 11: proto.WorkerInfo.last_heartbeat:type_name -> google.protobuf.Timestamp
-	29, // 12: proto.WorkerInfo.capabilities:type_name -> proto.WorkerInfo.CapabilitiesEntry
-	0,  // 13: proto.MasterService.SubmitJob:input_type -> proto.SubmitJobRequest
-	2,  // 14: proto.MasterService.GetJobStatus:input_type -> proto.GetJobStatusRequest
-	4,  // 15: proto.MasterService.ListJobs:input_type -> proto.ListJobsRequest
-	6,  // 16: proto.MasterService.CancelJob:input_type -> proto.CancelJobRequest
-	10, // 17: proto.MasterService.JoinCluster:input_type -> proto.JoinClusterRequest
-	12, // 18: proto.MasterService.RegisterWorker:input_type -> proto.RegisterWorkerRequest
-	14, // 19: proto.MasterService.Heartbeat:input_type -> proto.HeartbeatRequest
-	17, // 20: proto.MasterService.ReportResult:input_type -> proto.ReportResultRequest
-	19, // 21: proto.MasterService.ListDLQ:input_type -> proto.ListDLQRequest
-	21, // 22: proto.MasterService.RetryFromDLQ:input_type -> proto.RetryFromDLQRequest
-	23, // 23: proto.MasterService.GetClusterHealth:input_type -> proto.GetClusterHealthRequest
-	25, // 24: proto.MasterService.ListWorkers:input_type -> proto.ListWorkersRequest
-	1,  // 25: proto.MasterService.SubmitJob:output_type -> proto.SubmitJobResponse
-	3,  // 26: proto.MasterService.GetJobStatus:output_type -> proto.GetJobStatusResponse
-	5,  // 27: proto.MasterService.ListJobs:output_type -> proto.ListJobsResponse
-	7,  // 28: proto.MasterService.CancelJob:output_type -> proto.CancelJobResponse
-	11, // 29: proto.MasterService.JoinCluster:output_type -> proto.JoinClusterResponse
-	13, // 30: proto.MasterService.RegisterWorker:output_type -> proto.RegisterWorkerResponse
-	15, // 31: proto.MasterService.Heartbeat:output_type -> proto.HeartbeatResponse
-	18, // 32: proto.MasterService.ReportResult:output_type -> proto.ReportResultResponse
-	20, // 33: proto.MasterService.ListDLQ:output_type -> proto.ListDLQResponse
-	22, // 34: proto.MasterService.RetryFromDLQ:output_type -> proto.RetryFromDLQResponse
-	24, // 35: proto.MasterService.GetClusterHealth:output_type -> proto.GetClusterHealthResponse
-	26, // 36: proto.MasterService.ListWorkers:output_type -> proto.ListWorkersResponse
-	25, // [25:37] is the sub-list for method output_type
-	13, // [13:25] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	31, // 2: proto.Job.created_at:type_name -> google.protobuf.Timestamp
+	31, // 3: proto.Job.started_at:type_name -> google.protobuf.Timestamp
+	31, // 4: proto.Job.completed_at:type_name -> google.protobuf.Timestamp
+	10, // 5: proto.Job.result:type_name -> proto.JobResult
+	29, // 6: proto.RegisterWorkerRequest.capabilities:type_name -> proto.RegisterWorkerRequest.CapabilitiesEntry
+	17, // 7: proto.HeartbeatRequest.stats:type_name -> proto.WorkerStats
+	9,  // 8: proto.HeartbeatRequest.held:type_name -> proto.JobAttempt
+	9,  // 9: proto.HeartbeatRequest.running:type_name -> proto.JobAttempt
+	9,  // 10: proto.HeartbeatResponse.ended:type_name -> proto.JobAttempt
+	10, // 11: proto.ReportResultRequest.result:type_name -> proto.JobResult
+	8,  // 12: proto.ListDLQResponse.jobs:type_name -> proto.Job
+	28, // 13: proto.ListWorkersResponse.workers:type_name -> proto.WorkerInfo
+	31, // 14: proto.WorkerInfo.last_heartbeat:type_name -> google.protobuf.Timestamp
+	30, // 15: proto.WorkerInfo.capabilities:type_name -> proto.WorkerInfo.CapabilitiesEntry
+	0,  // 16: proto.MasterService.SubmitJob:input_type -> proto.SubmitJobRequest
+	2,  // 17: proto.MasterService.GetJobStatus:input_type -> proto.GetJobStatusRequest
+	4,  // 18: proto.MasterService.ListJobs:input_type -> proto.ListJobsRequest
+	6,  // 19: proto.MasterService.CancelJob:input_type -> proto.CancelJobRequest
+	11, // 20: proto.MasterService.JoinCluster:input_type -> proto.JoinClusterRequest
+	13, // 21: proto.MasterService.RegisterWorker:input_type -> proto.RegisterWorkerRequest
+	15, // 22: proto.MasterService.Heartbeat:input_type -> proto.HeartbeatRequest
+	18, // 23: proto.MasterService.ReportResult:input_type -> proto.ReportResultRequest
+	20, // 24: proto.MasterService.ListDLQ:input_type -> proto.ListDLQRequest
+	22, // 25: proto.MasterService.RetryFromDLQ:input_type -> proto.RetryFromDLQRequest
+	24, // 26: proto.MasterService.GetClusterHealth:input_type -> proto.GetClusterHealthRequest
+	26, // 27: proto.MasterService.ListWorkers:input_type -> proto.ListWorkersRequest
+	1,  // 28: proto.MasterService.SubmitJob:output_type -> proto.SubmitJobResponse
+	3,  // 29: proto.MasterService.GetJobStatus:output_type -> proto.GetJobStatusResponse
+	5,  // 30: proto.MasterService.ListJobs:output_type -> proto.ListJobsResponse
+	7,  // 31: proto.MasterService.CancelJob:output_type -> proto.CancelJobResponse
+	12, // 32: proto.MasterService.JoinCluster:output_type -> proto.JoinClusterResponse
+	14, // 33: proto.MasterService.RegisterWorker:output_type -> proto.RegisterWorkerResponse
+	16, // 34: proto.MasterService.Heartbeat:output_type -> proto.HeartbeatResponse
+	19, // 35: proto.MasterService.ReportResult:output_type -> proto.ReportResultResponse
+	21, // 36: proto.MasterService.ListDLQ:output_type -> proto.ListDLQResponse
+	23, // 37: proto.MasterService.RetryFromDLQ:output_type -> proto.RetryFromDLQResponse
+	25, // 38: proto.MasterService.GetClusterHealth:output_type -> proto.GetClusterHealthResponse
+	27, // 39: proto.MasterService.ListWorkers:output_type -> proto.ListWorkersResponse
+	28, // [28:40] is the sub-list for method output_type
+	16, // [16:28] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_scheduler_proto_init() }
@@ -2079,7 +2167,7 @@ func file_api_proto_scheduler_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_scheduler_proto_rawDesc), len(file_api_proto_scheduler_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
