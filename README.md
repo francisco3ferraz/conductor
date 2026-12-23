@@ -36,7 +36,7 @@ make run-worker    # terminal 2
 
 ## Configure it
 
-`CONDUCTOR_PROFILE` picks `development` (the default), `staging` or `production`. Environment variables override the profile's file (`config/dev.yaml`, `staging.yaml` or `prod.yaml`), which overrides the defaults in `internal/config/config.go`. A node refuses to start when a setting it needs is missing.
+`CONDUCTOR_PROFILE` picks `development` (the default), `staging` or `production`. Environment variables override the profile's file (`config/dev.yaml`, `staging.yaml` or `prod.yaml`), which overrides the defaults in `internal/config/config.go`. The file is looked up from the working directory, so run the binaries from the repository root. A node refuses to start when the file or a setting it needs is missing.
 
 To run across machines, set these on each node. The host names in `staging.yaml` and `prod.yaml` are placeholders.
 

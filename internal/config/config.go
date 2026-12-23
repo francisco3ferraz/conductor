@@ -143,8 +143,6 @@ type JWTConfig struct {
 	SkipExpiry bool   `mapstructure:"skip_expiry"`
 }
 
-const devConfigFile = "./config/dev.yaml"
-
 // Load reads the configuration of the profile named by CONDUCTOR_PROFILE.
 // Environment variables override the config file, which overrides the
 // defaults. An empty configPath means the profile's own file under ./config.
@@ -160,7 +158,7 @@ func Load(configPath string) (*Config, error) {
 	setCommonDefaults(v)
 	switch profile {
 	case ProfileDevelopment:
-		profileFile = devConfigFile
+		profileFile = "./config/dev.yaml"
 		setDevDefaults(v)
 	case ProfileStaging:
 		profileFile = "./config/staging.yaml"
@@ -179,9 +177,7 @@ func Load(configPath string) (*Config, error) {
 
 	v.SetConfigFile(configPath)
 	if err := v.ReadInConfig(); err != nil {
-		if configPath != devConfigFile || !os.IsNotExist(err) {
-			return nil, fmt.Errorf("failed to read config file '%s': %w", configPath, err)
-		}
+		return nil, fmt.Errorf("failed to read config file '%s': %w", configPath, err)
 	}
 
 	// Every setting can also be set as CONDUCTOR_<SECTION>_<KEY>.
