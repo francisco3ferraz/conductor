@@ -8,7 +8,6 @@ import (
 
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
@@ -38,12 +37,12 @@ func (w *fakeWorker) CancelJob(_ context.Context, req *proto.WorkerCancelJobRequ
 // slowNetwork is a real worker behind a network that decides when a push is
 // delivered and answered.
 type slowNetwork struct {
-	*rpc.WorkerServer
+	*worker.Server
 	carry func(ctx context.Context, deliver func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error)
 }
 
 func (n *slowNetwork) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*proto.AssignJobResponse, error) {
-	return n.carry(ctx, func() (*proto.AssignJobResponse, error) { return n.WorkerServer.AssignJob(ctx, req) })
+	return n.carry(ctx, func() (*proto.AssignJobResponse, error) { return n.Server.AssignJob(ctx, req) })
 }
 
 // submitToRealWorker submits a job that runs 30s unless stopped. The only
@@ -53,7 +52,7 @@ func submitToRealWorker(t *testing.T, s *Scheduler, network *slowNetwork) (strin
 	queue := worker.NewJobQueue(worker.NewExecutor("worker-2", zap.NewNop()), nil, 2, zap.NewNop())
 	queue.Start()
 	t.Cleanup(queue.Stop)
-	network.WorkerServer = rpc.NewWorkerServer(queue, zap.NewNop())
+	network.Server = worker.NewServer(queue, zap.NewNop())
 	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, network), 2))
 	s.loads["worker-1"] = workerLoad{activeJobs: 10}
 	j := job.New(job.TypeTestSleep, nil, 5, 3, 0, "node-1")

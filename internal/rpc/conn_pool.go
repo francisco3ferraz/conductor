@@ -1,3 +1,4 @@
+// Package rpc holds the gRPC plumbing that masters and workers share.
 package rpc
 
 import (

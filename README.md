@@ -80,8 +80,9 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 | `cmd/client`, `cmd/gentoken` | The CLI client, and a tool that prints a client token |
 | `internal/consensus` | Raft node, state machine, snapshots and the commands it applies |
 | `internal/scheduler` | Assignment loop, policies, job timeouts, worker health, leadership takeover |
-| `internal/rpc` | gRPC servers, the worker's client, forwarding to the leader, interceptors |
-| `internal/worker` | Job queue, executor and heartbeats on the worker |
+| `internal/master` | The master's gRPC server, and forwarding to the leader |
+| `internal/worker` | The worker's gRPC server, job queue, executor, and its client for the masters |
+| `internal/rpc` | Connection pool and interceptors that masters and workers share |
 | `internal/job` | A job and the status changes it allows |
 | `internal/security` | TLS certificates and JWT auth |
 | `internal/config`, `internal/metrics` | Settings with their defaults and validation, and the Prometheus metrics |

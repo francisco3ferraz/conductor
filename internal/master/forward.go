@@ -1,9 +1,9 @@
-package rpc
+package master
 
 import (
 	"context"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -17,7 +17,7 @@ const forwardedKey = "conductor-forwarded"
 
 // forward sends a client call this master received as a follower to the leader
 // and returns the leader's answer, with its error code.
-func forward[Req, Resp any](ctx context.Context, s *MasterServer, req *Req, call func(proto.MasterServiceClient, context.Context, *Req, ...grpc.CallOption) (*Resp, error)) (*Resp, error) {
+func forward[Req, Resp any](ctx context.Context, s *Server, req *Req, call func(proto.MasterServiceClient, context.Context, *Req, ...grpc.CallOption) (*Resp, error)) (*Resp, error) {
 	in, _ := metadata.FromIncomingContext(ctx)
 	if len(in.Get(forwardedKey)) > 0 {
 		return nil, status.Error(codes.Unavailable, "leader changed while the call was being forwarded")

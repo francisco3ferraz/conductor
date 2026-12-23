@@ -8,7 +8,7 @@ import (
 
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/rpc"
+	"github.com/francisco3ferraz/conductor/internal/master"
 	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,10 +76,10 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	srv := grpc.NewServer()
-	proto.RegisterMasterServiceServer(srv, rpc.NewMasterServer(s.raftNode, fsm, s, s.cfg, insecure.NewCredentials(), zap.NewNop()))
+	proto.RegisterMasterServiceServer(srv, master.NewServer(s.raftNode, fsm, s, s.cfg, insecure.NewCredentials(), zap.NewNop()))
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
-	client, err := rpc.NewWorkerClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
+	client, err := worker.NewClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	queue := worker.NewJobQueue(worker.NewExecutor("worker-1", zap.NewNop()), client, 1, zap.NewNop())

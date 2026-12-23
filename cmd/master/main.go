@@ -15,6 +15,7 @@ import (
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/config"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
+	"github.com/francisco3ferraz/conductor/internal/master"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/francisco3ferraz/conductor/internal/scheduler"
@@ -205,7 +206,7 @@ func main() {
 	sched.SetSchedulingPolicy(getSchedulingPolicy(cfg.Scheduler.SchedulingPolicy))
 
 	grpcServer := grpc.NewServer(grpcOpts...)
-	masterSvc := rpc.NewMasterServer(raftNode, fsm, sched, cfg, peerCreds, logger)
+	masterSvc := master.NewServer(raftNode, fsm, sched, cfg, peerCreds, logger)
 	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
 
 	metricsAddr := fmt.Sprintf(":%d", cfg.Metrics.Port)

@@ -1,3 +1,4 @@
+// Package worker runs the jobs the leader pushes to it and reports the results.
 package worker
 
 import (
@@ -8,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"go.uber.org/zap"
 )

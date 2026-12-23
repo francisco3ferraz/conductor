@@ -1,4 +1,4 @@
-package rpc
+package worker
 
 import (
 	"context"
@@ -7,9 +7,8 @@ import (
 	"testing"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -30,26 +29,26 @@ func (r *reportedJobs) ReportResult(_ context.Context, id job.AttemptID, _ *job.
 	return nil
 }
 
-// startWorkerServer returns a worker that runs one job at a time.
-func startWorkerServer(t *testing.T) (*WorkerServer, *worker.JobQueue, *reportedJobs) {
+// startServer returns a worker that runs one job at a time.
+func startServer(t *testing.T) (*Server, *JobQueue, *reportedJobs) {
 	t.Helper()
 	reported := &reportedJobs{}
-	exec := worker.NewExecutor("worker-1", zap.NewNop())
-	queue := worker.NewJobQueue(exec, reported, 1, zap.NewNop())
+	exec := NewExecutor("worker-1", zap.NewNop())
+	queue := NewJobQueue(exec, reported, 1, zap.NewNop())
 	queue.Start()
 	t.Cleanup(queue.Stop)
-	return NewWorkerServer(queue, zap.NewNop()), queue, reported
+	return NewServer(queue, zap.NewNop()), queue, reported
 }
 
 // assignSleep pushes a job that runs for 30s unless it is cancelled.
-func assignSleep(t *testing.T, s *WorkerServer, id string, attempt int64) {
+func assignSleep(t *testing.T, s *Server, id string, attempt int64) {
 	t.Helper()
 	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: id, Attempt: attempt, Type: "test_sleep", Status: "assigned"}})
 	require.NoError(t, err)
 	require.True(t, resp.Accepted)
 }
 
-func cancelOn(t *testing.T, s *WorkerServer, id string, attempt int64) bool {
+func cancelOn(t *testing.T, s *Server, id string, attempt int64) bool {
 	t.Helper()
 	resp, err := s.CancelJob(context.Background(), &proto.WorkerCancelJobRequest{JobId: id, Attempt: attempt})
 	require.NoError(t, err)
@@ -57,7 +56,7 @@ func cancelOn(t *testing.T, s *WorkerServer, id string, attempt int64) bool {
 }
 
 func TestCancelledQueuedJobNeverRuns(t *testing.T) {
-	s, queue, reported := startWorkerServer(t)
+	s, queue, reported := startServer(t)
 	assignSleep(t, s, "running", 1)
 	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
 	assignSleep(t, s, "queued", 1)
@@ -76,7 +75,7 @@ func TestCancelledQueuedJobNeverRuns(t *testing.T) {
 
 // A cancel meant for attempt 1 can arrive after attempt 2 was pushed.
 func TestCancelStopsOnlyTheNamedAttempt(t *testing.T) {
-	s, queue, _ := startWorkerServer(t)
+	s, queue, _ := startServer(t)
 	assignSleep(t, s, "running", 2)
 	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
 	assignSleep(t, s, "queued", 2)
@@ -92,7 +91,7 @@ func TestCancelStopsOnlyTheNamedAttempt(t *testing.T) {
 // Cancelling right after the push hits the job at every stage of being taken
 // off the queue and started. A lost cancel would leave it sleeping for 30s.
 func TestCancelIsNotLostWhileJobStarts(t *testing.T) {
-	s, queue, _ := startWorkerServer(t)
+	s, queue, _ := startServer(t)
 	for i := range 500 {
 		id := fmt.Sprintf("job-%d", i)
 		assignSleep(t, s, id, 1)
@@ -102,9 +101,9 @@ func TestCancelIsNotLostWhileJobStarts(t *testing.T) {
 }
 
 func TestAssignJobRefusesWhatItCannotParse(t *testing.T) {
-	exec := worker.NewExecutor("worker-1", zap.NewNop())
-	queue := worker.NewJobQueue(exec, nil, 1, zap.NewNop()) // not started: jobs stay queued
-	s := NewWorkerServer(queue, zap.NewNop())
+	exec := NewExecutor("worker-1", zap.NewNop())
+	queue := NewJobQueue(exec, nil, 1, zap.NewNop()) // not started: jobs stay queued
+	s := NewServer(queue, zap.NewNop())
 
 	for _, bad := range []*proto.Job{
 		{Id: "bad-type", Type: "mine_bitcoin", Status: "assigned"},

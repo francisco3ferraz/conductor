@@ -1,4 +1,4 @@
-package rpc
+package master
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
+	"github.com/francisco3ferraz/conductor/internal/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -19,7 +20,7 @@ import (
 
 // newPair returns the leader and the follower of a two-node Raft cluster, and
 // a client connected to the follower only.
-func newPair(t *testing.T) (leader, follower *MasterServer, viaFollower proto.MasterServiceClient) {
+func newPair(t *testing.T) (leader, follower *Server, viaFollower proto.MasterServiceClient) {
 	t.Helper()
 	leader, _ = newLeaderMaster(t)
 	followerRaft := deadAddr(t)
@@ -27,7 +28,7 @@ func newPair(t *testing.T) (leader, follower *MasterServer, viaFollower proto.Ma
 	require.NoError(t, leader.raftNode.AddVoter("node-2", followerRaft, 0, 5*time.Second))
 	announceLeader(t, leader, follower, serve(t, leader))
 
-	conns := NewConnPool(insecure.NewCredentials())
+	conns := rpc.NewConnPool(insecure.NewCredentials())
 	t.Cleanup(func() { _ = conns.Close() })
 	conn, err := conns.Get(serve(t, follower))
 	require.NoError(t, err)
@@ -36,7 +37,7 @@ func newPair(t *testing.T) (leader, follower *MasterServer, viaFollower proto.Ma
 
 // announceLeader publishes grpcAddr as the leader's and waits until the
 // follower knows it.
-func announceLeader(t *testing.T, leader, follower *MasterServer, grpcAddr string) {
+func announceLeader(t *testing.T, leader, follower *Server, grpcAddr string) {
 	t.Helper()
 	require.NoError(t, leader.applier.SetLeader("node-1", grpcAddr))
 	require.Eventually(t, func() bool { return follower.leaderGRPCAddr() == grpcAddr }, 5*time.Second, time.Millisecond)

@@ -1,9 +1,10 @@
-package rpc
+package master
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -12,11 +13,13 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/francisco3ferraz/conductor/internal/worker"
 	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -26,7 +29,7 @@ import (
 
 // newLeaderMaster returns a master on a single-node Raft cluster it leads,
 // configured to give jobs 4 attempts by default.
-func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
+func newLeaderMaster(t *testing.T) (*Server, *consensus.FSM) {
 	t.Helper()
 	s := newMaster(t, "node-1", deadAddr(t), true)
 	require.NoError(t, s.raftNode.WaitForLeader(5*time.Second))
@@ -35,7 +38,7 @@ func newLeaderMaster(t *testing.T) (*MasterServer, *consensus.FSM) {
 
 // newMaster returns a master that bootstraps a cluster of its own, or else
 // waits to be added to one.
-func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *MasterServer {
+func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 	t.Helper()
 	fsm := consensus.NewFSM(metrics.NewMetricsWithRegistry(prometheus.NewRegistry(), "test"), zap.NewNop())
 	node, err := consensus.NewRaftNode(&consensus.Config{
@@ -57,7 +60,42 @@ func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *MasterSer
 		Raft:      config.RaftConfig{ApplyTimeout: time.Second, BarrierTimeout: time.Second},
 		Scheduler: config.SchedulerConfig{MaxRetries: 4},
 	}
-	return NewMasterServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
+	return NewServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
+}
+
+func serve(t *testing.T, m proto.MasterServiceServer) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	s := grpc.NewServer()
+	proto.RegisterMasterServiceServer(s, m)
+	go func() { _ = s.Serve(l) }()
+	t.Cleanup(s.Stop)
+	return l.Addr().String()
+}
+
+// deadAddr returns an address nothing listens on.
+func deadAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	return addr
+}
+
+func newWorkerClient(t *testing.T, masters ...string) *worker.Client {
+	t.Helper()
+	c, err := worker.NewClient("worker-1", masters, "localhost:9001", 4, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func testCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 // fakeLoads is a scheduler that knows the loads in the map, as the leader's
@@ -149,7 +187,7 @@ func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, w
 }
 
 // assignJob submits a job allowing 4 failures and assigns attempt 1 to worker-1.
-func assignJob(t *testing.T, s *MasterServer) string {
+func assignJob(t *testing.T, s *Server) string {
 	t.Helper()
 	resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "test_sleep"})
 	require.NoError(t, err)
@@ -174,7 +212,7 @@ func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
 			}
 			before, err := fsm.GetJob(id)
 			require.NoError(t, err)
-			c := newTestClient(t, serve(t, s))
+			c := newWorkerClient(t, serve(t, s))
 
 			err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
 
@@ -342,18 +380,28 @@ func TestUncommittedCommandsAreUnavailable(t *testing.T) {
 	}
 }
 
+// registrationRecorder is a leader that records which workers register.
+type registrationRecorder struct {
+	proto.UnimplementedMasterServiceServer
+	workers chan string
+}
+
+func (r *registrationRecorder) RegisterWorker(_ context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
+	r.workers <- req.WorkerId
+	return &proto.RegisterWorkerResponse{Success: true}, nil
+}
+
 func TestWorkerStopsReportingAResultTheMasterRefuses(t *testing.T) {
 	s, _ := newLeaderMaster(t)
 	id := assignJob(t, s)
 	require.NoError(t, s.applier.CancelJob(id))
-	other := &fakeMaster{leader: true}
-	c := newTestClient(t, serve(t, s), serve(t, other))
+	other := &registrationRecorder{workers: make(chan string, 1)}
+	c := newWorkerClient(t, serve(t, s), serve(t, other))
 
 	err := c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, &job.Result{Error: "context canceled"})
 
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
-	registered, _ := other.calls()
-	assert.Empty(t, registered, "a refused result must not send the worker to another master")
+	assert.Empty(t, other.workers, "a refused result must not send the worker to another master")
 }
 
 func TestSubmitJobKeepsTheRequestedType(t *testing.T) {

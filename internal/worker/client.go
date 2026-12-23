@@ -1,4 +1,4 @@
-package rpc
+package worker
 
 import (
 	"context"
@@ -7,9 +7,8 @@ import (
 	"sync"
 	"time"
 
-	proto "github.com/francisco3ferraz/conductor/api/proto"
+	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
-	"github.com/francisco3ferraz/conductor/internal/worker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -26,11 +25,11 @@ const (
 	retryDelay = 500 * time.Millisecond
 )
 
-// WorkerClient is the worker's connection to the masters. Only the leader
+// Client is the worker's connection to the masters. Only the leader
 // accepts worker calls, so it follows the leader: when the current master is
 // unreachable or says it is not the leader, it moves to the leader that master
 // named, or else to the next master in its list, and registers there again.
-type WorkerClient struct {
+type Client struct {
 	workerID      string
 	masterAddrs   []string
 	advertiseAddr string
@@ -50,14 +49,14 @@ type reply struct {
 	leaderAddr string
 }
 
-// NewWorkerClient connects in plaintext if tlsCreds is nil. It calls newToken
+// NewClient connects in plaintext if tlsCreds is nil. It calls newToken
 // for every call it makes.
-func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string, maxJobs int32, logger *zap.Logger, tlsCreds credentials.TransportCredentials, newToken func() (string, error)) (*WorkerClient, error) {
+func NewClient(workerID string, masterAddrs []string, advertiseAddr string, maxJobs int32, logger *zap.Logger, tlsCreds credentials.TransportCredentials, newToken func() (string, error)) (*Client, error) {
 	if len(masterAddrs) == 0 {
 		return nil, fmt.Errorf("no master addresses: set MASTER_ADDRS")
 	}
 
-	// Skips a slow DNS lookup, as in ConnPool.
+	// Skips a slow DNS lookup, as in rpc.ConnPool.
 	dialOpts := []grpc.DialOption{grpc.WithDisableServiceConfig()}
 	if tlsCreds != nil {
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(tlsCreds))
@@ -68,14 +67,14 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 	}
 
 	allowInsecure := tlsCreds == nil
-	dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(NewJWTCredentials(newToken, allowInsecure)))
+	dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(&jwtCredentials{newToken: newToken, insecure: allowInsecure}))
 
 	conn, err := grpc.NewClient(masterAddrs[0], dialOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to master %s: %w", masterAddrs[0], err)
 	}
 
-	return &WorkerClient{
+	return &Client{
 		workerID:      workerID,
 		masterAddrs:   masterAddrs,
 		advertiseAddr: advertiseAddr,
@@ -87,7 +86,7 @@ func NewWorkerClient(workerID string, masterAddrs []string, advertiseAddr string
 	}, nil
 }
 
-func (w *WorkerClient) Close() error {
+func (w *Client) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.conn.Close()
@@ -95,7 +94,7 @@ func (w *WorkerClient) Close() error {
 
 // Register finds the leader and registers this worker with it, which call does
 // before any call, so there is nothing left to send.
-func (w *WorkerClient) Register(ctx context.Context) error {
+func (w *Client) Register(ctx context.Context) error {
 	return w.call(ctx, "register", func(context.Context, proto.MasterServiceClient) (reply, error) {
 		return reply{}, nil
 	})
@@ -106,7 +105,7 @@ func (w *WorkerClient) Register(ctx context.Context) error {
 // it assigned here that never arrived, and the ones it is running, so the
 // leader can record them as running. Attempts the leader says are over are
 // cancelled.
-func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duration, jobs *worker.JobQueue) {
+func (w *Client) StartHeartbeat(ctx context.Context, interval time.Duration, jobs *JobQueue) {
 	heartbeat := func(ctx context.Context, req *proto.HeartbeatRequest) error {
 		ended, err := w.sendHeartbeat(ctx, req)
 		for _, a := range ended {
@@ -114,12 +113,12 @@ func (w *WorkerClient) StartHeartbeat(ctx context.Context, interval time.Duratio
 		}
 		return err
 	}
-	worker.NewHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger).Start(ctx)
+	newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, w.logger).start(ctx)
 }
 
 // ReportResult keeps trying across leader changes until ctx ends, because
 // without its result the leader would fail the job and run it again.
-func (w *WorkerClient) ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error {
+func (w *Client) ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error {
 	w.logger.Info("Reporting job result",
 		zap.String("job_id", id.JobID),
 		zap.Int64("attempt", id.Attempt),
@@ -153,7 +152,7 @@ func (w *WorkerClient) ReportResult(ctx context.Context, id job.AttemptID, resul
 }
 
 // sendHeartbeat returns the held attempts that the leader says are over.
-func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest) (ended []*proto.JobAttempt, err error) {
+func (w *Client) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRequest) (ended []*proto.JobAttempt, err error) {
 	err = w.call(ctx, "heartbeat", func(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
 		resp, err := c.Heartbeat(ctx, req)
 		if status.Code(err) == codes.NotFound {
@@ -174,7 +173,7 @@ func (w *WorkerClient) sendHeartbeat(ctx context.Context, req *proto.HeartbeatRe
 	return ended, err
 }
 
-func (w *WorkerClient) register(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
+func (w *Client) register(ctx context.Context, c proto.MasterServiceClient) (reply, error) {
 	resp, err := c.RegisterWorker(ctx, &proto.RegisterWorkerRequest{
 		WorkerId:          w.workerID,
 		Address:           w.advertiseAddr,
@@ -195,7 +194,7 @@ func (w *WorkerClient) register(ctx context.Context, c proto.MasterServiceClient
 // call runs rpc on the leader, registering with that leader first if this
 // worker has not yet. While masters are unreachable or not leading it moves
 // to another master and tries again, until ctx ends.
-func (w *WorkerClient) call(ctx context.Context, name string, rpc func(context.Context, proto.MasterServiceClient) (reply, error)) error {
+func (w *Client) call(ctx context.Context, name string, rpc func(context.Context, proto.MasterServiceClient) (reply, error)) error {
 	for {
 		addr, client, registered := w.current()
 
@@ -255,7 +254,7 @@ func connReplaced(ctx context.Context, err error) bool {
 	return status.Code(err) == codes.Canceled && ctx.Err() == nil
 }
 
-func (w *WorkerClient) current() (addr string, client proto.MasterServiceClient, registered bool) {
+func (w *Client) current() (addr string, client proto.MasterServiceClient, registered bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.addr, proto.NewMasterServiceClient(w.conn), w.registeredAt == w.addr
@@ -263,13 +262,13 @@ func (w *WorkerClient) current() (addr string, client proto.MasterServiceClient,
 
 // Registered is false from a switch to another master until that one has
 // accepted this worker.
-func (w *WorkerClient) Registered() bool {
+func (w *Client) Registered() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.registeredAt != "" && w.registeredAt == w.addr
 }
 
-func (w *WorkerClient) markRegistered(addr string) {
+func (w *Client) markRegistered(addr string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.registeredAt = addr
@@ -277,7 +276,7 @@ func (w *WorkerClient) markRegistered(addr string) {
 
 // switchMaster moves calls off the master at from: to hint if the master named
 // a leader, otherwise to the next master in the list.
-func (w *WorkerClient) switchMaster(from, hint string) error {
+func (w *Client) switchMaster(from, hint string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.addr != from {
