@@ -114,7 +114,6 @@ message RegisterWorkerRequest {
   string worker_id = 1;
   string address = 2;  // The gRPC address the leader reaches this worker at
   int32 max_concurrent_jobs = 3;
-  map<string, string> capabilities = 4;
 }
 
 // Worker calls are refused by any master that is not the leader. not_leader
@@ -140,19 +139,14 @@ message HeartbeatRequest {
 
 message HeartbeatResponse {
   bool ack = 1;
-  int32 assigned_jobs_count = 2;
-  bool not_leader = 3;
-  string leader_addr = 4;
+  bool not_leader = 2;
+  string leader_addr = 3;
   // The held attempts that are over, which the worker must stop.
-  repeated JobAttempt ended = 5;
+  repeated JobAttempt ended = 4;
 }
 
 message WorkerStats {
   int32 active_jobs = 1;
-  int32 completed_jobs = 2;
-  int32 failed_jobs = 3;
-  double cpu_usage = 4;
-  double memory_usage = 5;
 }
 
 message ReportResultRequest {
@@ -219,5 +213,4 @@ message WorkerInfo {
   int32 active_jobs = 4;                         // Only the leader knows this
   string status = 5;                             // Always "active"
   google.protobuf.Timestamp last_heartbeat = 6;  // Only the leader knows this
-  map<string, string> capabilities = 7;
 }
