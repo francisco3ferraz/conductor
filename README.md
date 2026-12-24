@@ -1,66 +1,86 @@
 # Conductor
 
-A webhook delivery service in Go. You submit a URL and a JSON body, and Conductor posts the body to the URL, trying again if that fails. Three masters replicate every webhook with Raft, and the leader pushes each one to a worker, which sends it. Unless it is cancelled, an accepted webhook is delivered at least once or ends up in a dead-letter queue, even if the leader or the worker sending it dies. Inside Conductor, a webhook to deliver is called a job.
+Conductor is a webhook delivery service in Go: once it has accepted a webhook, it keeps sending it until the receiver answers with a 2xx or the attempts run out, even if the machine sending it dies.
 
-- **Delivery.** An attempt is one POST of at most 10 s. A 2xx answer completes the job. Anything else fails the attempt, redirects included, and so does no answer. The job keeps the answer's status code but not its body.
-- **Receivers.** Masters accept webhooks only for the hosts listed in `webhook.receivers`, with a JSON body of at most 256 KB, and refuse any other at submission. Each request is signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) specifies, with that receiver's own secret, and carries the job ID as `webhook-id`. The ID is the same in every attempt, so a receiver can drop duplicates.
-- **Leader failover.** Masters replicate jobs and workers through hashicorp/raft: the log is kept in BoltDB, and the state machine is in memory with snapshots on disk. Any master accepts a client's job request (submit, status, list, cancel and the dead-letter calls) and forwards it to the leader, so reads are never stale; with no leader the call fails as `Unavailable`. A new leader catches up on the log, takes over the replicated worker list, and announces its gRPC address, so followers and workers find it. If a job makes the leader's scheduler panic, the leader moves it to the dead-letter queue and crashes, so the next leader does not panic on it too.
-- **Worker failover.** Workers send a heartbeat every 3 s. The leader drops a worker it hasn't heard from in 10 s and gives its jobs to other workers, which costs each job one attempt.
-- **A job lifecycle that holds under failure.** A job moves from pending to assigned, then to completed, failed or cancelled. A cancelled or completed job is never reopened, and a failed one only on request. Each assignment gets a new attempt number, and the state machine refuses a result from any attempt but the current one. A worker never runs two attempts of a job at once, and the reply to its heartbeat names the attempts that are over, which it stops.
-- **Retries.** After a failed attempt a job waits 5 s, and twice as long after each further one, up to 1 h (`scheduler.first_retry_wait` and `scheduler.max_retry_wait`). It may fail 8 times in all (`scheduler.max_attempts`), which takes about 10 minutes, unless its submission sets another number. Then it moves to a dead-letter queue, where it stays until someone [retries it](#retry-failed-webhooks). A job lost with its worker is due again at once, and so is one retried from the dead-letter queue, which gets all its attempts back.
-- **Scheduling.** The leader assigns the jobs that are due, highest priority first and then the one due longest, each to the worker that holds the fewest jobs. It does so when a webhook is submitted and when a result frees a worker, and every 2 s for the retries that have become due.
-- **Security.** With TLS on, as it is by default in production, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile. A client token, which `gentoken` prints, cannot join a master, register a worker or report a result: those calls need a node token, which each node signs for itself, a new one for every call. Every profile refuses to start without `JWT_SECRET_KEY`.
-- **Metrics.** Each master serves Prometheus metrics on `:9090/metrics`; workers have none. The job gauges read the replicated state, so every master reports the same ones. The counters and histograms start at zero in each process. The job ones count the log entries that process applied, so they can differ on a master that restarted, and the scheduling ones only move on the leader.
+The demo starts 3 masters and 2 workers, sends 300 webhooks to a receiver that fails 3 in 10 of them at first, and runs `kill -9` on the leading master and then on a worker that is waiting for the receiver:
+
+```
+$ make demo
+[02:51:55] Starting 3 masters, 2 workers and a receiver
+[02:52:01] Submitting 300 webhooks; the receiver fails 3 in 10 at first and takes 2 s for 1 in 10
+[02:52:03] kill -9 master-1, the leader
+[02:52:06] kill -9 worker-2, which is waiting for the receiver's answer
+[02:52:08] All submitted; waiting for the cluster to finish
+
+Accepted                 300
+Delivered at least once  300
+Delivered more than once 0
+Dead-lettered            0
+Missing                  0
+
+The receiver answered 300 requests with a 200 and 120 with a 503, dropped 30,
+and 5 were cut off when the worker died.
+10 submissions failed and were tried again. Webhooks that arrived under a second ID because
+only the reply was lost: 0.
+```
+
+It needs Go 1.25.6 or later, openssl and curl, and took 23 to 27 seconds here once the Go build cache was filled. It compares the IDs the cluster returned with the IDs the receiver answered with a 200, and fails if any is missing. A webhook in the dead-letter queue counts as missing.
+
+## How it works
+
+```mermaid
+flowchart LR
+    client -->|submit| masters
+    subgraph masters["3 masters"]
+        leader <-->|Raft| f1[follower]
+        leader <-->|Raft| f2[follower]
+    end
+    leader -->|push| w1[worker]
+    leader -->|push| w2[worker]
+    w1 -->|signed POST| receiver
+    w2 -->|signed POST| receiver
+```
+
+A webhook to deliver is called a job. A client can submit it to any master, and gets an ID back once a majority of the masters have stored it. The leader pushes each job to the worker with the fewest, and the worker makes one POST of at most 10 s. A 2xx completes the job. After any other answer, or none, the job waits 5 s, then twice as long after each failure, up to 1 h. After 8 failed attempts, about 10 minutes, it moves to a dead-letter queue until someone retries it.
+
+- **If the leader dies,** the other two masters elect a new one, which has every accepted job in its copy of the log. Submissions fail until then, about 2 to 4 seconds in the demo.
+- **If a worker dies,** the leader misses its heartbeats for 10 s, removes it and gives its jobs to the others. Each of those jobs loses one attempt.
+- **If a job crashes the leader's scheduler,** the leader first moves that job to the dead-letter queue, so that the next leader does not crash on it too.
+
+### What a receiver must do
+
+- **Drop duplicates.** Delivery is at least once: if a worker dies after the receiver answered but before the result is recorded, the webhook is sent again. The `webhook-id` header is the same in every attempt, so store the IDs you have handled and answer a repeated one with a 2xx.
+- **Expect a second ID after a lost reply.** If a client's submission fails, the job may exist anyway, and submitting again makes another one with its own ID. If that matters, put an ID of your own in the body.
+- **Check the signature.** Requests are signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) specifies, so its libraries work. By hand: `webhook-signature` must be `v1,` plus the base64 HMAC-SHA256 of `<webhook-id>.<webhook-timestamp>.<body>`, keyed with the base64-decoded part of the secret after `whsec_`. [`cmd/receiver`](cmd/receiver/main.go) does this. Refuse old timestamps too if a replayed request could do harm.
 
 ## Run it
 
-This needs Go 1.25.6 or later, openssl and curl. A local cluster of 3 masters and 2 workers, with verified mTLS on every link and JWT auth with a random secret:
-
-```sh
-./scripts/start-cluster.sh
-```
-
-It writes a CA, certificates, data and logs to `.cluster/`, and prints a client command with the certificates and a token filled in. Ctrl+C stops it. To submit a job through a follower, which forwards it to the leader:
+`make cluster` starts the demo's cluster and keeps it running until Ctrl+C, with mTLS on every link between nodes and random secrets. In another terminal:
 
 ```sh
 $(cat .cluster/client) -url http://localhost:8000/hook -body '{"hello":"world"}'
 $(cat .cluster/client) -action status -job <job-id>
-```
-
-The script also starts `cmd/receiver`, which answers every request on `localhost:8000` with a 200 and prints it to `.cluster/logs/receiver.log`.
-
-For one master and one worker in the development profile (no TLS, tokens not checked):
-
-```sh
-make build
-go run ./cmd/receiver                                       # terminal 1
-
-JWT_SECRET_KEY=dev-secret make run-master                   # terminal 2
-
-export WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)      # terminal 3
-JWT_SECRET_KEY=dev-secret make run-worker
-
-./bin/client -url http://localhost:8000/hook -body '{"hello":"world"}'    # terminal 4
-```
-
-## Retry failed webhooks
-
-A webhook that failed all its attempts waits in the dead-letter queue. List the queue to see each job's last error and when it failed, and retry a job once its receiver is fixed:
-
-```sh
 $(cat .cluster/client) -action list-dlq
 $(cat .cluster/client) -action retry-dlq -job <job-id>
 ```
 
-With the development profile, use `./bin/client` instead of `$(cat .cluster/client)`. The list shows the 10 oldest jobs and says how many there are in all; `-limit 50` shows up to 50. `-action list` does the same for jobs in any status.
+`.cluster/logs/receiver.log` shows what arrived. Post to `/fail`, `/drop` or `/slow` instead of `/hook` to see retries. The other actions are `list` and `cancel`, and `-priority` sends a webhook before others that are due.
 
-A job whose last error starts with `the scheduler panicked` crashed a master, whose log has the stack trace. Fix the bug before you retry it, or it will crash the leader again.
+For one master and one worker without TLS or token checks:
+
+```sh
+export JWT_SECRET_KEY=dev-secret WEBHOOK_SECRET=whsec_Y29uZHVjdG9yLWRldmVsb3BtZW50LXNlY3JldA==   # in terminals 1 to 3
+go run ./cmd/receiver     # terminal 1
+make run-master           # terminal 2
+make run-worker           # terminal 3
+./bin/client -url http://localhost:8000/hook -body '{"hello":"world"}'    # terminal 4
+```
 
 ## Configure it
 
-`CONDUCTOR_PROFILE` picks `development` (the default) or `production`. Environment variables override the profile's file (`config/dev.yaml` or `config/prod.yaml`), which overrides the defaults in `internal/config/config.go`. The file is looked up from the working directory, so run the binaries from the repository root. A node refuses to start when the file or a setting it needs is missing.
+`CONDUCTOR_PROFILE` is `development` (the default) or `production`. Environment variables override `config/dev.yaml` or `config/prod.yaml`, which override the defaults in [`internal/config/config.go`](internal/config/config.go), where every setting is listed. Run the binaries from the repository root, because they look for `config/` in the working directory.
 
-The receivers can only be set in the file, the same on every node:
+Webhooks are accepted only for the receivers listed in the file, which must be the same on every node:
 
 ```yaml
 webhook:
@@ -69,62 +89,53 @@ webhook:
       secret_env: HOOKS_EXAMPLE_SECRET     # the variable each worker reads the secret from
 ```
 
-A secret is `whsec_` followed by 24 to 64 random bytes in base64; `echo whsec_$(openssl rand -base64 32)` makes one. The receiver needs it to check the signatures.
-
-To run across machines, set these on each node. The host names in `prod.yaml` are placeholders.
+`echo whsec_$(openssl rand -base64 32)` makes a secret. To run across machines, replace the placeholder hosts in `prod.yaml` and set:
 
 | Node | Variables |
 | --- | --- |
-| Every node | `JWT_SECRET_KEY`, the same everywhere |
-| Master | `NODE_ID`, `ADVERTISE_HOST` and `JOIN_ADDR` |
+| Every node | `CONDUCTOR_PROFILE=production`, and `JWT_SECRET_KEY`, the same everywhere |
+| Master | `NODE_ID`, `ADVERTISE_HOST` (where other nodes reach it), and `JOIN_ADDR` (the leader's gRPC address, port 9000 by default) or, on the first master of a new cluster, `BOOTSTRAP=true` |
 | Worker | `WORKER_ID`, `WORKER_ADVERTISE_HOST`, `MASTER_ADDRS` (every master, comma-separated) and the `secret_env` of every receiver |
 
-- `ADVERTISE_HOST` and `WORKER_ADVERTISE_HOST` are the host other nodes reach this one at; the ports come from the existing port settings. A master can leave it out if `BIND_ADDR` names a specific host. With Raft TLS on, the master's Raft certificate must be valid for this host.
-- With gRPC TLS on, every node's certificate must be valid for `SECURITY_TLS_SERVER_NAME`, the one name all nodes check each other against.
-- `JOIN_ADDR` is the gRPC address (port 9000 by default) of the current leader. The first master of a new cluster sets `BOOTSTRAP=true` instead. A master that has already joined ignores it on restart.
+Certificates are read from `/etc/conductor/certs`. Every node's gRPC certificate must be valid for `SECURITY_TLS_SERVER_NAME`, and a master's Raft certificate for its `ADVERTISE_HOST`.
+
+Clients of a production cluster need a token, which `go run ./cmd/gentoken` prints when run with the masters' environment and config. Masters serve `/health` and `/ready` on port 8080 and Prometheus metrics on port 9090. Workers serve `/health` and `/ready` on port 8081.
 
 ## Test it
 
-- `make test` runs everything with the race detector. `make test-short` skips the end-to-end tests, and `make test-e2e` runs only those.
-- `make check` checks the formatting and runs go vet and staticcheck.
-- `.github/workflows/ci.yml` runs `check`, `test-short` and `test-e2e` on every push and pull request.
-- The end-to-end tests in `test/` build the real binaries and run them as separate processes, sending to a receiver in the test that checks every signature:
-  - `TestLeaderFailover` kills the leader of a 3-master cluster. The webhook submitted just before the kill, and new ones submitted to either survivor, must all arrive.
-  - `TestSchedulerPanicFailover` submits a webhook that makes every master's scheduler panic. Only the leader may crash. The webhook must end up in the dead-letter queue, and new ones submitted to either survivor must arrive.
-  - `TestWorkerFailover` kills a worker while the receiver holds its request. The webhook must arrive again, with the same ID, from the other worker.
-  - `TestFailedWebhookIsSentAgain` has the receiver fail a webhook twice. It must arrive exactly three times, with the same ID.
-  - `TestDeadLetteredWebhookIsRetried` has the receiver fail every attempt. The webhook must be listed in the dead-letter queue with its last error, and arrive with the same ID once it is retried.
-  - `TestStoppingWorkerDeliversItsResult` asks a worker to stop while the receiver holds its request. The job must complete there in its first attempt, and a webhook submitted meanwhile must go to the other worker.
-  - `TestPausedWorkerGetsWorkAgain` suspends the only worker until the leader drops it. Once resumed, it must register again by itself and complete a new job.
-  - `TestClusterRestart` kills every master and restarts them. A master that had joined must come back even though the node it joined through is down.
-  - `TestClusterAcrossHosts` gives every node its own loopback address and has it listen on all interfaces. Jobs submitted to a follower must complete before and after the leader is killed.
-  - `TestClusterWithMutualTLS` runs the cluster with mTLS on gRPC and Raft. A job submitted to a follower must complete, and masters, workers and the Raft port must refuse a caller without a CA-signed certificate.
+- `make test` runs everything with the race detector, `make test-short` leaves out the end-to-end tests, and `make check` runs gofmt, go vet and staticcheck. CI runs `check`, `test-short` and `test-e2e`.
+- The end-to-end tests in [`test/`](test) run the real binaries as separate processes. They kill the leader, a worker, and every master at once; suspend a worker; stop one in the middle of a request; make every scheduler panic on one job; and check mTLS and retries.
+
+## Design decisions
+
+The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to start with:
+
+- [Every assignment of a job has a number](docs/adr/0004-number-every-assignment.md), so a late result cannot end a newer attempt.
+- [Write to Raft before telling the worker](docs/adr/0005-write-to-raft-before-telling-the-worker.md), so the next leader knows which worker may have a job.
+- [Every log entry is deterministic and complete](docs/adr/0007-keep-log-entries-deterministic-and-complete.md), so the leader can die after any of them.
+- [A panic crashes the master and sets the job aside](docs/adr/0015-crash-when-the-scheduler-panics.md), instead of leaving a leader that looks healthy and does nothing.
 
 ## Limitations
 
-- **Webhooks can arrive twice and in any order.** If a worker dies after the receiver got a request, or the answer is lost, the webhook is sent again.
-- **A receiver that is down for more than about 10 minutes** exhausts the default attempts, and its webhooks stay in the dead-letter queue until someone retries them.
-- **One shared JWT secret.** Nodes sign their own tokens with it, so any node holding it can act as any user or node. A client may read and cancel every job, not only its own.
-- **The masters keep all job state in memory,** bodies included, so 10,000 pending webhooks of 256 KB take 2.5 GB on each. Completed and cancelled jobs are deleted after `scheduler.job_retention` (24 h by default), but dead-lettered jobs stay until someone retries them.
-- **Low-priority webhooks can wait indefinitely** while enough higher-priority ones keep coming to fill the workers.
-- **Submissions need a worker.** With no worker registered, or with 10,000 jobs pending, the cluster refuses new jobs. Jobs waiting for a retry count as pending, so one receiver that is down can use up the limit for all.
+- Webhooks can arrive twice and in any order.
+- The cluster survives the loss of one master out of three. With two down it accepts and sends nothing new until one is back, and nothing in Conductor restarts a node.
+- The demo kills processes on one machine. It does not test lost disks or network partitions.
+- Every master keeps every job in memory, so 10,000 pending webhooks at the 256 KB limit take about 2.5 GB on each. Completed and cancelled jobs are deleted after 24 h, dead-lettered ones never.
+- With 10,000 jobs pending, waiting retries included, or with no worker registered, submissions are refused. One receiver that is down can use up that limit for all.
+- One leader assigns all jobs one at a time, with several Raft writes for each, so throughput is limited.
+- Until a dead worker is removed, the leader may keep trying it first, and a webhook can wait those 10 s.
+- Low-priority webhooks can wait forever while higher-priority ones fill the workers.
+- All nodes share one JWT secret, so any of them can act as any other. A client can read and cancel every job.
 
 ## Layout
 
 | Folder | What |
 | --- | --- |
-| `cmd/master`, `cmd/worker` | The two node binaries, with their `/health` and `/ready` endpoints |
-| `cmd/client`, `cmd/gentoken` | The CLI client, and a tool that prints a client token |
-| `cmd/receiver` | A receiver that prints the webhooks it gets, to try Conductor out with |
-| `internal/consensus` | Raft node, state machine, snapshots and the commands it applies |
-| `internal/scheduler` | Assignment loop, worker health, leadership takeover |
-| `internal/master` | The master's gRPC server, and forwarding to the leader |
-| `internal/worker` | The worker's gRPC server, job queue, the executor that signs and sends webhooks, and its client for the masters |
-| `internal/rpc` | Connection pool and interceptors that masters and workers share |
-| `internal/job` | A job and the status changes it allows |
-| `internal/security` | TLS certificates and JWT auth |
-| `internal/config`, `internal/metrics` | Settings with their defaults and validation, and the Prometheus metrics |
-| `api/proto`, `internal/client` | The gRPC API, and the Go client the CLI uses |
-| `config/` | The development and production profiles |
-| `test/` | End-to-end tests |
-| `docs/adr/` | Design decisions and the reasons for them |
+| `cmd/` | `master`, `worker`, the CLI `client`, `gentoken`, and `receiver` to try Conductor out with |
+| `internal/consensus` | Raft node, state machine and snapshots |
+| `internal/scheduler` | Assignment, retries, worker removal and leadership takeover |
+| `internal/master`, `internal/worker` | The gRPC servers of the two kinds of node, and the code that signs and sends webhooks |
+| `internal/` (rest) | Job states, configuration, TLS and tokens, metrics, connection pool and the Go client |
+| `api/proto` | The gRPC API |
+| `config/`, `scripts/` | The two profiles, and the demo and local cluster scripts |
+| `test/`, `docs/adr/` | End-to-end tests and design decisions |
