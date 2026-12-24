@@ -61,14 +61,62 @@ func TestOldJobsAreDeletedAfterTheRetentionTime(t *testing.T) {
 	assert.ErrorIs(t, err, consensus.ErrNotFound)
 }
 
-func TestPanicInTheSchedulingLoopIsNotRecovered(t *testing.T) {
-	s, _, _ := newLeaderScheduler(t)
-	s.metrics = nil // the loop panics when it counts its first scheduling attempt
-	require.NoError(t, s.applier.SubmitJob(newJob(5)))
+func TestJobIsSetAsideWhenItsHandlingPanics(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	s.metrics = nil // the loop panics once the job is assigned, when it counts the failed push
+	j := newJob(5)
+	require.NoError(t, s.applier.SubmitJob(j))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	assert.Panics(t, func() { s.Start(ctx) })
+
+	got, err := fsm.Job(j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusFailed, got.Status)
+	assert.Equal(t, int64(1), got.Attempt)
+	assert.Equal(t, "the scheduler panicked: runtime error: invalid memory address or nil pointer dereference", got.ErrorMessage)
+	assert.Equal(t, []*job.Job{got}, fsm.ListDLQJobs())
+}
+
+func TestPendingJobIsSetAsideWhileTheLoadsAreLocked(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	j := newJob(5)
+	require.NoError(t, s.applier.SubmitJob(j))
+
+	assert.PanicsWithValue(t, "bad job", func() {
+		defer s.setAsideOnPanic(j.ID)
+		s.loadsMu.Lock()
+		panic("bad job")
+	})
+
+	got, err := fsm.Job(j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "the scheduler panicked: bad job", got.ErrorMessage)
+	assert.Equal(t, []*job.Job{got}, fsm.ListDLQJobs())
+}
+
+func TestPanicGoesOnWhenTheJobCannotBeSetAside(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t)
+	require.NoError(t, s.raftNode.Shutdown())
+
+	assert.PanicsWithValue(t, "bad job", func() {
+		defer s.setAsideOnPanic("job-1")
+		panic("bad job")
+	})
+}
+
+func TestPanicOutsideAJobSetsNothingAside(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	j := newJob(5)
+	require.NoError(t, s.applier.SubmitJob(j))
+	s.fsm = nil // the pass panics when it lists the jobs
+
+	assert.Panics(t, func() { s.schedulePendingJobs(t.Context()) })
+
+	st, _ := status(t, fsm, j.ID)
+	assert.Equal(t, job.StatusPending, st)
+	assert.Empty(t, fsm.ListDLQJobs())
 }
 
 func TestStopEndsTheSchedulingLoop(t *testing.T) {

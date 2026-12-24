@@ -195,64 +195,98 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 	// gets one push per pass, or every due job would be tried on it.
 	failed := make(map[string]bool)
 	for _, j := range due {
-		start := time.Now()
-		worker := s.leastLoadedWorker(failed)
-		if worker == nil {
-			s.logger.Debug("No available workers")
+		if !s.scheduleJob(ctx, j, failed) {
 			break
 		}
+	}
+}
 
-		assigned, err := s.applier.AssignJob(j.ID, worker.ID)
-		if err != nil {
-			s.logger.Error("Failed to assign job in Raft",
-				zap.String("job_id", j.ID),
-				zap.String("worker_id", worker.ID),
-				zap.Error(err),
-			)
-			s.metrics.SchedulingAttempts.WithLabelValues("raft_error").Inc()
-			continue
-		}
+// scheduleJob assigns a job to a worker and pushes it there. It adds a worker
+// that fails the push to failed, and returns false if no worker has a free slot.
+func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job, failed map[string]bool) bool {
+	defer s.setAsideOnPanic(j.ID)
 
-		// Before the push, because the result can arrive before the push returns.
-		s.addLoad(worker.ID, 1)
-		if err := s.sendJobToWorker(ctx, assigned, worker); err != nil {
-			s.addLoad(worker.ID, -1)
-			failed[worker.ID] = true
-			s.logger.Error("Failed to send job to worker",
-				zap.String("job_id", j.ID),
-				zap.String("worker_id", worker.ID),
-				zap.Error(err),
-			)
+	start := time.Now()
+	worker := s.leastLoadedWorker(failed)
+	if worker == nil {
+		s.logger.Debug("No available workers")
+		return false
+	}
 
-			s.metrics.SchedulingAttempts.WithLabelValues("send_error").Inc()
-
-			err := s.applier.UnassignJob(assigned.AttemptID())
-			switch {
-			case err == nil:
-				s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
-			case errors.Is(err, consensus.ErrRejected):
-				s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
-			default:
-				s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
-			}
-			continue
-		}
-
-		s.metrics.SchedulingAttempts.WithLabelValues("success").Inc()
-		s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
-
-		s.logger.Info("Job assigned to worker",
+	assigned, err := s.applier.AssignJob(j.ID, worker.ID)
+	if err != nil {
+		s.logger.Error("Failed to assign job in Raft",
 			zap.String("job_id", j.ID),
 			zap.String("worker_id", worker.ID),
-			zap.Int("priority", j.Priority),
+			zap.Error(err),
+		)
+		s.metrics.SchedulingAttempts.WithLabelValues("raft_error").Inc()
+		return true
+	}
+
+	// Before the push, because the result can arrive before the push returns.
+	s.addLoad(worker.ID, 1)
+	if err := s.sendJobToWorker(ctx, assigned, worker); err != nil {
+		s.addLoad(worker.ID, -1)
+		failed[worker.ID] = true
+		s.logger.Error("Failed to send job to worker",
+			zap.String("job_id", j.ID),
+			zap.String("worker_id", worker.ID),
+			zap.Error(err),
 		)
 
-		if s.attemptEnded(assigned.AttemptID()) {
-			if err := s.CancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
-				s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
-			}
+		s.metrics.SchedulingAttempts.WithLabelValues("send_error").Inc()
+
+		err := s.applier.UnassignJob(assigned.AttemptID())
+		switch {
+		case err == nil:
+			s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
+		case errors.Is(err, consensus.ErrRejected):
+			s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
+		default:
+			s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
+		}
+		return true
+	}
+
+	s.metrics.SchedulingAttempts.WithLabelValues("success").Inc()
+	s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
+
+	s.logger.Info("Job assigned to worker",
+		zap.String("job_id", j.ID),
+		zap.String("worker_id", worker.ID),
+		zap.Int("priority", j.Priority),
+	)
+
+	if s.attemptEnded(assigned.AttemptID()) {
+		if err := s.CancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
+			s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
 		}
 	}
+	return true
+}
+
+// setAsideOnPanic is deferred while a job is handled. It dead-letters a job that
+// causes a panic, or the next leader would panic on it too, and panics again.
+// The panic may have left loadsMu locked, so nothing here may take it.
+func (s *Scheduler) setAsideOnPanic(jobID string) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	written := make(chan error, 1)
+	go func() { written <- s.applier.SetAsideJob(jobID, fmt.Sprintf("the scheduler panicked: %v", p)) }()
+
+	var err error
+	select {
+	case err = <-written:
+	case <-time.After(s.cfg.Raft.ApplyTimeout): // Raft's own timeout does not cover the commit
+		err = errors.New("timed out")
+	}
+	if err != nil {
+		s.logger.Error("Failed to set aside the job that caused a panic", zap.String("job_id", jobID), zap.Error(err))
+	}
+	panic(p)
 }
 
 // RecordResult ends an attempt with the result its worker reports, which frees

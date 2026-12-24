@@ -101,6 +101,57 @@ func TestJobEntersDLQOnlyOnLastFailedAttempt(t *testing.T) {
 	assert.Equal(t, []*job.Job{j}, fsm.ListDLQJobs())
 }
 
+func TestJobIsSetAsideWithAttemptsLeft(t *testing.T) {
+	for _, from := range []job.Status{job.StatusPending, job.StatusAssigned} {
+		t.Run(from.String(), func(t *testing.T) {
+			fsm := newFSM()
+			at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+			id := assignedJob(t, fsm)
+			if from == job.StatusPending {
+				require.NoError(t, apply(t, fsm, commandUnassignJob, unassignJobPayload{JobID: id, Attempt: 1}))
+			}
+
+			require.NoError(t, apply(t, fsm, commandSetAsideJob, setAsideJobPayload{JobID: id, Error: "bad job", At: at}))
+
+			j, err := fsm.Job(id)
+			require.NoError(t, err)
+			assert.Equal(t, job.StatusFailed, j.Status)
+			assert.Equal(t, "bad job", j.ErrorMessage)
+			assert.Equal(t, at, j.CompletedAt)
+			assert.Equal(t, 0, j.FailedAttempts)
+			assert.Equal(t, []*job.Job{j}, fsm.ListDLQJobs())
+
+			require.NoError(t, apply(t, fsm, commandRetryFromDLQ, retryFromDLQPayload{JobID: id, At: at.Add(time.Hour)}))
+			j, err = fsm.Job(id)
+			require.NoError(t, err)
+			assert.Equal(t, job.StatusPending, j.Status)
+			assert.Empty(t, j.ErrorMessage)
+			assert.Equal(t, at.Add(time.Hour), j.DueAt)
+			assert.Empty(t, fsm.ListDLQJobs())
+			assert.NoError(t, apply(t, fsm, commandAssignJob, assignJobPayload{JobID: id, WorkerID: "worker-1"}))
+		})
+	}
+}
+
+func TestJobThatHasEndedIsNotSetAside(t *testing.T) {
+	fsm := newFSM()
+	completed, cancelled, dead := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}}))
+	require.NoError(t, apply(t, fsm, commandCancelJob, cancelJobPayload{JobID: cancelled}))
+	exhaust(t, fsm, dead)
+
+	for _, id := range []string{completed, cancelled, dead} {
+		before, err := fsm.Job(id)
+		require.NoError(t, err)
+		assert.EqualError(t, apply(t, fsm, commandSetAsideJob, setAsideJobPayload{JobID: id, Error: "bad job"}),
+			"failed to set aside job "+id+": cannot set aside job in status "+before.Status.String())
+		after, err := fsm.Job(id)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	}
+	assert.Len(t, fsm.ListDLQJobs(), 1)
+}
+
 func TestRetryFromDLQAfterSnapshotRestore(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)

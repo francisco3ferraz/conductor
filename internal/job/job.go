@@ -120,6 +120,17 @@ func (j *Job) Fail(errMsg string, at, dueAt time.Time) error {
 	return nil
 }
 
+// SetAside fails an unfinished job for good, whatever attempts it has left.
+func (j *Job) SetAside(errMsg string, at time.Time) error {
+	if j.Status != StatusPending && j.Status != StatusAssigned {
+		return fmt.Errorf("cannot set aside job in status %s", j.Status)
+	}
+	j.Status = StatusFailed
+	j.ErrorMessage = errMsg
+	j.CompletedAt = at
+	return nil
+}
+
 // Cancel accepts a job that is already cancelled and changes nothing.
 func (j *Job) Cancel(at time.Time) error {
 	if j.Status == StatusCancelled {
