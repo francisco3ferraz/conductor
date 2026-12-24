@@ -136,7 +136,7 @@ demo: ## Kill the leader and a worker while 300 webhooks are sent, and count the
 	@./scripts/demo.sh
 
 load-test: ## Submit webhooks at rising rates and time them (needs k6)
-	@./scripts/load-test.sh 100 200 400 800
+	@./scripts/load-test.sh 100 400 800 1200
 
 clean: clean-data ## Remove binaries, coverage files and local node data
 	@echo "==> Cleaning..."

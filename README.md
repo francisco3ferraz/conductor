@@ -112,15 +112,17 @@ Clients of a production cluster need a token, which `go run ./cmd/gentoken` prin
 
 | Sent per second | Refused | Accepted in, p50 / p99 | Delivered per second | Delivered in, p50 / p99 |
 | --- | --- | --- | --- | --- |
-| 100 | 0 | 3 / 8 ms | 100 | 7 / 14 ms |
-| 200 | 0 | 8 / 63 ms | 200 | 19 / 146 ms |
-| 400 | 0 | 13 / 108 ms | 400 | 35 / 286 ms |
-| 800 | 8,000 of 24,001 | 14 / 131 ms | 502 | 0.9 / 13.0 s |
+| 100 | 0 | 3 / 8 ms | 100 | 7 / 13 ms |
+| 400 | 0 | 10 / 22 ms | 400 | 26 / 43 ms |
+| 800 | 0 | 13 / 28 ms | 798 | 88 / 189 ms |
+| 1,200 | 6,606 of 36,001 | 14 / 33 ms | 922 | 2.7 / 2.8 s |
 
-It kept up with 400 per second. At 800, webhooks waited in the queue, and once 2,500 did, new ones were refused.
+It kept up with 800 per second. At 1,200, webhooks waited in the queue, and once 2,500 did, new ones were refused. A run of 2 minutes at 800 did not slow down either: 95,232 webhooks accepted and delivered, 752 refused.
 
-- **The disk was the first limit.** When the leader assigned one job at a time and waited for the disk each time, the same test stopped at about 180 per second. Now up to 16 assignments [share a disk write](docs/adr/0018-assign-jobs-in-groups.md).
-- **The number of jobs kept is the next one.** At 800, deliveries fell from about 800 per second to 140 during the 30 s, and recovered as soon as the submissions stopped. The leader copies its list of all jobs for every submission and every pass, and finished ones stay on it for 24 h. So expect less than these figures from a cluster that has run for long.
+The first version stopped at about 180 per second. Two changes raised that:
+
+- **Assignments share disk writes.** The leader used to assign one job at a time and wait for the disk each time. Now it assigns [up to 16 together](docs/adr/0018-assign-jobs-in-groups.md).
+- **Finished jobs cost nothing.** The leader used to copy the list of all jobs for every submission, finished ones of the last 24 h included. At 800 per second, deliveries fell to 140 within 30 s. Now it keeps the unfinished ones apart.
 
 ## Design decisions
 
@@ -138,7 +140,7 @@ The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to star
 - The demo kills processes on one machine. It does not test lost disks or network partitions.
 - Every master keeps every job in memory, so 10,000 pending webhooks at the 256 KB limit take about 2.5 GB on each. Completed and cancelled jobs lose their body at once and are deleted after 24 h. Dead-lettered ones keep it and are never deleted.
 - With 10,000 jobs pending, waiting retries included, or with no worker registered, submissions are refused. So are those for a receiver that has 2,500 pending, which keeps one that is down from blocking the others.
-- One leader assigns all jobs, and gets slower the more jobs it keeps, finished ones included. The [load test](#load-test) kept up with 400 per second for 30 s.
+- One leader assigns all jobs, so more masters do not raise throughput. On one laptop the [load test](#load-test) reached about 900 per second.
 - A worker that hangs instead of dying can hold up all assignments until the leader gives up on one push: 5 s in development, 10 s in production.
 - Low-priority webhooks can wait forever while higher-priority ones fill the workers.
 - All nodes share one JWT secret, so any of them can act as any other. A client can read and cancel every job.

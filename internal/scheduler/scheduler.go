@@ -168,7 +168,7 @@ func (s *Scheduler) Stop() {
 
 func (s *Scheduler) deleteOldJobs(now time.Time) {
 	endedBy := now.Add(-s.cfg.Scheduler.JobRetention)
-	if !slices.ContainsFunc(s.fsm.ListJobs(), func(j *job.Job) bool { return j.EndedForGoodBy(endedBy) }) {
+	if !s.fsm.AnyEndedForGoodBy(endedBy) {
 		return // or an idle cluster would write a log entry on every pass
 	}
 	if err := s.applier.DeleteOldJobs(endedBy); err != nil {
@@ -189,7 +189,7 @@ func dueJobs(jobs []*job.Job, now time.Time) []*job.Job {
 }
 
 func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
-	due := dueJobs(s.fsm.ListJobs(), time.Now())
+	due := dueJobs(s.fsm.UnfinishedJobs(), time.Now())
 	if len(due) == 0 {
 		return
 	}
@@ -416,7 +416,7 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 
 	// Rebuilt on every heartbeat, so jobs that completed or arrived drop out.
 	missing := make(map[job.AttemptID]time.Time)
-	for _, j := range s.fsm.ListJobs() {
+	for _, j := range s.fsm.UnfinishedJobs() {
 		id := j.AttemptID()
 		if j.AssignedTo != workerID || j.Status != job.StatusAssigned || held[id] {
 			continue
@@ -460,7 +460,7 @@ func (s *Scheduler) WorkerCount() int {
 // PendingJobCount returns how many jobs are pending in all, and how many of them
 // are for host.
 func (s *Scheduler) PendingJobCount(host string) (all, toHost int) {
-	for _, j := range s.fsm.ListJobs() {
+	for _, j := range s.fsm.UnfinishedJobs() {
 		if j.Status != job.StatusPending {
 			continue
 		}

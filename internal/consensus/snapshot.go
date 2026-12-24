@@ -105,6 +105,12 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 		return err
 	}
 	f.jobs = snapshot.Jobs
+	f.unfinished = make(map[string]*job.Job)
+	for id, j := range f.jobs {
+		if j.Status == job.StatusPending || j.Status == job.StatusAssigned {
+			f.unfinished[id] = j
+		}
+	}
 	f.workers = snapshot.Workers
 	f.leader = snapshot.Leader
 	f.deadLetterQueue = dlq

@@ -29,6 +29,7 @@ type WorkerInfo struct {
 type FSM struct {
 	mu              sync.RWMutex
 	jobs            map[string]*job.Job
+	unfinished      map[string]*job.Job // the same *job.Job as in jobs; apart, because finished jobs soon outnumber them
 	workers         map[string]*WorkerInfo
 	deadLetterQueue map[string]*job.Job // the same *job.Job as in jobs
 	logger          *zap.Logger
@@ -126,6 +127,7 @@ type setLeaderPayload struct {
 func NewFSM(metrics *metrics.Metrics, logger *zap.Logger) *FSM {
 	return &FSM{
 		jobs:            make(map[string]*job.Job),
+		unfinished:      make(map[string]*job.Job),
 		workers:         make(map[string]*WorkerInfo),
 		deadLetterQueue: make(map[string]*job.Job),
 		logger:          logger,
@@ -182,6 +184,7 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) any {
 	}
 
 	f.jobs[p.Job.ID] = p.Job
+	f.unfinished[p.Job.ID] = p.Job
 	f.logger.Debug("Job submitted", zap.String("job_id", p.Job.ID))
 
 	f.metrics.JobsTotal.WithLabelValues(p.Job.Status.String()).Inc()
@@ -266,6 +269,7 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) any {
 	if err := job.Complete(p.Result, p.At); err != nil {
 		return fmt.Errorf("failed to complete job %s: %w", p.JobID, err)
 	}
+	delete(f.unfinished, p.JobID)
 
 	f.logger.Debug("Job completed", zap.String("job_id", p.JobID))
 
@@ -312,6 +316,7 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at, dueAt time.Time) error {
 }
 
 func (f *FSM) deadLetter(j *job.Job) {
+	delete(f.unfinished, j.ID)
 	f.deadLetterQueue[j.ID] = j
 	f.metrics.DLQMovements.Inc()
 	f.logger.Info("Job moved to dead letter queue",
@@ -350,6 +355,7 @@ func (f *FSM) applyCancelJob(payload json.RawMessage) any {
 	if err := j.Cancel(p.At); err != nil {
 		return fmt.Errorf("failed to cancel job %s: %w", p.JobID, err)
 	}
+	delete(f.unfinished, p.JobID)
 
 	f.logger.Debug("Job cancelled", zap.String("job_id", p.JobID))
 	return nil
@@ -367,6 +373,7 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) any {
 	}
 
 	delete(f.deadLetterQueue, p.JobID)
+	f.unfinished[p.JobID] = j
 
 	j.Status = job.StatusPending
 	j.AssignedTo = ""
@@ -411,7 +418,7 @@ func (f *FSM) applyRemoveWorker(payload json.RawMessage) any {
 
 	delete(f.workers, p.WorkerID)
 
-	for _, j := range f.jobs {
+	for _, j := range f.unfinished {
 		if j.AssignedTo != p.WorkerID || j.Status != job.StatusAssigned {
 			continue
 		}
@@ -459,6 +466,25 @@ func (f *FSM) ListJobs() []*job.Job {
 	return copyAll(f.jobs)
 }
 
+// UnfinishedJobs returns the pending and assigned jobs.
+func (f *FSM) UnfinishedJobs() []*job.Job {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return copyAll(f.unfinished)
+}
+
+// AnyEndedForGoodBy reports whether DeleteOldJobs would delete a job.
+func (f *FSM) AnyEndedForGoodBy(at time.Time) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for _, j := range f.jobs {
+		if j.EndedForGoodBy(at) {
+			return true
+		}
+	}
+	return false
+}
+
 func copyOf(jobs map[string]*job.Job, id string) (*job.Job, error) {
 	j, exists := jobs[id]
 	if !exists {
@@ -481,7 +507,7 @@ func (f *FSM) JobCounts() (pending, assigned, dead int) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	for _, j := range f.jobs {
+	for _, j := range f.unfinished {
 		switch j.Status {
 		case job.StatusPending:
 			pending++

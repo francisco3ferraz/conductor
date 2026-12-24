@@ -51,7 +51,9 @@ for rate in "$@"; do
         { echo "k6 failed; see $STATE/logs/k6.log" >&2; exit 1; }
     read -r accepted refused not_sent accept50 accept99 <"$STATE/summary"
 
-    until jobs=$($client -action list -limit 100000) && ! grep -Eq ' (pending|assigned) ' <<<"$jobs"; do
+    # Not with the client: a list of this many jobs does not fit in a gRPC message.
+    until metrics=$(curl -sf localhost:2111/metrics) &&
+        grep -qx 'conductor_job_queue_size 0' <<<"$metrics" && grep -qx 'conductor_jobs_assigned 0' <<<"$metrics"; do
         sleep 1
     done
     cleanup
