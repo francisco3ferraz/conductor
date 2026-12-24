@@ -43,19 +43,21 @@ func running(jq *JobQueue) int {
 }
 
 // pushedJob is a job as the leader pushes it: already assigned.
-func pushedJob(t *testing.T, priority int) *job.Job {
+func pushedJob(t *testing.T) *job.Job {
 	t.Helper()
-	j := job.New(testURL, []byte("{}"), priority, 3)
+	j := job.New(testURL, []byte("{}"), 5, 3)
 	require.NoError(t, j.Assign("test-worker"))
 	return j
 }
 
-func TestJobQueue_RunsHighestPriorityFirst(t *testing.T) {
+func TestJobQueue_RunsJobsInTheOrderTheyArrive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &succeededReporter{ids: make(chan string, 10)}
 		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
-		low, high, med := pushedJob(t, 1), pushedJob(t, 10), pushedJob(t, 5)
-		for _, j := range []*job.Job{low, high, med} {
+		var ids []string
+		for range 3 {
+			j := pushedJob(t)
+			ids = append(ids, j.ID)
 			require.NoError(t, queue.Enqueue(j))
 		}
 
@@ -63,28 +65,7 @@ func TestJobQueue_RunsHighestPriorityFirst(t *testing.T) {
 		defer queue.Stop()
 		time.Sleep(9 * time.Second)
 
-		assert.Equal(t, []string{high.ID, med.ID, low.ID}, received(reporter.ids))
-	})
-}
-
-func TestJobQueue_RunsOldestFirstAmongEqualPriorities(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		reporter := &succeededReporter{ids: make(chan string, 10)}
-		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
-		var jobs []*job.Job
-		for range 3 {
-			jobs = append(jobs, pushedJob(t, 5))
-			time.Sleep(time.Millisecond)
-		}
-		for _, i := range []int{2, 0, 1} {
-			require.NoError(t, queue.Enqueue(jobs[i]))
-		}
-
-		queue.Start()
-		defer queue.Stop()
-		time.Sleep(9 * time.Second)
-
-		assert.Equal(t, []string{jobs[0].ID, jobs[1].ID, jobs[2].ID}, received(reporter.ids))
+		assert.Equal(t, ids, received(reporter.ids))
 	})
 }
 
@@ -96,7 +77,7 @@ func TestJobQueue_RunsAsManyJobsAtOnceAsItHasSlots(t *testing.T) {
 		defer queue.Stop()
 		var ids []string
 		for range 10 {
-			j := pushedJob(t, 5)
+			j := pushedJob(t)
 			ids = append(ids, j.ID)
 			require.NoError(t, queue.Enqueue(j))
 		}
@@ -130,7 +111,7 @@ func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
 		queue.Start()
 		defer queue.Stop()
 
-		j := pushedJob(t, 5)
+		j := pushedJob(t)
 		require.NoError(t, queue.Enqueue(j))
 		assert.Equal(t, []*proto.JobAttempt{{JobId: j.ID, Attempt: 1}}, queue.Held(), "held from the moment it is queued")
 
@@ -157,7 +138,7 @@ func TestJobQueue_DropsRefusedResult(t *testing.T) {
 	queue := NewJobQueue(newTestExecutor(never, zap.NewNop()), reporter, 1, zap.NewNop())
 	queue.Start()
 
-	j := pushedJob(t, 5)
+	j := pushedJob(t)
 	queue.Enqueue(j)
 	require.Eventually(t, func() bool { return running(queue) == 1 }, 5*time.Second, time.Millisecond)
 	require.True(t, queue.Cancel(j.AttemptID()))
@@ -214,7 +195,7 @@ func TestJobQueue_ShutdownDeliversTheResultsOfHeldJobs(t *testing.T) {
 		reporter := &leaderReporter{start: time.Now(), deliveries: make(chan delivery, 10)}
 		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
-		first, second := pushedJob(t, 5), pushedJob(t, 1)
+		first, second := pushedJob(t), pushedJob(t)
 		require.NoError(t, queue.Enqueue(first))
 		require.NoError(t, queue.Enqueue(second))
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -229,7 +210,7 @@ func TestJobQueue_ShutdownDeliversTheResultsOfHeldJobs(t *testing.T) {
 			assert.Empty(t, got.errMsg)
 		}
 		assert.NoError(t, ctx.Err(), "it returns as soon as the jobs are done")
-		assert.EqualError(t, queue.Enqueue(pushedJob(t, 5)), "worker is stopping")
+		assert.EqualError(t, queue.Enqueue(pushedJob(t)), "worker is stopping")
 	})
 }
 
@@ -258,7 +239,7 @@ func TestJobQueue_ShutdownEndsWithoutALeader(t *testing.T) {
 		start := time.Now()
 		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), &leaderReporter{down: true}, 1, zap.NewNop())
 		queue.Start()
-		require.NoError(t, queue.Enqueue(pushedJob(t, 5)))
+		require.NoError(t, queue.Enqueue(pushedJob(t)))
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 

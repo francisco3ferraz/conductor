@@ -13,7 +13,7 @@ service WorkerService {
 }
 
 message AssignJobRequest {
-  Job job = 1; // Only id, url, body, priority, created_at and attempt
+  Job job = 1; // Only id, url, body and attempt
 }
 
 message AssignJobResponse {

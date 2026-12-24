@@ -194,7 +194,5 @@ func TestPushCarriesWhatTheWorkerNeeds(t *testing.T) {
 	assert.Equal(t, j.ID, pushed.Id)
 	assert.Equal(t, "https://receiver.test/hook", pushed.Url)
 	assert.Equal(t, "{}", string(pushed.Body))
-	assert.Equal(t, int32(5), pushed.Priority)
-	assert.True(t, j.CreatedAt.Equal(pushed.CreatedAt.AsTime()))
 	assert.Equal(t, int64(1), pushed.Attempt)
 }

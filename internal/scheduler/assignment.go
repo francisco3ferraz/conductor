@@ -8,7 +8,6 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"go.uber.org/zap"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *consensus.WorkerInfo) error {
@@ -22,12 +21,10 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *co
 	defer cancel()
 
 	resp, err := client.AssignJob(ctx, &proto.AssignJobRequest{Job: &proto.Job{
-		Id:        j.ID,
-		Url:       j.URL,
-		Body:      j.Body,
-		Priority:  int32(j.Priority),
-		CreatedAt: timestamppb.New(j.CreatedAt),
-		Attempt:   j.Attempt,
+		Id:      j.ID,
+		Url:     j.URL,
+		Body:    j.Body,
+		Attempt: j.Attempt,
 	}})
 	if err != nil {
 		return fmt.Errorf("failed to send job %s to worker %s: %w", j.ID, w.ID, err)
