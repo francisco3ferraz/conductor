@@ -33,7 +33,8 @@ func TestClusterWithMutualTLS(t *testing.T) {
 
 	certs := newTestCerts(t)
 	bin := buildBinaries(t)
-	logDir := keptOnFailure(t)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
 
 	masters := make([]*master, 3)
 	for i := range masters {
@@ -41,7 +42,7 @@ func TestClusterWithMutualTLS(t *testing.T) {
 		if i > 0 {
 			joinAddr = masters[0].grpcAddr
 		}
-		masters[i] = startMaster(t, bin, logDir, i+1, joinAddr, certs)
+		masters[i] = startMaster(t, bin, runDir, i+1, joinAddr, certs)
 		if i == 0 {
 			waitForLeader(t, masters[:1], 15*time.Second)
 		}
@@ -50,7 +51,7 @@ func TestClusterWithMutualTLS(t *testing.T) {
 	waitForJoined(t, masters, 15*time.Second)
 
 	workerPort := freePort(t)
-	startWorker(t, bin, logDir, "worker-1", masters[0].grpcAddr+","+masters[1].grpcAddr+","+masters[2].grpcAddr, workerPort, certs)
+	startWorker(t, bin, runDir, "worker-1", masters[0].grpcAddr+","+masters[1].grpcAddr+","+masters[2].grpcAddr, workerPort, certs)
 	waitForWorkers(t, leader, 1, 15*time.Second)
 
 	var follower *master
@@ -69,7 +70,7 @@ func TestClusterWithMutualTLS(t *testing.T) {
 			follower.nodeID, h.LeaderId, h.LeaderAddress, h.IsLeader, leader.nodeID, leader.grpcAddr)
 	}
 
-	id := submit(t, follower, "image_processing")
+	id := submit(t, follower, receiver)
 	if got := waitForTerminal(t, leader, id, 45*time.Second); got.Status != "completed" {
 		t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 	}
