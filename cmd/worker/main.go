@@ -59,8 +59,18 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		return err
 	}
 
+	authManager := security.NewAuthManager(&security.JWTConfig{
+		SecretKey:       cfg.Security.JWT.SecretKey,
+		Issuer:          cfg.Security.JWT.Issuer,
+		Audience:        cfg.Security.JWT.Audience,
+		DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
+	}, logger)
+
 	var tlsCreds credentials.TransportCredentials
-	serverOpts := []grpc.ServerOption{rpc.ServerInterceptors(logger)}
+	serverOpts := []grpc.ServerOption{
+		rpc.ServerInterceptors(logger),
+		grpc.ChainUnaryInterceptor(authManager.AuthInterceptor()),
+	}
 	if cfg.Security.TLS.Enabled {
 		certManager := security.NewCertManager(cfg.Security.TLS)
 		var err error
@@ -74,12 +84,6 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		serverOpts = append(serverOpts, grpc.Creds(serverCreds))
 		logger.Info("TLS enabled for master connection", zap.String("server_name", cfg.Security.TLS.ServerName))
 	}
-
-	authManager := security.NewAuthManager(&security.JWTConfig{
-		SecretKey: cfg.Security.JWT.SecretKey,
-		Issuer:    cfg.Security.JWT.Issuer,
-		Audience:  cfg.Security.JWT.Audience,
-	}, logger)
 
 	workerClient, err := worker.NewClient(
 		cfg.Worker.WorkerID,

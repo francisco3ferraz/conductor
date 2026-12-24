@@ -10,12 +10,16 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/consensus"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
+	"github.com/francisco3ferraz/conductor/internal/security"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+// testAuth signs the scheduler's calls and checks them in serveWorker.
+var testAuth = security.NewAuthManager(&security.JWTConfig{SecretKey: "test-secret"}, zap.NewNop())
 
 // newLeaderScheduler returns a scheduler on a one-node Raft cluster that has
 // elected itself leader, with a job assigned to worker-1.
@@ -48,7 +52,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	cfg.Raft.ApplyTimeout = time.Second
 	cfg.Scheduler.AssignmentTimeout = 5 * time.Second
 	cfg.Worker.HeartbeatInterval = 3 * time.Second // grace = 5s + 2*3s = 11s
-	s := New(node, fsm, cfg, insecure.NewCredentials(), m, zap.NewNop())
+	s := New(node, fsm, cfg, insecure.NewCredentials(), testAuth, m, zap.NewNop())
 	s.takeLeadership(context.Background())
 
 	for _, id := range []string{"worker-1", "worker-2"} {

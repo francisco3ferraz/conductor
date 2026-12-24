@@ -21,6 +21,7 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"github.com/francisco3ferraz/conductor/internal/metrics"
 	"github.com/francisco3ferraz/conductor/internal/rpc"
+	"github.com/francisco3ferraz/conductor/internal/security"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/credentials"
 )
@@ -33,6 +34,7 @@ type Scheduler struct {
 	cfg      *config.Config
 
 	workerConns *rpc.ConnPool
+	auth        *security.AuthManager
 
 	metrics *metrics.Metrics
 
@@ -46,8 +48,8 @@ type Scheduler struct {
 	stopCh chan struct{}
 }
 
-// New uses workerCreds for the calls that push and cancel jobs on workers.
-func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
+// New uses workerCreds and auth for the calls that push and cancel jobs on workers.
+func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, workerCreds credentials.TransportCredentials, auth *security.AuthManager, metrics *metrics.Metrics, logger *zap.Logger) *Scheduler {
 	return &Scheduler{
 		raftNode:    raftNode,
 		fsm:         fsm,
@@ -55,6 +57,7 @@ func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, w
 		logger:      logger,
 		cfg:         cfg,
 		workerConns: rpc.NewConnPool(workerCreds),
+		auth:        auth,
 		metrics:     metrics,
 		loads:       make(map[string]workerLoad),
 		wake:        make(chan struct{}, 1),

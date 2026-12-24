@@ -61,7 +61,7 @@ func TestValidateTokenRejects(t *testing.T) {
 
 func callIntercepted(t *testing.T, auth *AuthManager, token string) (handled bool, err error) {
 	t.Helper()
-	return callMethod(t, auth, token, "SubmitJob")
+	return callMethod(t, auth, token, proto.MasterService_SubmitJob_FullMethodName)
 }
 
 func callMethod(t *testing.T, auth *AuthManager, token, method string) (handled bool, err error) {
@@ -74,16 +74,17 @@ func callMethod(t *testing.T, auth *AuthManager, token, method string) (handled 
 		handled = true
 		return nil, nil
 	}
-	_, err = auth.AuthInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/proto.MasterService/" + method}, handler)
+	_, err = auth.AuthInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: method}, handler)
 	return handled, err
 }
 
 func TestEachRoleReachesOnlyItsOwnMethods(t *testing.T) {
+	const master, worker = "/proto.MasterService/", "/proto.WorkerService/"
 	methods := map[Role][]string{
-		RoleClient: {"SubmitJob", "GetJobStatus", "ListJobs", "CancelJob", "ListDLQ", "RetryFromDLQ", "GetClusterHealth", "ListWorkers"},
-		RoleNode:   {"JoinCluster", "RegisterWorker", "Heartbeat", "ReportResult"},
+		RoleClient: {master + "SubmitJob", master + "GetJobStatus", master + "ListJobs", master + "CancelJob", master + "ListDLQ", master + "RetryFromDLQ", master + "GetClusterHealth", master + "ListWorkers"},
+		RoleNode:   {master + "JoinCluster", master + "RegisterWorker", master + "Heartbeat", master + "ReportResult", worker + "AssignJob", worker + "CancelJob"},
 	}
-	require.Len(t, proto.MasterService_ServiceDesc.Methods, len(methods[RoleClient])+len(methods[RoleNode]), "a new method must be listed here")
+	require.Equal(t, len(proto.MasterService_ServiceDesc.Methods)+len(proto.WorkerService_ServiceDesc.Methods), len(methods[RoleClient])+len(methods[RoleNode]), "a new method must be listed here")
 
 	auth := newTestAuth(t, false)
 	for _, role := range []Role{RoleClient, RoleNode, ""} {
@@ -135,7 +136,7 @@ func TestAuthInterceptor_DevelopmentMode(t *testing.T) {
 
 	client, err := auth.GenerateToken("client", RoleClient, time.Hour)
 	require.NoError(t, err)
-	handled, err = callMethod(t, auth, client, "JoinCluster")
+	handled, err = callMethod(t, auth, client, proto.MasterService_JoinCluster_FullMethodName)
 	assert.NoError(t, err)
 	assert.True(t, handled, "development mode lets a call with the wrong role through")
 }

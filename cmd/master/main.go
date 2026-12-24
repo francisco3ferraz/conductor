@@ -28,7 +28,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 )
 
 func main() {
@@ -127,7 +126,7 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		logger.Info("Leader elected", zap.String("leader", raftNode.Leader()))
 	}
 
-	sched := scheduler.New(raftNode, fsm, cfg, peerCreds, m, logger)
+	sched := scheduler.New(raftNode, fsm, cfg, peerCreds, authManager, m, logger)
 	grpcServer := grpc.NewServer(grpcOpts...)
 	masterSvc := master.NewServer(raftNode, fsm, sched, cfg, peerCreds, logger)
 	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
@@ -240,11 +239,10 @@ func joinCluster(joinAddr string, raftConfig *consensus.Config, authManager *sec
 		return fmt.Errorf("failed to connect to cluster: %w", err)
 	}
 
-	token, err := authManager.NodeToken(raftConfig.NodeID)
+	ctx, err := authManager.WithNodeToken(context.Background(), raftConfig.NodeID)
 	if err != nil {
-		return fmt.Errorf("failed to generate token for join: %w", err)
+		return err
 	}
-	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+token)
 	resp, err := proto.NewMasterServiceClient(conn).JoinCluster(ctx, &proto.JoinClusterRequest{
 		NodeId:  raftConfig.NodeID,
 		Address: raftConfig.AdvertiseAddr,
