@@ -132,21 +132,27 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	masterSvc := master.NewServer(raftNode, fsm, sched, cfg, peerCreds, logger)
 	proto.RegisterMasterServiceServer(grpcServer, masterSvc)
 
-	metricsServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", cfg.Metrics.Port),
-		Handler: promhttp.Handler(),
+	metricsListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Metrics.Port))
+	if err != nil {
+		return fmt.Errorf("failed to create metrics listener: %w", err)
 	}
-	go func() {
-		logger.Info("Starting Prometheus metrics server", zap.String("addr", metricsServer.Addr))
-		if err := metricsServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("Metrics server error", zap.Error(err))
-		}
-	}()
-
+	httpListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Cluster.HTTPPort))
+	if err != nil {
+		return fmt.Errorf("failed to create HTTP listener: %w", err)
+	}
 	grpcListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPC.MasterPort))
 	if err != nil {
 		return fmt.Errorf("failed to create gRPC listener: %w", err)
 	}
+
+	metricsServer := &http.Server{Handler: promhttp.Handler()}
+	go func() {
+		logger.Info("Starting Prometheus metrics server", zap.Stringer("addr", metricsListener.Addr()))
+		if err := metricsServer.Serve(metricsListener); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("Metrics server error", zap.Error(err))
+		}
+	}()
+
 	go func() {
 		logger.Info("Starting gRPC server", zap.Stringer("addr", grpcListener.Addr()))
 		if err := grpcServer.Serve(grpcListener); err != nil {
@@ -162,13 +168,10 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, raftNode))
 	mux.HandleFunc("/cluster/status", clusterStatusHandler(logger, raftNode))
-	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", cfg.Cluster.HTTPPort),
-		Handler: mux,
-	}
+	httpServer := &http.Server{Handler: mux}
 	go func() {
-		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
-		if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		logger.Info("Starting HTTP server", zap.Stringer("addr", httpListener.Addr()))
+		if err := httpServer.Serve(httpListener); !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP server error", zap.Error(err))
 		}
 	}()

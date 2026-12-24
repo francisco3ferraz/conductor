@@ -99,7 +99,7 @@ webhook:
 
 Certificates are read from `/etc/conductor/certs`. Every node's gRPC certificate must be valid for `SECURITY_TLS_SERVER_NAME`, and a master's Raft certificate for its `ADVERTISE_HOST`.
 
-Clients of a production cluster need a token, which `go run ./cmd/gentoken` prints when run with the masters' environment and config. Masters serve `/health` and `/ready` on port 8080 and Prometheus metrics on port 9090. Workers serve `/health` and `/ready` on port 8081.
+Clients of a production cluster need a token, which `go run ./cmd/gentoken` prints when run with the masters' environment and config. Masters serve `/health` and `/ready` on port 8080 and Prometheus metrics on port 9090. Workers serve `/health` and `/ready` on port 8081. A node does not start if one of its ports is taken; `HTTP_PORT`, `METRICS_PORT` and `WORKER_HTTP_PORT` choose others.
 
 ## Test it
 

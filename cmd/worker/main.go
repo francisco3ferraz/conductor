@@ -126,13 +126,14 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", healthHandler(logger))
 	mux.HandleFunc("/ready", readyHandler(logger, workerClient.Registered))
-	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", cfg.Worker.HTTPPort),
-		Handler: mux,
+	httpServer := &http.Server{Handler: mux}
+	httpListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Worker.HTTPPort))
+	if err != nil {
+		return fmt.Errorf("failed to create HTTP listener: %w", err)
 	}
 	go func() {
-		logger.Info("Starting HTTP server", zap.String("addr", httpServer.Addr))
-		if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		logger.Info("Starting HTTP server", zap.Stringer("addr", httpListener.Addr()))
+		if err := httpServer.Serve(httpListener); !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP server error", zap.Error(err))
 		}
 	}()
