@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -44,6 +45,9 @@ func main() {
 	}
 
 	c, err := client.New(*addr, opts...)
+	if errors.Is(err, client.ErrPlaintextToken) {
+		log.Fatal("Refusing to send the token over a plaintext connection: set -ca-cert to use TLS, or -allow-plaintext-token to accept the risk")
+	}
 	if err != nil {
 		log.Fatalf("Failed to connect: %v", err)
 	}

@@ -45,6 +45,10 @@ func WithToken(token string) Option {
 	}
 }
 
+// ErrPlaintextToken is what New returns for a token without WithTLS or
+// AllowPlaintextToken.
+var ErrPlaintextToken = errors.New("refusing to send the token over a plaintext connection: use WithTLS, or AllowPlaintextToken to accept the risk")
+
 // AllowPlaintextToken lets New combine WithToken with a connection without TLS,
 // where anyone on the network path can read the token and reuse it.
 func AllowPlaintextToken() Option {
@@ -78,7 +82,7 @@ func New(masterAddr string, opts ...Option) (*Client, error) {
 	}
 
 	if options.token != "" && options.tlsConfig == nil && !options.allowPlaintextToken {
-		return nil, errors.New("refusing to send the token over a plaintext connection: use WithTLS, or AllowPlaintextToken to accept the risk")
+		return nil, ErrPlaintextToken
 	}
 
 	dialOptions := []grpc.DialOption{grpc.WithDisableServiceConfig()}
