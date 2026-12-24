@@ -24,6 +24,9 @@ type workerLoad struct {
 	// lastHeartbeat starts as the time this leader began waiting for one.
 	lastHeartbeat time.Time
 	activeJobs    int
+	// pushFailed is set until the next heartbeat. A worker that is down or
+	// stopping can look like the least loaded one, and would be tried for every job.
+	pushFailed bool
 	// missingSince records when each attempt Raft assigns to the worker was
 	// first missing from its heartbeat.
 	missingSince map[job.AttemptID]time.Time
@@ -65,6 +68,14 @@ func (s *Scheduler) addLoad(workerID string, jobs int) {
 	s.loads[workerID] = load
 }
 
+func (s *Scheduler) markPushFailed(workerID string) {
+	s.loadsMu.Lock()
+	defer s.loadsMu.Unlock()
+	load := s.loads[workerID]
+	load.pushFailed = true
+	s.loads[workerID] = load
+}
+
 // RecordWorkerHeartbeat returns the held attempts that are over.
 func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held []*proto.JobAttempt) (ended []*proto.JobAttempt) {
 	if !s.leading() {
@@ -76,6 +87,7 @@ func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held 
 	load := s.loads[workerID]
 	load.lastHeartbeat = now
 	load.activeJobs = activeJobs
+	load.pushFailed = false
 	s.loads[workerID] = load
 	s.loadsMu.Unlock()
 
@@ -101,16 +113,16 @@ func (s *Scheduler) WorkerLoad(workerID string) (activeJobs int, lastHeartbeat t
 	return load.activeJobs, load.lastHeartbeat, ok
 }
 
-// leastLoadedWorker returns nil if no worker outside skip has a free slot.
-func (s *Scheduler) leastLoadedWorker(skip map[string]bool) *consensus.WorkerInfo {
+// leastLoadedWorker returns nil if no worker can take a job.
+func (s *Scheduler) leastLoadedWorker() *consensus.WorkerInfo {
 	workers := s.fsm.ListWorkers()
 
 	s.loadsMu.Lock()
 	defer s.loadsMu.Unlock()
 	var least *consensus.WorkerInfo
 	for _, w := range workers {
-		active := s.loads[w.ID].activeJobs
-		if !skip[w.ID] && active < w.MaxConcurrentJobs && (least == nil || active < s.loads[least.ID].activeJobs) {
+		load := s.loads[w.ID]
+		if !load.pushFailed && load.activeJobs < w.MaxConcurrentJobs && (least == nil || load.activeJobs < s.loads[least.ID].activeJobs) {
 			least = w
 		}
 	}
