@@ -7,7 +7,7 @@ A webhook delivery service in Go. You submit a URL and a JSON body, and Conducto
 - **Leader failover.** Masters replicate jobs and workers through hashicorp/raft: the log is kept in BoltDB, and the state machine is in memory with snapshots on disk. Any master accepts a client's job request (submit, status, list, cancel and the dead-letter calls) and forwards it to the leader, so reads are never stale; with no leader the call fails as `Unavailable`. A new leader catches up on the log, takes over the replicated worker list, and announces its gRPC address, so followers and workers find it.
 - **Worker failover.** Workers send a heartbeat every 3 s. The leader drops a worker it hasn't heard from in 10 s and gives its jobs to other workers, which costs each job one attempt.
 - **A job lifecycle that holds under failure.** A job moves from pending to assigned, then to completed, failed or cancelled. A cancelled or completed job is never reopened, and a failed one only on request. Each assignment gets a new attempt number, and the state machine refuses a result from any attempt but the current one. A worker never runs two attempts of a job at once, and the reply to its heartbeat names the attempts that are over, which it stops.
-- **Retries.** After a failed attempt a job waits 5 s, and twice as long after each further one, up to 1 h (`scheduler.first_retry_wait` and `scheduler.max_retry_wait`). It may fail 8 times in all (`scheduler.max_attempts`), which takes about 10 minutes, unless its submission sets another number. Then it moves to a dead-letter queue (the `ListDLQ` and `RetryFromDLQ` RPCs, which the CLI does not offer). A job lost with its worker is due again at once, and so is one retried from the dead-letter queue, which gets all its attempts back.
+- **Retries.** After a failed attempt a job waits 5 s, and twice as long after each further one, up to 1 h (`scheduler.first_retry_wait` and `scheduler.max_retry_wait`). It may fail 8 times in all (`scheduler.max_attempts`), which takes about 10 minutes, unless its submission sets another number. Then it moves to a dead-letter queue, where it stays until someone [retries it](#retry-failed-webhooks). A job lost with its worker is due again at once, and so is one retried from the dead-letter queue, which gets all its attempts back.
 - **Scheduling.** The leader assigns the jobs that are due, highest priority first and then the one due longest, each to the worker that holds the fewest jobs. It does so when a webhook is submitted and when a result frees a worker, and every 2 s for the retries that have become due.
 - **Security.** With TLS on, as it is by default in production, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile. A client token, which `gentoken` prints, cannot join a master, register a worker or report a result: those calls need a node token, which each node signs for itself, a new one for every call. Every profile refuses to start without `JWT_SECRET_KEY`.
 - **Metrics.** Each master serves Prometheus metrics on `:9090/metrics`; workers have none. The job gauges read the replicated state, so every master reports the same ones. The counters and histograms start at zero in each process. The job ones count the log entries that process applied, so they can differ on a master that restarted, and the scheduling ones only move on the leader.
@@ -42,6 +42,17 @@ JWT_SECRET_KEY=dev-secret make run-worker
 
 ./bin/client -url http://localhost:8000/hook -body '{"hello":"world"}'    # terminal 4
 ```
+
+## Retry failed webhooks
+
+A webhook that failed all its attempts waits in the dead-letter queue. List the queue to see each job's last error and when it failed, and retry a job once its receiver is fixed:
+
+```sh
+$(cat .cluster/client) -action list-dlq
+$(cat .cluster/client) -action retry-dlq -job <job-id>
+```
+
+With the development profile, use `./bin/client` instead of `$(cat .cluster/client)`. The list shows the 10 oldest jobs and says how many there are in all; `-limit 50` shows up to 50. `-action list` does the same for jobs in any status.
 
 ## Configure it
 
@@ -80,6 +91,7 @@ To run across machines, set these on each node. The host names in `prod.yaml` ar
   - `TestSchedulerPanicFailover` does the same with a leader whose scheduler panics.
   - `TestWorkerFailover` kills a worker while the receiver holds its request. The webhook must arrive again, with the same ID, from the other worker.
   - `TestFailedWebhookIsSentAgain` has the receiver fail a webhook twice. It must arrive exactly three times, with the same ID.
+  - `TestDeadLetteredWebhookIsRetried` has the receiver fail every attempt. The webhook must be listed in the dead-letter queue with its last error, and arrive with the same ID once it is retried.
   - `TestStoppingWorkerDeliversItsResult` asks a worker to stop while the receiver holds its request. The job must complete there in its first attempt, and a webhook submitted meanwhile must go to the other worker.
   - `TestPausedWorkerGetsWorkAgain` suspends the only worker until the leader drops it. Once resumed, it must register again by itself and complete a new job.
   - `TestClusterRestart` kills every master and restarts them. A master that had joined must come back even though the node it joined through is down.
