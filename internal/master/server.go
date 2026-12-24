@@ -34,6 +34,8 @@ type Scheduler interface {
 	RecordWorkerHeartbeat(workerID string, activeJobs int, held []*proto.JobAttempt) (ended []*proto.JobAttempt)
 	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
 	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
+	RecordResult(id job.AttemptID, workerID string, result *job.Result) error
+	Wake()
 	WorkerCount() int
 	PendingJobCount() int
 }
@@ -100,6 +102,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 	if err := s.applier.SubmitJob(j); err != nil {
 		return nil, applyError(err)
 	}
+	s.scheduler.Wake()
 
 	return &proto.SubmitJobResponse{JobId: j.ID}, nil
 }
@@ -347,14 +350,7 @@ func (s *Server) ReportResult(ctx context.Context, req *proto.ReportResultReques
 		DurationMs: req.Result.DurationMs,
 	}
 
-	id := job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}
-	var err error
-	if result.Success {
-		err = s.applier.CompleteJob(id, req.WorkerId, result)
-	} else {
-		err = s.applier.FailJob(id, req.WorkerId, result.Error)
-	}
-
+	err := s.scheduler.RecordResult(job.AttemptID{JobID: req.JobId, Attempt: req.Attempt}, req.WorkerId, result)
 	if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
 		// Leadership moved while the result was being written; the worker retries with the new leader.
 		return &proto.ReportResultResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
@@ -399,6 +395,9 @@ func jobToProto(j *job.Job) *proto.Job {
 	if !j.CompletedAt.IsZero() {
 		pbJob.CompletedAt = timestamppb.New(j.CompletedAt)
 	}
+	if j.Status == job.StatusPending {
+		pbJob.DueAt = timestamppb.New(j.DueAt)
+	}
 
 	return pbJob
 }
@@ -434,6 +433,7 @@ func (s *Server) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQReques
 	if err := s.applier.RetryFromDLQ(req.JobId); err != nil {
 		return nil, applyError(err)
 	}
+	s.scheduler.Wake()
 
 	return &proto.RetryFromDLQResponse{}, nil
 }

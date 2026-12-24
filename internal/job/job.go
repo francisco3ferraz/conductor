@@ -44,6 +44,7 @@ type Job struct {
 	Status         Status
 	AssignedTo     string
 	CreatedAt      time.Time
+	DueAt          time.Time // a pending job is not assigned before this
 	CompletedAt    time.Time
 	Result         *Result
 	FailedAttempts int
@@ -65,13 +66,15 @@ func (j *Job) AttemptID() AttemptID {
 }
 
 func New(url string, body []byte, priority int, maxAttempts int) *Job {
+	now := time.Now()
 	return &Job{
 		ID:          "job-" + uuid.NewString(),
 		URL:         url,
 		Body:        body,
 		Priority:    priority,
 		Status:      StatusPending,
-		CreatedAt:   time.Now(),
+		CreatedAt:   now,
+		DueAt:       now,
 		MaxAttempts: maxAttempts,
 	}
 }
@@ -93,10 +96,12 @@ func (j *Job) Complete(result *Result, at time.Time) error {
 	j.Status = StatusCompleted
 	j.CompletedAt = at
 	j.Result = result
+	j.ErrorMessage = ""
 	return nil
 }
 
-func (j *Job) Fail(errMsg string, at time.Time) error {
+// Fail ends an attempt. If the job has attempts left, it is due again at dueAt.
+func (j *Job) Fail(errMsg string, at, dueAt time.Time) error {
 	if j.Status != StatusAssigned {
 		return fmt.Errorf("cannot fail job in status %s", j.Status)
 	}
@@ -111,6 +116,7 @@ func (j *Job) Fail(errMsg string, at time.Time) error {
 
 	j.Status = StatusPending
 	j.AssignedTo = ""
+	j.DueAt = dueAt
 	return nil
 }
 

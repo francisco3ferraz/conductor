@@ -63,7 +63,9 @@ func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 		Scheduler: config.SchedulerConfig{MaxAttempts: 4},
 		Webhook:   config.WebhookConfig{Receivers: []config.Receiver{{Host: "receiver.test"}, {Host: "receiver.test:8443"}}},
 	}
-	return NewServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
+	s := NewServer(node, fsm, nil, cfg, insecure.NewCredentials(), zap.NewNop())
+	s.scheduler = &fakeScheduler{applier: s.applier, workers: 1}
+	return s
 }
 
 func serve(t *testing.T, m proto.MasterServiceServer) string {
@@ -187,13 +189,22 @@ func TestHeartbeatFromUnregisteredWorkerIsNotFound(t *testing.T) {
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
-// fakeScheduler stands in for the workers.
+// fakeScheduler stands in for the workers. It fails attempts without a wait.
 type fakeScheduler struct {
 	Scheduler
-	workers, pending int
-	onCancel         func(id job.AttemptID, workerID string) error
+	applier                 *consensus.Applier
+	workers, pending, woken int
+	onCancel                func(id job.AttemptID, workerID string) error
 }
 
+func (f *fakeScheduler) RecordResult(id job.AttemptID, workerID string, result *job.Result) error {
+	if result.Success {
+		return f.applier.CompleteJob(id, workerID, result)
+	}
+	return f.applier.FailJob(id, workerID, result.Error, 0)
+}
+
+func (f *fakeScheduler) Wake()                                    { f.woken++ }
 func (f *fakeScheduler) RegisterWorker(string, string, int) error { return nil }
 func (f *fakeScheduler) WorkerCount() int                         { return f.workers }
 func (f *fakeScheduler) PendingJobCount() int                     { return f.pending }
@@ -248,7 +259,7 @@ func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
 func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
 	var reportErr error
-	s.scheduler = &fakeScheduler{workers: 1, onCancel: func(id job.AttemptID, workerID string) error {
+	s.scheduler = &fakeScheduler{applier: s.applier, workers: 1, onCancel: func(id job.AttemptID, workerID string) error {
 		_, reportErr = s.ReportResult(context.Background(), &proto.ReportResultRequest{
 			JobId: id.JobID, Attempt: id.Attempt, WorkerId: workerID, Result: &proto.JobResult{Error: "context canceled"},
 		})
@@ -297,7 +308,7 @@ func TestPagesHoldEveryJobOnceOldestFirst(t *testing.T) {
 		require.NoError(t, s.applier.SubmitJob(&job.Job{ID: id, MaxAttempts: 1, CreatedAt: base.Add(time.Duration(19-i/2) * time.Minute)}))
 		assigned, err := s.applier.AssignJob(id, "worker-1")
 		require.NoError(t, err)
-		require.NoError(t, s.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
+		require.NoError(t, s.applier.FailJob(assigned.AttemptID(), "worker-1", "boom", 0))
 	}
 	var want []string
 	for pair := 19; pair >= 0; pair-- {
@@ -350,12 +361,12 @@ func TestErrorsCarryTheirGRPCCode(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newLeaderMaster(t)
 	s.cfg.Scheduler.MaxPendingJobs = 10
-	sched := &fakeScheduler{workers: 1}
+	sched := &fakeScheduler{applier: s.applier, workers: 1}
 	s.scheduler = sched
 	completed, failed := assignJob(t, s), assignJob(t, s)
 	require.NoError(t, s.applier.CompleteJob(job.AttemptID{JobID: completed, Attempt: 1}, "worker-1", &job.Result{Success: true}))
 	for attempt := int64(1); attempt <= 4; attempt++ {
-		require.NoError(t, s.applier.FailJob(job.AttemptID{JobID: failed, Attempt: attempt}, "worker-1", "boom"))
+		require.NoError(t, s.applier.FailJob(job.AttemptID{JobID: failed, Attempt: attempt}, "worker-1", "boom", 0))
 		if attempt < 4 {
 			_, err := s.applier.AssignJob(failed, "worker-1")
 			require.NoError(t, err)
@@ -484,6 +495,42 @@ func TestOnlyGetJobStatusReturnsTheBodyAndResult(t *testing.T) {
 	assert.Equal(t, "https://receiver.test/hook", list.Jobs[0].Url)
 	assert.Empty(t, list.Jobs[0].Body)
 	assert.Nil(t, list.Jobs[0].Result)
+}
+
+func TestSubmitAndRetryWakeTheScheduler(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	sched := s.scheduler.(*fakeScheduler)
+
+	id := assignJob(t, s)
+	assert.Equal(t, 1, sched.woken, "submitted")
+
+	for attempt := int64(1); attempt <= 4; attempt++ {
+		if attempt > 1 {
+			_, err := s.applier.AssignJob(id, "worker-1")
+			require.NoError(t, err)
+		}
+		require.NoError(t, s.applier.FailJob(job.AttemptID{JobID: id, Attempt: attempt}, "worker-1", "boom", 0))
+	}
+	_, err := s.RetryFromDLQ(context.Background(), &proto.RetryFromDLQRequest{JobId: id})
+	require.NoError(t, err)
+	assert.Equal(t, 2, sched.woken, "retried from the dead letter queue")
+}
+
+func TestOnlyAPendingJobShowsWhenItIsDue(t *testing.T) {
+	s, fsm := newLeaderMaster(t)
+	id := assignJob(t, s)
+	shown := func() *timestamppb.Timestamp {
+		resp, err := s.GetJobStatus(context.Background(), &proto.GetJobStatusRequest{JobId: id})
+		require.NoError(t, err)
+		return resp.Job.DueAt
+	}
+	assert.Nil(t, shown(), "assigned")
+
+	require.NoError(t, s.applier.FailJob(job.AttemptID{JobID: id, Attempt: 1}, "worker-1", "boom", time.Hour))
+
+	j, err := fsm.Job(id)
+	require.NoError(t, err)
+	assert.True(t, j.CompletedAt.Add(time.Hour).Equal(shown().AsTime()), "got %v", shown())
 }
 
 func TestSubmitJobDefaultsMaxAttemptsToConfig(t *testing.T) {

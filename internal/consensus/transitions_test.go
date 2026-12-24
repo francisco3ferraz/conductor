@@ -282,6 +282,29 @@ func TestJobEndTimesComeFromThePayload(t *testing.T) {
 	}
 }
 
+// The payload times are fixed, so a replica that read its own clock would
+// give another due time.
+func TestDueTimesComeFromThePayload(t *testing.T) {
+	fsm := newFSM()
+	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	dueAt := func(id string) time.Time {
+		j, err := fsm.Job(id)
+		require.NoError(t, err)
+		assert.Equal(t, job.StatusPending, j.Status)
+		return j.DueAt
+	}
+	failed, lost, retried := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
+	exhaust(t, fsm, retried)
+
+	require.NoError(t, apply(t, fsm, commandFailJob, failJobPayload{JobID: failed, Attempt: 1, WorkerID: "worker-1", Error: "boom", At: at, DueAt: at.Add(5 * time.Second)}))
+	require.NoError(t, apply(t, fsm, commandRemoveWorker, removeWorkerPayload{WorkerID: "worker-1", At: at.Add(time.Minute)}))
+	require.NoError(t, apply(t, fsm, commandRetryFromDLQ, retryFromDLQPayload{JobID: retried, At: at.Add(time.Hour)}))
+
+	assert.Equal(t, at.Add(5*time.Second), dueAt(failed))
+	assert.Equal(t, at.Add(time.Minute), dueAt(lost), "a job lost with its worker does not wait")
+	assert.Equal(t, at.Add(time.Hour), dueAt(retried), "a job retried from the dead letter queue does not wait")
+}
+
 // The leader can die right after any log entry, so the entry that removes a
 // worker must also free its jobs: a later entry might never be written.
 func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {

@@ -77,6 +77,7 @@ message Job {
   int32 max_attempts = 11;
   string error_message = 12;
   int64 attempt = 13;         // How many times the job has been assigned; names the latest assignment
+  google.protobuf.Timestamp due_at = 14;  // A pending job is not assigned before this; unset in any other status
 }
 
 // One assignment of a job to a worker.
@@ -175,7 +176,7 @@ message GetClusterHealthResponse {
   string leader_address = 2;      // The leader's gRPC address
   bool is_leader = 3;             // Whether the master that answers is the leader
   int32 worker_count = 4;
-  int32 pending_jobs = 5;
+  int32 pending_jobs = 5;         // Including those waiting for a retry
   int32 assigned_jobs = 6;
   int32 dlq_jobs = 7;
 }

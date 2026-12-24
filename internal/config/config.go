@@ -97,6 +97,8 @@ type WorkerConfig struct {
 type SchedulerConfig struct {
 	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
 	MaxAttempts       int           `mapstructure:"max_attempts"`
+	FirstRetryWait    time.Duration `mapstructure:"first_retry_wait"` // Doubles with each further failed attempt
+	MaxRetryWait      time.Duration `mapstructure:"max_retry_wait"`
 	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Submissions beyond this are refused; 0 = no limit
 	JobRetention      time.Duration `mapstructure:"job_retention"`    // How long completed and cancelled jobs are kept
 }
@@ -236,6 +238,8 @@ func bindEnvVars(v *viper.Viper) {
 
 	v.BindEnv("scheduler.assignment_timeout", "SCHEDULER_ASSIGNMENT_TIMEOUT")
 	v.BindEnv("scheduler.max_attempts", "SCHEDULER_MAX_ATTEMPTS")
+	v.BindEnv("scheduler.first_retry_wait", "SCHEDULER_FIRST_RETRY_WAIT")
+	v.BindEnv("scheduler.max_retry_wait", "SCHEDULER_MAX_RETRY_WAIT")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
 	v.BindEnv("scheduler.job_retention", "SCHEDULER_JOB_RETENTION")
 
@@ -271,7 +275,9 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("worker.http_port", 8081)
 
 	v.SetDefault("scheduler.assignment_timeout", "5s")
-	v.SetDefault("scheduler.max_attempts", 3)
+	v.SetDefault("scheduler.max_attempts", 8)
+	v.SetDefault("scheduler.first_retry_wait", "5s")
+	v.SetDefault("scheduler.max_retry_wait", "1h")
 	v.SetDefault("scheduler.max_pending_jobs", 10000)
 	v.SetDefault("scheduler.job_retention", "24h")
 
@@ -384,6 +390,12 @@ func (c *Config) Validate() error {
 
 	if c.Scheduler.MaxAttempts < 0 {
 		errors = append(errors, ValidationError{"scheduler.max_attempts", fmt.Sprintf("must be non-negative, got %d", c.Scheduler.MaxAttempts)})
+	}
+	if c.Scheduler.FirstRetryWait <= 0 {
+		errors = append(errors, ValidationError{"scheduler.first_retry_wait", "must be positive duration"})
+	}
+	if c.Scheduler.MaxRetryWait < c.Scheduler.FirstRetryWait {
+		errors = append(errors, ValidationError{"scheduler.max_retry_wait", "must not be less than first_retry_wait"})
 	}
 	if c.Scheduler.JobRetention <= 0 {
 		errors = append(errors, ValidationError{"scheduler.job_retention", "must be positive duration"})

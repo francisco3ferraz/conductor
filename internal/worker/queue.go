@@ -2,7 +2,6 @@
 package worker
 
 import (
-	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -19,42 +18,16 @@ type ResultReporter interface {
 	ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error
 }
 
-type jobHeap []*job.Job
-
-func (h jobHeap) Len() int { return len(h) }
-
-func (h jobHeap) Less(i, j int) bool {
-	if h[i].Priority != h[j].Priority {
-		return h[i].Priority > h[j].Priority
-	}
-	return h[i].CreatedAt.Before(h[j].CreatedAt)
-}
-
-func (h jobHeap) Swap(i, j int) {
-	h[i], h[j] = h[j], h[i]
-}
-
-func (h *jobHeap) Push(x any) {
-	*h = append(*h, x.(*job.Job))
-}
-
-func (h *jobHeap) Pop() any {
-	old := *h
-	n := len(old)
-	item := old[n-1]
-	old[n-1] = nil // the array outlives this pop and would keep the job alive
-	*h = old[0 : n-1]
-	return item
-}
-
 // execution is an attempt that has started.
 type execution struct {
 	cancel  context.CancelFunc
 	stopped chan struct{} // closed once the executor has returned
 }
 
+// JobQueue runs jobs in the order they arrive. It is usually short, because the
+// leader pushes jobs only to a worker with a free slot.
 type JobQueue struct {
-	queue    jobHeap
+	queue    []*job.Job
 	held     map[job.AttemptID]struct{}   // from enqueue until the result is delivered
 	running  map[job.AttemptID]*execution // the held attempts that have started executing
 	stopping bool                         // no new jobs are taken
@@ -107,7 +80,7 @@ func (jq *JobQueue) StopAccepting() {
 
 // Shutdown stops accepting jobs and waits until the held ones have finished and
 // delivered their results. When ctx ends it cancels those left, and gives them
-// attemptTimeout to report that, so the leader can retry them at once.
+// attemptTimeout to report that, so the leader learns at once that they failed.
 func (jq *JobQueue) Shutdown(ctx context.Context) {
 	jq.StopAccepting()
 	delivered := make(chan struct{})
@@ -138,8 +111,8 @@ func (jq *JobQueue) Stop() {
 	jq.logger.Info("Job queue stopped")
 }
 
-// Enqueue adds a job to the priority queue and cancels its earlier attempts. An
-// attempt older than one already held is refused.
+// Enqueue adds a job to the queue and cancels its earlier attempts. An attempt
+// older than one already held is refused.
 func (jq *JobQueue) Enqueue(j *job.Job) error {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()
@@ -157,12 +130,11 @@ func (jq *JobQueue) Enqueue(j *job.Job) error {
 		jq.cancelLocked(id)
 	}
 
-	heap.Push(&jq.queue, j)
+	jq.queue = append(jq.queue, j)
 	jq.held[j.AttemptID()] = struct{}{}
 
 	jq.logger.Debug("Job enqueued",
 		zap.String("job_id", j.ID),
-		zap.Int("priority", j.Priority),
 		zap.Int("queue_size", len(jq.queue)))
 
 	jq.wake.Signal()
@@ -188,7 +160,8 @@ func (jq *JobQueue) worker(id int) {
 
 		// Unqueue and start under one lock, so Cancel always finds a job
 		// either queued or running.
-		j := heap.Pop(&jq.queue).(*job.Job)
+		j := jq.queue[0]
+		jq.queue = slices.Delete(jq.queue, 0, 1)
 		jobCtx, cancel := context.WithCancel(jq.jobsCtx)
 		current := &execution{cancel: cancel, stopped: make(chan struct{})}
 		var earlier []*execution // attempts of this job that Enqueue cancelled
@@ -202,7 +175,6 @@ func (jq *JobQueue) worker(id int) {
 
 		jq.logger.Info("Processing job from queue",
 			zap.String("job_id", j.ID),
-			zap.Int("priority", j.Priority),
 			zap.Int("worker_id", id))
 
 		for _, e := range earlier {
@@ -240,7 +212,7 @@ func (jq *JobQueue) cancelLocked(id job.AttemptID) bool {
 	if i < 0 {
 		return false
 	}
-	heap.Remove(&jq.queue, i)
+	jq.queue = slices.Delete(jq.queue, i, i+1)
 	delete(jq.held, id)
 	return true
 }

@@ -62,9 +62,10 @@ func (a *Applier) CompleteJob(id job.AttemptID, workerID string, result *job.Res
 	return a.apply(commandCompleteJob, completeJobPayload{JobID: id.JobID, Attempt: id.Attempt, WorkerID: workerID, Result: result, At: time.Now()})
 }
 
-// FailJob fails an attempt: the job is retried if it has attempts left.
-func (a *Applier) FailJob(id job.AttemptID, workerID, errorMsg string) error {
-	return a.apply(commandFailJob, failJobPayload{JobID: id.JobID, Attempt: id.Attempt, WorkerID: workerID, Error: errorMsg, At: time.Now()})
+// FailJob fails an attempt: the job is due again after wait if it has attempts left.
+func (a *Applier) FailJob(id job.AttemptID, workerID, errorMsg string, wait time.Duration) error {
+	now := time.Now()
+	return a.apply(commandFailJob, failJobPayload{JobID: id.JobID, Attempt: id.Attempt, WorkerID: workerID, Error: errorMsg, At: now, DueAt: now.Add(wait)})
 }
 
 // CancelJob is final: a cancelled job is never retried.
@@ -72,8 +73,9 @@ func (a *Applier) CancelJob(jobID string) error {
 	return a.apply(commandCancelJob, cancelJobPayload{JobID: jobID, At: time.Now()})
 }
 
+// RetryFromDLQ makes a dead-lettered job due now, with all its attempts back.
 func (a *Applier) RetryFromDLQ(jobID string) error {
-	return a.apply(commandRetryFromDLQ, retryFromDLQPayload{JobID: jobID})
+	return a.apply(commandRetryFromDLQ, retryFromDLQPayload{JobID: jobID, At: time.Now()})
 }
 
 // DeleteOldJobs deletes the jobs that completed or were cancelled at endedBy or
@@ -90,7 +92,8 @@ func (a *Applier) SetLeader(nodeID, grpcAddr string) error {
 	return a.apply(commandSetLeader, setLeaderPayload{NodeID: nodeID, GRPCAddr: grpcAddr})
 }
 
-// RemoveWorker also spends one attempt of every job the worker held.
+// RemoveWorker also spends one attempt of every job the worker held. Those with
+// attempts left are due again at once.
 func (a *Applier) RemoveWorker(workerID string) error {
 	return a.apply(commandRemoveWorker, removeWorkerPayload{WorkerID: workerID, At: time.Now()})
 }

@@ -52,7 +52,17 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 		zap.String("address", address),
 		zap.Int("max_jobs", maxJobs),
 	)
+	s.Wake()
 	return nil
+}
+
+// addLoad keeps a worker's load current between its heartbeats, which correct it.
+func (s *Scheduler) addLoad(workerID string, jobs int) {
+	s.loadsMu.Lock()
+	defer s.loadsMu.Unlock()
+	load := s.loads[workerID]
+	load.activeJobs = max(0, load.activeJobs+jobs) // a heartbeat may have counted the change already
+	s.loads[workerID] = load
 }
 
 // RecordWorkerHeartbeat returns the held attempts that are over.
@@ -91,8 +101,8 @@ func (s *Scheduler) WorkerLoad(workerID string) (activeJobs int, lastHeartbeat t
 	return load.activeJobs, load.lastHeartbeat, ok
 }
 
-// leastLoadedWorker returns nil if no worker has a free slot.
-func (s *Scheduler) leastLoadedWorker() *consensus.WorkerInfo {
+// leastLoadedWorker returns nil if no worker outside skip has a free slot.
+func (s *Scheduler) leastLoadedWorker(skip map[string]bool) *consensus.WorkerInfo {
 	workers := s.fsm.ListWorkers()
 
 	s.loadsMu.Lock()
@@ -100,7 +110,7 @@ func (s *Scheduler) leastLoadedWorker() *consensus.WorkerInfo {
 	var least *consensus.WorkerInfo
 	for _, w := range workers {
 		active := s.loads[w.ID].activeJobs
-		if active < w.MaxConcurrentJobs && (least == nil || active < s.loads[least.ID].activeJobs) {
+		if !skip[w.ID] && active < w.MaxConcurrentJobs && (least == nil || active < s.loads[least.ID].activeJobs) {
 			least = w
 		}
 	}

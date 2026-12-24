@@ -76,8 +76,10 @@ func TestValidation(t *testing.T) {
 			HeartbeatTimeout:  10 * time.Second,
 		},
 		Scheduler: SchedulerConfig{
-			MaxAttempts:  3,
-			JobRetention: 24 * time.Hour,
+			MaxAttempts:    3,
+			FirstRetryWait: time.Second,
+			MaxRetryWait:   time.Second,
+			JobRetention:   24 * time.Hour,
 		},
 		Raft: RaftConfig{
 			HeartbeatTimeout: 1 * time.Second,
@@ -279,6 +281,28 @@ func TestJobRetention(t *testing.T) {
 	t.Setenv("SCHEDULER_JOB_RETENTION", "0s")
 	_, err = Load("")
 	assert.EqualError(t, err, "configuration validation failed:\n  - scheduler.job_retention: must be positive duration\n")
+}
+
+func TestRetrySchedule(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	for _, profile := range []string{"development", "production"} {
+		t.Setenv("CONDUCTOR_PROFILE", profile)
+		cfg, err := Load("")
+		require.NoError(t, err)
+		assert.Equal(t, 8, cfg.Scheduler.MaxAttempts, profile)
+		assert.Equal(t, 5*time.Second, cfg.Scheduler.FirstRetryWait, profile)
+		assert.Equal(t, time.Hour, cfg.Scheduler.MaxRetryWait, profile)
+	}
+
+	t.Setenv("SCHEDULER_FIRST_RETRY_WAIT", "100ms")
+	t.Setenv("SCHEDULER_MAX_RETRY_WAIT", "99ms")
+	_, err := Load("")
+	assert.EqualError(t, err, "configuration validation failed:\n  - scheduler.max_retry_wait: must not be less than first_retry_wait\n")
+
+	t.Setenv("SCHEDULER_FIRST_RETRY_WAIT", "0s")
+	_, err = Load("")
+	assert.EqualError(t, err, "configuration validation failed:\n  - scheduler.first_retry_wait: must be positive duration\n")
 }
 
 func TestRaftTimeoutsMustBePositive(t *testing.T) {

@@ -428,7 +428,8 @@ type Job struct {
 	FailedAttempts int32                  `protobuf:"varint,10,opt,name=failed_attempts,json=failedAttempts,proto3" json:"failed_attempts,omitempty"`
 	MaxAttempts    int32                  `protobuf:"varint,11,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
 	ErrorMessage   string                 `protobuf:"bytes,12,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
-	Attempt        int64                  `protobuf:"varint,13,opt,name=attempt,proto3" json:"attempt,omitempty"` // How many times the job has been assigned; names the latest assignment
+	Attempt        int64                  `protobuf:"varint,13,opt,name=attempt,proto3" json:"attempt,omitempty"`         // How many times the job has been assigned; names the latest assignment
+	DueAt          *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=due_at,json=dueAt,proto3" json:"due_at,omitempty"` // A pending job is not assigned before this; unset in any other status
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -552,6 +553,13 @@ func (x *Job) GetAttempt() int64 {
 		return x.Attempt
 	}
 	return 0
+}
+
+func (x *Job) GetDueAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DueAt
+	}
+	return nil
 }
 
 // One assignment of a job to a worker.
@@ -1431,7 +1439,7 @@ type GetClusterHealthResponse struct {
 	LeaderAddress string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"` // The leader's gRPC address
 	IsLeader      bool                   `protobuf:"varint,3,opt,name=is_leader,json=isLeader,proto3" json:"is_leader,omitempty"`               // Whether the master that answers is the leader
 	WorkerCount   int32                  `protobuf:"varint,4,opt,name=worker_count,json=workerCount,proto3" json:"worker_count,omitempty"`
-	PendingJobs   int32                  `protobuf:"varint,5,opt,name=pending_jobs,json=pendingJobs,proto3" json:"pending_jobs,omitempty"`
+	PendingJobs   int32                  `protobuf:"varint,5,opt,name=pending_jobs,json=pendingJobs,proto3" json:"pending_jobs,omitempty"` // Including those waiting for a retry
 	AssignedJobs  int32                  `protobuf:"varint,6,opt,name=assigned_jobs,json=assignedJobs,proto3" json:"assigned_jobs,omitempty"`
 	DlqJobs       int32                  `protobuf:"varint,7,opt,name=dlq_jobs,json=dlqJobs,proto3" json:"dlq_jobs,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1700,7 +1708,7 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\")\n" +
 	"\x10CancelJobRequest\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"\x13\n" +
-	"\x11CancelJobResponse\"\xbf\x03\n" +
+	"\x11CancelJobResponse\"\xf2\x03\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x12\n" +
@@ -1717,7 +1725,8 @@ const file_api_proto_scheduler_proto_rawDesc = "" +
 	" \x01(\x05R\x0efailedAttempts\x12!\n" +
 	"\fmax_attempts\x18\v \x01(\x05R\vmaxAttempts\x12#\n" +
 	"\rerror_message\x18\f \x01(\tR\ferrorMessage\x12\x18\n" +
-	"\aattempt\x18\r \x01(\x03R\aattempt\"=\n" +
+	"\aattempt\x18\r \x01(\x03R\aattempt\x121\n" +
+	"\x06due_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x05dueAt\"=\n" +
 	"\n" +
 	"JobAttempt\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x18\n" +
@@ -1865,42 +1874,43 @@ var file_api_proto_scheduler_proto_depIdxs = []int32{
 	29, // 2: proto.Job.created_at:type_name -> google.protobuf.Timestamp
 	29, // 3: proto.Job.completed_at:type_name -> google.protobuf.Timestamp
 	10, // 4: proto.Job.result:type_name -> proto.JobResult
-	17, // 5: proto.HeartbeatRequest.stats:type_name -> proto.WorkerStats
-	9,  // 6: proto.HeartbeatRequest.held:type_name -> proto.JobAttempt
-	9,  // 7: proto.HeartbeatResponse.ended:type_name -> proto.JobAttempt
-	10, // 8: proto.ReportResultRequest.result:type_name -> proto.JobResult
-	8,  // 9: proto.ListDLQResponse.jobs:type_name -> proto.Job
-	28, // 10: proto.ListWorkersResponse.workers:type_name -> proto.WorkerInfo
-	29, // 11: proto.WorkerInfo.last_heartbeat:type_name -> google.protobuf.Timestamp
-	0,  // 12: proto.MasterService.SubmitJob:input_type -> proto.SubmitJobRequest
-	2,  // 13: proto.MasterService.GetJobStatus:input_type -> proto.GetJobStatusRequest
-	4,  // 14: proto.MasterService.ListJobs:input_type -> proto.ListJobsRequest
-	6,  // 15: proto.MasterService.CancelJob:input_type -> proto.CancelJobRequest
-	20, // 16: proto.MasterService.ListDLQ:input_type -> proto.ListDLQRequest
-	22, // 17: proto.MasterService.RetryFromDLQ:input_type -> proto.RetryFromDLQRequest
-	24, // 18: proto.MasterService.GetClusterHealth:input_type -> proto.GetClusterHealthRequest
-	26, // 19: proto.MasterService.ListWorkers:input_type -> proto.ListWorkersRequest
-	11, // 20: proto.MasterService.JoinCluster:input_type -> proto.JoinClusterRequest
-	13, // 21: proto.MasterService.RegisterWorker:input_type -> proto.RegisterWorkerRequest
-	15, // 22: proto.MasterService.Heartbeat:input_type -> proto.HeartbeatRequest
-	18, // 23: proto.MasterService.ReportResult:input_type -> proto.ReportResultRequest
-	1,  // 24: proto.MasterService.SubmitJob:output_type -> proto.SubmitJobResponse
-	3,  // 25: proto.MasterService.GetJobStatus:output_type -> proto.GetJobStatusResponse
-	5,  // 26: proto.MasterService.ListJobs:output_type -> proto.ListJobsResponse
-	7,  // 27: proto.MasterService.CancelJob:output_type -> proto.CancelJobResponse
-	21, // 28: proto.MasterService.ListDLQ:output_type -> proto.ListDLQResponse
-	23, // 29: proto.MasterService.RetryFromDLQ:output_type -> proto.RetryFromDLQResponse
-	25, // 30: proto.MasterService.GetClusterHealth:output_type -> proto.GetClusterHealthResponse
-	27, // 31: proto.MasterService.ListWorkers:output_type -> proto.ListWorkersResponse
-	12, // 32: proto.MasterService.JoinCluster:output_type -> proto.JoinClusterResponse
-	14, // 33: proto.MasterService.RegisterWorker:output_type -> proto.RegisterWorkerResponse
-	16, // 34: proto.MasterService.Heartbeat:output_type -> proto.HeartbeatResponse
-	19, // 35: proto.MasterService.ReportResult:output_type -> proto.ReportResultResponse
-	24, // [24:36] is the sub-list for method output_type
-	12, // [12:24] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	29, // 5: proto.Job.due_at:type_name -> google.protobuf.Timestamp
+	17, // 6: proto.HeartbeatRequest.stats:type_name -> proto.WorkerStats
+	9,  // 7: proto.HeartbeatRequest.held:type_name -> proto.JobAttempt
+	9,  // 8: proto.HeartbeatResponse.ended:type_name -> proto.JobAttempt
+	10, // 9: proto.ReportResultRequest.result:type_name -> proto.JobResult
+	8,  // 10: proto.ListDLQResponse.jobs:type_name -> proto.Job
+	28, // 11: proto.ListWorkersResponse.workers:type_name -> proto.WorkerInfo
+	29, // 12: proto.WorkerInfo.last_heartbeat:type_name -> google.protobuf.Timestamp
+	0,  // 13: proto.MasterService.SubmitJob:input_type -> proto.SubmitJobRequest
+	2,  // 14: proto.MasterService.GetJobStatus:input_type -> proto.GetJobStatusRequest
+	4,  // 15: proto.MasterService.ListJobs:input_type -> proto.ListJobsRequest
+	6,  // 16: proto.MasterService.CancelJob:input_type -> proto.CancelJobRequest
+	20, // 17: proto.MasterService.ListDLQ:input_type -> proto.ListDLQRequest
+	22, // 18: proto.MasterService.RetryFromDLQ:input_type -> proto.RetryFromDLQRequest
+	24, // 19: proto.MasterService.GetClusterHealth:input_type -> proto.GetClusterHealthRequest
+	26, // 20: proto.MasterService.ListWorkers:input_type -> proto.ListWorkersRequest
+	11, // 21: proto.MasterService.JoinCluster:input_type -> proto.JoinClusterRequest
+	13, // 22: proto.MasterService.RegisterWorker:input_type -> proto.RegisterWorkerRequest
+	15, // 23: proto.MasterService.Heartbeat:input_type -> proto.HeartbeatRequest
+	18, // 24: proto.MasterService.ReportResult:input_type -> proto.ReportResultRequest
+	1,  // 25: proto.MasterService.SubmitJob:output_type -> proto.SubmitJobResponse
+	3,  // 26: proto.MasterService.GetJobStatus:output_type -> proto.GetJobStatusResponse
+	5,  // 27: proto.MasterService.ListJobs:output_type -> proto.ListJobsResponse
+	7,  // 28: proto.MasterService.CancelJob:output_type -> proto.CancelJobResponse
+	21, // 29: proto.MasterService.ListDLQ:output_type -> proto.ListDLQResponse
+	23, // 30: proto.MasterService.RetryFromDLQ:output_type -> proto.RetryFromDLQResponse
+	25, // 31: proto.MasterService.GetClusterHealth:output_type -> proto.GetClusterHealthResponse
+	27, // 32: proto.MasterService.ListWorkers:output_type -> proto.ListWorkersResponse
+	12, // 33: proto.MasterService.JoinCluster:output_type -> proto.JoinClusterResponse
+	14, // 34: proto.MasterService.RegisterWorker:output_type -> proto.RegisterWorkerResponse
+	16, // 35: proto.MasterService.Heartbeat:output_type -> proto.HeartbeatResponse
+	19, // 36: proto.MasterService.ReportResult:output_type -> proto.ReportResultResponse
+	25, // [25:37] is the sub-list for method output_type
+	13, // [13:25] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_scheduler_proto_init() }

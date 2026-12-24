@@ -85,6 +85,7 @@ type failJobPayload struct {
 	WorkerID string    `json:"worker_id"`
 	Error    string    `json:"error"`
 	At       time.Time `json:"at"`
+	DueAt    time.Time `json:"due_at"`
 }
 
 type cancelJobPayload struct {
@@ -93,7 +94,8 @@ type cancelJobPayload struct {
 }
 
 type retryFromDLQPayload struct {
-	JobID string `json:"job_id"`
+	JobID string    `json:"job_id"`
+	At    time.Time `json:"at"`
 }
 
 type deleteOldJobsPayload struct {
@@ -278,11 +280,11 @@ func (f *FSM) applyFailJob(payload json.RawMessage) any {
 		return fmt.Errorf("FailJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
 	}
 
-	return f.failJob(j, p.Error, p.At)
+	return f.failJob(j, p.Error, p.At, p.DueAt)
 }
 
-func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
-	if err := j.Fail(errMsg, at); err != nil {
+func (f *FSM) failJob(j *job.Job, errMsg string, at, dueAt time.Time) error {
+	if err := j.Fail(errMsg, at, dueAt); err != nil {
 		return fmt.Errorf("failed to mark job %s as failed: %w", j.ID, err)
 	}
 
@@ -344,6 +346,7 @@ func (f *FSM) applyRetryFromDLQ(payload json.RawMessage) any {
 	j.ErrorMessage = ""
 	j.Result = nil
 	j.FailedAttempts = 0
+	j.DueAt = p.At
 
 	f.logger.Info("Job removed from DLQ and reset for retry",
 		zap.String("job_id", p.JobID))
@@ -385,7 +388,7 @@ func (f *FSM) applyRemoveWorker(payload json.RawMessage) any {
 		if j.AssignedTo != p.WorkerID || j.Status != job.StatusAssigned {
 			continue
 		}
-		if err := f.failJob(j, fmt.Sprintf("worker %s failed", p.WorkerID), p.At); err != nil {
+		if err := f.failJob(j, fmt.Sprintf("worker %s failed", p.WorkerID), p.At, p.At); err != nil {
 			return err
 		}
 	}

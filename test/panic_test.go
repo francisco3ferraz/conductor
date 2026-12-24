@@ -28,10 +28,10 @@ func TestSchedulerPanicFailover(t *testing.T) {
 	})
 }
 
-// panicOnJob goes after dequeue in the scheduling pass. It leaves a new job alone
+// panicOnJob goes after eachJob in the scheduling pass. It leaves a new job alone
 // for a moment, so that the leader answers its submission before crashing.
 const (
-	dequeue    = "j := queue.dequeue()\n"
+	eachJob    = "for _, j := range due {\n"
 	panicOnJob = `if time.Since(j.CreatedAt) < 500*time.Millisecond {
 	break
 }
@@ -53,11 +53,11 @@ func buildPanickingMaster(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(source), dequeue) {
-		t.Fatalf("scheduler.go does not contain %q", dequeue)
+	if !strings.Contains(string(source), eachJob) {
+		t.Fatalf("scheduler.go does not contain %q", eachJob)
 	}
 	changed := filepath.Join(dir, "scheduler.go")
-	if err := os.WriteFile(changed, []byte(strings.Replace(string(source), dequeue, dequeue+panicOnJob, 1)), 0o600); err != nil {
+	if err := os.WriteFile(changed, []byte(strings.Replace(string(source), eachJob, eachJob+panicOnJob, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{original: changed}})

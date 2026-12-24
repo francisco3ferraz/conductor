@@ -26,16 +26,13 @@ func (w *Server) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*p
 	w.logger.Info("Received job assignment",
 		zap.String("job_id", req.Job.Id),
 		zap.Int64("attempt", req.Job.Attempt),
-		zap.Int32("priority", req.Job.Priority),
 	)
 
 	j := &job.Job{
-		ID:        req.Job.Id,
-		URL:       req.Job.Url,
-		Body:      req.Job.Body,
-		Priority:  int(req.Job.Priority),
-		CreatedAt: req.Job.CreatedAt.AsTime(),
-		Attempt:   req.Job.Attempt,
+		ID:      req.Job.Id,
+		URL:     req.Job.Url,
+		Body:    req.Job.Body,
+		Attempt: req.Job.Attempt,
 	}
 	if err := w.jobQueue.Enqueue(j); err != nil {
 		return &proto.AssignJobResponse{Accepted: false, Message: err.Error()}, nil
