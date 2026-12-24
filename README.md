@@ -120,7 +120,7 @@ The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to star
 - Webhooks can arrive twice and in any order.
 - The cluster survives the loss of one master out of three. With two down it accepts and sends nothing new until one is back, and nothing in Conductor restarts a node.
 - The demo kills processes on one machine. It does not test lost disks or network partitions.
-- Every master keeps every job in memory, so 10,000 pending webhooks at the 256 KB limit take about 2.5 GB on each. Completed and cancelled jobs are deleted after 24 h, dead-lettered ones never.
+- Every master keeps every job in memory, so 10,000 pending webhooks at the 256 KB limit take about 2.5 GB on each. Completed and cancelled jobs lose their body at once and are deleted after 24 h. Dead-lettered ones keep it and are never deleted.
 - With 10,000 jobs pending, waiting retries included, or with no worker registered, submissions are refused. So are those for a receiver that has 2,500 pending, which keeps one that is down from blocking the others.
 - One leader assigns all jobs one at a time, with several Raft writes for each, so throughput is limited.
 - A worker that hangs instead of dying can hold up all assignments until the leader gives up on one push: 5 s in development, 10 s in production.

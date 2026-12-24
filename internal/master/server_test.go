@@ -498,20 +498,27 @@ func TestOnlyGetJobStatusReturnsTheBodyAndResult(t *testing.T) {
 	s, _ := newLeaderMaster(t)
 	id := assignJob(t, s)
 	c := newWorkerClient(t, serve(t, s))
+	get := func() (got, listed *proto.Job) {
+		resp, err := s.GetJobStatus(context.Background(), &proto.GetJobStatusRequest{JobId: id})
+		require.NoError(t, err)
+		list, err := s.ListJobs(context.Background(), &proto.ListJobsRequest{})
+		require.NoError(t, err)
+		require.Len(t, list.Jobs, 1)
+		return resp.Job, list.Jobs[0]
+	}
+
+	got, listed := get()
+	assert.Equal(t, "https://receiver.test/hook", got.Url)
+	assert.Equal(t, "{}", string(got.Body))
+	assert.Equal(t, "https://receiver.test/hook", listed.Url)
+	assert.Empty(t, listed.Body)
+
 	require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, &job.Result{Success: true, StatusCode: 202, DurationMs: 35}))
 
-	resp, err := s.GetJobStatus(context.Background(), &proto.GetJobStatusRequest{JobId: id})
-	require.NoError(t, err)
-	assert.Equal(t, "https://receiver.test/hook", resp.Job.Url)
-	assert.Equal(t, "{}", string(resp.Job.Body))
-	assert.True(t, protobuf.Equal(&proto.JobResult{Success: true, StatusCode: 202, DurationMs: 35}, resp.Job.Result), "got %v", resp.Job.Result)
-
-	list, err := s.ListJobs(context.Background(), &proto.ListJobsRequest{})
-	require.NoError(t, err)
-	require.Len(t, list.Jobs, 1)
-	assert.Equal(t, "https://receiver.test/hook", list.Jobs[0].Url)
-	assert.Empty(t, list.Jobs[0].Body)
-	assert.Nil(t, list.Jobs[0].Result)
+	got, listed = get()
+	assert.Empty(t, got.Body, "dropped on completion")
+	assert.True(t, protobuf.Equal(&proto.JobResult{Success: true, StatusCode: 202, DurationMs: 35}, got.Result), "got %v", got.Result)
+	assert.Nil(t, listed.Result)
 }
 
 func TestSubmitAndRetryWakeTheScheduler(t *testing.T) {
