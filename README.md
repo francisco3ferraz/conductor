@@ -97,7 +97,7 @@ webhook:
 | Master | `NODE_ID`, `ADVERTISE_HOST` (where other nodes reach it), and `JOIN_ADDR` (the leader's gRPC address, port 9000 by default) or, on the first master of a new cluster, `BOOTSTRAP=true` |
 | Worker | `WORKER_ID`, `WORKER_ADVERTISE_HOST`, `MASTER_ADDRS` (every master, comma-separated) and the `secret_env` of every receiver |
 
-Certificates are read from `/etc/conductor/certs`. Every node's gRPC certificate must be valid for `SECURITY_TLS_SERVER_NAME`, and a master's Raft certificate for its `ADVERTISE_HOST`.
+Certificates are read from `/etc/conductor/certs`. Every node's gRPC certificate must be valid for `SECURITY_TLS_SERVER_NAME`, and a master's Raft certificate for its `ADVERTISE_HOST`. The Raft port accepts any certificate from the CA in `SECURITY_RAFT_TLS_CA_FILE`, so give clients theirs from another one.
 
 Clients of a production cluster need a token, which `go run ./cmd/gentoken` prints when run with the masters' environment and config. Masters serve `/health` and `/ready` on port 8080 and Prometheus metrics on port 9090. Workers serve `/health` and `/ready` on port 8081. A node does not start if one of its ports is taken; `HTTP_PORT`, `METRICS_PORT` and `WORKER_HTTP_PORT` choose others.
 

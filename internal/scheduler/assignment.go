@@ -19,6 +19,10 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *co
 
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
+	ctx, err = s.auth.WithNodeToken(ctx, s.raftNode.NodeID())
+	if err != nil {
+		return err
+	}
 
 	resp, err := client.AssignJob(ctx, &proto.AssignJobRequest{Job: &proto.Job{
 		Id:      j.ID,
@@ -51,6 +55,10 @@ func (s *Scheduler) CancelJobOnWorker(parentCtx context.Context, id job.AttemptI
 
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
+	ctx, err = s.auth.WithNodeToken(ctx, s.raftNode.NodeID())
+	if err != nil {
+		return err
+	}
 
 	resp, err := client.CancelJob(ctx, &proto.WorkerCancelJobRequest{
 		JobId:   id.JobID,

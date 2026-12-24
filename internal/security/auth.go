@@ -1,5 +1,5 @@
 // Package security loads TLS certificates, and issues and checks the tokens that
-// callers of a master present.
+// callers of a node present.
 package security
 
 import (
@@ -17,8 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// AuthManager issues and checks the JWTs that clients and workers present to
-// the masters.
+// AuthManager issues and checks the JWTs that clients and nodes present.
 type AuthManager struct {
 	config *JWTConfig
 	logger *zap.Logger
@@ -49,7 +48,9 @@ func requiredRole(method string) Role {
 	case proto.MasterService_JoinCluster_FullMethodName,
 		proto.MasterService_RegisterWorker_FullMethodName,
 		proto.MasterService_Heartbeat_FullMethodName,
-		proto.MasterService_ReportResult_FullMethodName:
+		proto.MasterService_ReportResult_FullMethodName,
+		proto.WorkerService_AssignJob_FullMethodName,
+		proto.WorkerService_CancelJob_FullMethodName:
 		return RoleNode
 	default:
 		return RoleClient
@@ -82,6 +83,15 @@ func (am *AuthManager) GenerateToken(userID string, role Role, expiry time.Durat
 // NodeToken signs a token for one call from a master or worker.
 func (am *AuthManager) NodeToken(nodeID string) (string, error) {
 	return am.GenerateToken(nodeID, RoleNode, 5*time.Minute)
+}
+
+// WithNodeToken returns a context for one gRPC call that carries a node token.
+func (am *AuthManager) WithNodeToken(ctx context.Context, nodeID string) (context.Context, error) {
+	token, err := am.NodeToken(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), nil
 }
 
 func (am *AuthManager) ValidateToken(tokenString string) (*Claims, error) {

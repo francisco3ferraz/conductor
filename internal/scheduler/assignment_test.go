@@ -175,7 +175,7 @@ func serveWorker(t *testing.T, w proto.WorkerServiceServer) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(grpc.UnaryInterceptor(testAuth.AuthInterceptor()))
 	proto.RegisterWorkerServiceServer(srv, w)
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
