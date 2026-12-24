@@ -106,6 +106,19 @@ Clients of a production cluster need a token, which `go run ./cmd/gentoken` prin
 - `make test` runs everything with the race detector, `make test-short` leaves out the end-to-end tests, and `make check` runs gofmt, go vet and staticcheck. CI runs `check`, `test-short` and `test-e2e`.
 - The end-to-end tests in [`test/`](test) run the real binaries as separate processes. They kill the leader, a worker, and every master at once; suspend a worker; stop one in the middle of a request; make every scheduler panic on one job; and check mTLS and retries.
 
+## Load test
+
+`make load-test` needs [k6](https://k6.io). For each rate it starts a new cluster of 3 masters and 2 workers, submits small webhooks at that rate for 30 s whether or not Conductor keeps up, and times them until the leader accepts them and until they reach a receiver that answers at once. It fails if an accepted webhook does not arrive. With everything on one laptop (Ryzen 5 5600H, NVMe disk, ext4, plugged in, `balanced` power profile):
+
+| Sent per second | Refused | Accepted in, p50 / p99 | Delivered per second | Delivered in, p50 / p99 |
+| --- | --- | --- | --- | --- |
+| 100 | 0 | 3 / 8 ms | 100 | 7 / 13 ms |
+| 200 | 0 | 8 / 14 ms | 185 | 1.4 / 2.9 s |
+| 400 | 4,768 of 12,001 | 7 / 20 ms | 173 | 12.5 / 14.5 s |
+| 800 | 16,770 of 24,001 | 1 / 46 ms | 169 | 13.9 / 15.5 s |
+
+The limit is about 180 deliveries per second. Beyond it webhooks wait in the queue, and once 2,500 do, new ones are refused. The cause is the disk: the leader assigns one job at a time, and waits until Raft has stored each assignment before it starts the next. With the masters' data in memory instead, the same cluster delivered 400 per second in 3 ms (p50) for 10 s.
+
 ## Design decisions
 
 The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to start with:
@@ -122,7 +135,7 @@ The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to star
 - The demo kills processes on one machine. It does not test lost disks or network partitions.
 - Every master keeps every job in memory, so 10,000 pending webhooks at the 256 KB limit take about 2.5 GB on each. Completed and cancelled jobs lose their body at once and are deleted after 24 h. Dead-lettered ones keep it and are never deleted.
 - With 10,000 jobs pending, waiting retries included, or with no worker registered, submissions are refused. So are those for a receiver that has 2,500 pending, which keeps one that is down from blocking the others.
-- One leader assigns all jobs one at a time, with several Raft writes for each, so throughput is limited.
+- One leader assigns all jobs one at a time, and waits for a Raft write for each, which limited the [load test](#load-test) to about 180 per second.
 - A worker that hangs instead of dying can hold up all assignments until the leader gives up on one push: 5 s in development, 10 s in production.
 - Low-priority webhooks can wait forever while higher-priority ones fill the workers.
 - All nodes share one JWT secret, so any of them can act as any other. A client can read and cancel every job.
@@ -137,5 +150,5 @@ The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to star
 | `internal/master`, `internal/worker` | The gRPC servers of the two kinds of node, and the code that signs and sends webhooks |
 | `internal/` (rest) | Job states, configuration, TLS and tokens, metrics, connection pool and the Go client |
 | `api/proto` | The gRPC API |
-| `config/`, `scripts/` | The two profiles, and the demo and local cluster scripts |
+| `config/`, `scripts/` | The two profiles, and the demo, load test and local cluster scripts |
 | `test/`, `docs/adr/` | End-to-end tests and design decisions |
