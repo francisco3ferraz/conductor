@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -180,6 +181,25 @@ func serveWorker(t *testing.T, w proto.WorkerServiceServer) string {
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
 	return l.Addr().String()
+}
+
+func TestJobsAreAssignedInGroupsOfSixteen(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t) // with one job assigned already
+	s.loads["worker-1"] = workerLoad{activeJobs: 10}
+	var assignedAtPush []int
+	w := &slowNetwork{Server: &worker.Server{}, carry: func(context.Context, func() (*proto.AssignJobResponse, error)) (*proto.AssignJobResponse, error) {
+		_, assigned, _ := fsm.JobCounts()
+		assignedAtPush = append(assignedAtPush, assigned-1)
+		return &proto.AssignJobResponse{Accepted: true}, nil
+	}}
+	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, w), 20))
+	for range 17 {
+		require.NoError(t, s.applier.SubmitJob(newJob(5)))
+	}
+
+	s.schedulePendingJobs(t.Context())
+
+	assert.Equal(t, append(slices.Repeat([]int{16}, 16), 17), assignedAtPush)
 }
 
 func TestPushCarriesWhatTheWorkerNeeds(t *testing.T) {

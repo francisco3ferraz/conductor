@@ -76,6 +76,12 @@ func (s *Scheduler) markPushFailed(workerID string) {
 	s.loads[workerID] = load
 }
 
+func (s *Scheduler) pushFailed(workerID string) bool {
+	s.loadsMu.Lock()
+	defer s.loadsMu.Unlock()
+	return s.loads[workerID].pushFailed
+}
+
 // RecordWorkerHeartbeat returns the held attempts that are over.
 func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held []*proto.JobAttempt) (ended []*proto.JobAttempt) {
 	if !s.leading() {

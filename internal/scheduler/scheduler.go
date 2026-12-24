@@ -196,16 +196,48 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 
 	s.logger.Debug("Scheduling due jobs", zap.Int("count", len(due)))
 
-	for _, j := range due {
-		if !s.scheduleJob(ctx, j) {
-			break
+	for len(due) > 0 {
+		n := min(len(due), maxGroup)
+		var g group
+		for _, j := range due[:n] {
+			if !s.assignJob(j, &g) {
+				n = len(due) // no worker is left for the others either
+				break
+			}
 		}
+		g.writes.Wait()
+
+		var again []*job.Job
+		for _, a := range g.assignments {
+			if !s.pushJob(ctx, a) {
+				again = append(again, a.job)
+			}
+		}
+		due = slices.Concat(again, due[n:])
 	}
 }
 
-// scheduleJob assigns a job to a worker and pushes it there. It returns false if
-// no worker can take a job.
-func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job) bool {
+// maxGroup limits how many jobs lose an attempt if the leader dies between
+// assigning a group and pushing it.
+const maxGroup = 16
+
+// group is jobs assigned at the same time, because Raft stores what it gets
+// together in one disk write.
+type group struct {
+	assignments []*assignment
+	writes      sync.WaitGroup // done once every assignment has its job or err
+}
+
+type assignment struct {
+	job    *job.Job
+	worker *consensus.WorkerInfo
+	start  time.Time
+	err    error // from Raft
+}
+
+// assignJob picks a worker for a job and starts to record that in Raft. It
+// returns false if no worker can take a job.
+func (s *Scheduler) assignJob(j *job.Job, g *group) bool {
 	defer s.setAsideOnPanic(j.ID)
 
 	start := time.Now()
@@ -214,21 +246,45 @@ func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job) bool {
 		s.logger.Debug("No available workers")
 		return false
 	}
+	s.addLoad(worker.ID, 1) // now, so that the next job of the group sees it
 
-	assigned, err := s.applier.AssignJob(j.ID, worker.ID)
-	if err != nil {
+	a := &assignment{job: j, worker: worker, start: start}
+	g.assignments = append(g.assignments, a)
+	g.writes.Go(func() {
+		defer s.setAsideOnPanic(j.ID)
+		assigned, err := s.applier.AssignJob(j.ID, worker.ID)
+		if err != nil {
+			a.err = err
+			return
+		}
+		a.job = assigned
+	})
+	return true
+}
+
+// pushJob sends an assigned job to its worker. It returns false if it took the
+// job back unsent, because the worker failed an earlier push.
+func (s *Scheduler) pushJob(ctx context.Context, a *assignment) bool {
+	j, worker := a.job, a.worker
+	defer s.setAsideOnPanic(j.ID)
+
+	if a.err != nil {
+		s.addLoad(worker.ID, -1)
 		s.logger.Error("Failed to assign job in Raft",
 			zap.String("job_id", j.ID),
 			zap.String("worker_id", worker.ID),
-			zap.Error(err),
+			zap.Error(a.err),
 		)
 		s.metrics.SchedulingAttempts.WithLabelValues("raft_error").Inc()
 		return true
 	}
 
-	// Before the push, because the result can arrive before the push returns.
-	s.addLoad(worker.ID, 1)
-	if err := s.sendJobToWorker(ctx, assigned, worker); err != nil {
+	if s.pushFailed(worker.ID) {
+		s.addLoad(worker.ID, -1)
+		return !s.takeBack(j)
+	}
+
+	if err := s.sendJobToWorker(ctx, j, worker); err != nil {
 		s.addLoad(worker.ID, -1)
 		s.markPushFailed(worker.ID)
 		s.logger.Error("Failed to send job to worker",
@@ -239,21 +295,14 @@ func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job) bool {
 
 		s.metrics.SchedulingAttempts.WithLabelValues("send_error").Inc()
 
-		err := s.applier.UnassignJob(assigned.AttemptID())
-		switch {
-		case err == nil:
-			s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
+		if s.takeBack(j) {
 			s.Wake() // another worker may take it
-		case errors.Is(err, consensus.ErrRejected):
-			s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
-		default:
-			s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
 		}
 		return true
 	}
 
 	s.metrics.SchedulingAttempts.WithLabelValues("success").Inc()
-	s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
+	s.metrics.SchedulingLatency.Observe(time.Since(a.start).Seconds())
 
 	s.logger.Info("Job assigned to worker",
 		zap.String("job_id", j.ID),
@@ -261,12 +310,26 @@ func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job) bool {
 		zap.Int("priority", j.Priority),
 	)
 
-	if s.attemptEnded(assigned.AttemptID()) {
-		if err := s.CancelJobOnWorker(ctx, assigned.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
+	if s.attemptEnded(j.AttemptID()) {
+		if err := s.CancelJobOnWorker(ctx, j.AttemptID(), worker.ID, "ended before it was pushed"); err != nil {
 			s.logger.Warn("Failed to stop job that ended before it was pushed", zap.String("job_id", j.ID), zap.Error(err))
 		}
 	}
 	return true
+}
+
+// takeBack makes an assigned job pending again. It returns false if it could not.
+func (s *Scheduler) takeBack(j *job.Job) bool {
+	err := s.applier.UnassignJob(j.AttemptID())
+	switch {
+	case err == nil:
+		s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
+	case errors.Is(err, consensus.ErrRejected):
+		s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
+	default:
+		s.logger.Error("Failed to roll back job assignment", zap.String("job_id", j.ID), zap.Error(err))
+	}
+	return err == nil
 }
 
 // setAsideOnPanic is deferred while a job is handled. It dead-letters a job that
