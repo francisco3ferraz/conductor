@@ -6,9 +6,9 @@ A webhook delivery service in Go. You submit a URL and a JSON body, and Conducto
 - **Receivers.** Masters accept webhooks only for the hosts listed in `webhook.receivers`, with a JSON body of at most 256 KB, and refuse any other at submission. Each request is signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) specifies, with that receiver's own secret, and carries the job ID as `webhook-id`. The ID is the same in every attempt, so a receiver can drop duplicates.
 - **Leader failover.** Masters replicate jobs and workers through hashicorp/raft: the log is kept in BoltDB, and the state machine is in memory with snapshots on disk. Any master accepts a client's job request (submit, status, list, cancel and the dead-letter calls) and forwards it to the leader, so reads are never stale; with no leader the call fails as `Unavailable`. A new leader catches up on the log, takes over the replicated worker list, and announces its gRPC address, so followers and workers find it.
 - **Worker failover.** Workers send a heartbeat every 3 s. The leader drops a worker it hasn't heard from in 10 s and gives its jobs to other workers, which costs each job one attempt.
-- **A job lifecycle that holds under failure.** A job moves from pending to assigned, then running, then completed, failed or cancelled. A cancelled or completed job is never reopened, and a failed one only on request. Each assignment gets a new attempt number, and the state machine refuses a result from any attempt but the current one. A worker never runs two attempts of a job at once, and the reply to its heartbeat names the attempts that are over, which it stops. A job may fail `scheduler.max_attempts` times in all (3 by default, 5 in production) unless its submission sets another number, then it moves to a dead-letter queue (the `ListDLQ` and `RetryFromDLQ` RPCs, which the CLI does not offer). If a job has a timeout, an attempt that overruns it is stopped and counts as failed.
-- **Scheduling.** Every 2 s the leader assigns the pending jobs, highest priority first, to the least-loaded worker by default (`round-robin` is the alternative). A worker's load counts the jobs it holds.
-- **Security.** With TLS on, as it is by default in staging and production, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile. A client token, which `gentoken` prints, cannot join a master, register a worker or report a result: those calls need a node token, which each node signs for itself, a new one for every call. Every profile refuses to start without `JWT_SECRET_KEY`.
+- **A job lifecycle that holds under failure.** A job moves from pending to assigned, then to completed, failed or cancelled. A cancelled or completed job is never reopened, and a failed one only on request. Each assignment gets a new attempt number, and the state machine refuses a result from any attempt but the current one. A worker never runs two attempts of a job at once, and the reply to its heartbeat names the attempts that are over, which it stops. A job may fail `scheduler.max_attempts` times in all (3 by default, 5 in production) unless its submission sets another number, then it moves to a dead-letter queue (the `ListDLQ` and `RetryFromDLQ` RPCs, which the CLI does not offer).
+- **Scheduling.** Every 2 s the leader assigns the pending jobs, highest priority first and then oldest first, each to the worker that holds the fewest jobs.
+- **Security.** With TLS on, as it is by default in production, every gRPC and Raft link uses mTLS, verified against the cluster's CA. Master APIs require a JWT (HS256) except in the development profile. A client token, which `gentoken` prints, cannot join a master, register a worker or report a result: those calls need a node token, which each node signs for itself, a new one for every call. Every profile refuses to start without `JWT_SECRET_KEY`.
 - **Metrics.** Each master serves Prometheus metrics on `:9090/metrics`; workers have none. The job gauges read the replicated state, so every master reports the same ones. The counters and histograms start at zero in each process. The job ones count the log entries that process applied, so they can differ on a master that restarted, and the scheduling ones only move on the leader.
 
 ## Run it
@@ -44,7 +44,7 @@ JWT_SECRET_KEY=dev-secret make run-worker
 
 ## Configure it
 
-`CONDUCTOR_PROFILE` picks `development` (the default), `staging` or `production`. Environment variables override the profile's file (`config/dev.yaml`, `staging.yaml` or `prod.yaml`), which overrides the defaults in `internal/config/config.go`. The file is looked up from the working directory, so run the binaries from the repository root. A node refuses to start when the file or a setting it needs is missing.
+`CONDUCTOR_PROFILE` picks `development` (the default) or `production`. Environment variables override the profile's file (`config/dev.yaml` or `config/prod.yaml`), which overrides the defaults in `internal/config/config.go`. The file is looked up from the working directory, so run the binaries from the repository root. A node refuses to start when the file or a setting it needs is missing.
 
 The receivers can only be set in the file, the same on every node:
 
@@ -57,7 +57,7 @@ webhook:
 
 A secret is `whsec_` followed by 24 to 64 random bytes in base64; `echo whsec_$(openssl rand -base64 32)` makes one. The receiver needs it to check the signatures.
 
-To run across machines, set these on each node. The host names in `staging.yaml` and `prod.yaml` are placeholders.
+To run across machines, set these on each node. The host names in `prod.yaml` are placeholders.
 
 | Node | Variables |
 | --- | --- |
@@ -90,7 +90,7 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 - **Retries do not wait.** A failed attempt is retried at the next scheduling pass, up to 2 s later, so a receiver that is down for longer than a few seconds exhausts the attempts.
 - **One shared JWT secret.** Nodes sign their own tokens with it, so any node holding it can act as any user or node. A client may read and cancel every job, not only its own.
 - **The masters keep all job state in memory,** bodies included, so 10,000 pending webhooks of 256 KB take 2.5 GB on each. Completed and cancelled jobs are deleted after `scheduler.job_retention` (24 h by default), but dead-lettered jobs stay until someone retries them.
-- **Timeouts are approximate.** The clock starts when a heartbeat tells the leader that the job started, up to 3 s late, and is checked every 2 s.
+- **Low-priority webhooks can wait indefinitely** while enough higher-priority ones keep coming to fill the workers.
 - **Submissions need a worker.** With no worker registered, or with 10,000 jobs pending, the cluster refuses new jobs.
 
 ## Layout
@@ -101,7 +101,7 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 | `cmd/client`, `cmd/gentoken` | The CLI client, and a tool that prints a client token |
 | `cmd/receiver` | A receiver that prints the webhooks it gets, to try Conductor out with |
 | `internal/consensus` | Raft node, state machine, snapshots and the commands it applies |
-| `internal/scheduler` | Assignment loop, policies, job timeouts, worker health, leadership takeover |
+| `internal/scheduler` | Assignment loop, worker health, leadership takeover |
 | `internal/master` | The master's gRPC server, and forwarding to the leader |
 | `internal/worker` | The worker's gRPC server, job queue, the executor that signs and sends webhooks, and its client for the masters |
 | `internal/rpc` | Connection pool and interceptors that masters and workers share |
@@ -109,6 +109,6 @@ To run across machines, set these on each node. The host names in `staging.yaml`
 | `internal/security` | TLS certificates and JWT auth |
 | `internal/config`, `internal/metrics` | Settings with their defaults and validation, and the Prometheus metrics |
 | `api/proto`, `internal/client` | The gRPC API, and the Go client the CLI uses |
-| `config/` | The development, staging and production profiles |
+| `config/` | The development and production profiles |
 | `test/` | End-to-end tests |
 | `docs/adr/` | Design decisions and the reasons for them |
