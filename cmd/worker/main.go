@@ -62,20 +62,17 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	var tlsCreds credentials.TransportCredentials
 	serverOpts := []grpc.ServerOption{rpc.ServerInterceptors(logger)}
 	if cfg.Security.TLS.Enabled {
-		certManager := security.NewCertManager(cfg.Security.TLS, logger)
+		certManager := security.NewCertManager(cfg.Security.TLS)
 		var err error
-		if tlsCreds, err = certManager.LoadOrGenerateClientTLS(); err != nil {
+		if tlsCreds, err = certManager.LoadClientTLS(); err != nil {
 			return fmt.Errorf("failed to load TLS client credentials: %w", err)
 		}
-		serverCreds, err := certManager.LoadOrGenerateServerTLS()
+		serverCreds, err := certManager.LoadServerTLS()
 		if err != nil {
 			return fmt.Errorf("failed to load TLS server credentials: %w", err)
 		}
 		serverOpts = append(serverOpts, grpc.Creds(serverCreds))
-		logger.Info("TLS enabled for master connection",
-			zap.String("server_name", cfg.Security.TLS.ServerName),
-			zap.Bool("skip_verify", cfg.Security.TLS.SkipVerify),
-		)
+		logger.Info("TLS enabled for master connection", zap.String("server_name", cfg.Security.TLS.ServerName))
 	}
 
 	authManager := security.NewAuthManager(&security.JWTConfig{

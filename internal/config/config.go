@@ -16,7 +16,6 @@ type Profile string
 
 const (
 	ProfileDevelopment Profile = "development"
-	ProfileStaging     Profile = "staging"
 	ProfileProduction  Profile = "production"
 )
 
@@ -96,7 +95,6 @@ type WorkerConfig struct {
 }
 
 type SchedulerConfig struct {
-	SchedulingPolicy  string        `mapstructure:"scheduling_policy"`  // round-robin or least-loaded
 	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
 	MaxAttempts       int           `mapstructure:"max_attempts"`
 	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Submissions beyond this are refused; 0 = no limit
@@ -137,20 +135,17 @@ type SecurityConfig struct {
 }
 
 type TLSConfig struct {
-	Enabled      bool   `mapstructure:"enabled"`
-	CertFile     string `mapstructure:"cert_file"`
-	KeyFile      string `mapstructure:"key_file"`
-	CAFile       string `mapstructure:"ca_file"`
-	ServerName   string `mapstructure:"server_name"`
-	SkipVerify   bool   `mapstructure:"skip_verify"`
-	AutoGenerate bool   `mapstructure:"auto_generate"` // Write a self-signed certificate if the files are missing
+	Enabled    bool   `mapstructure:"enabled"`
+	CertFile   string `mapstructure:"cert_file"`
+	KeyFile    string `mapstructure:"key_file"`
+	CAFile     string `mapstructure:"ca_file"`
+	ServerName string `mapstructure:"server_name"`
 }
 
 type JWTConfig struct {
-	SecretKey  string `mapstructure:"secret_key"`
-	Issuer     string `mapstructure:"issuer"`
-	Audience   string `mapstructure:"audience"`
-	SkipExpiry bool   `mapstructure:"skip_expiry"`
+	SecretKey string `mapstructure:"secret_key"`
+	Issuer    string `mapstructure:"issuer"`
+	Audience  string `mapstructure:"audience"`
 }
 
 // Load reads the configuration of the profile named by CONDUCTOR_PROFILE.
@@ -170,16 +165,11 @@ func Load(configPath string) (*Config, error) {
 	case ProfileDevelopment:
 		profileFile = "./config/dev.yaml"
 		setDevDefaults(v)
-	case ProfileStaging:
-		profileFile = "./config/staging.yaml"
-		setDeployedDefaults(v)
-		setStagingDefaults(v)
 	case ProfileProduction:
 		profileFile = "./config/prod.yaml"
-		setDeployedDefaults(v)
 		setProdDefaults(v)
 	default:
-		return nil, fmt.Errorf("unknown CONDUCTOR_PROFILE %q: want development, staging or production", profile)
+		return nil, fmt.Errorf("unknown CONDUCTOR_PROFILE %q: want development or production", profile)
 	}
 	if configPath == "" {
 		configPath = profileFile
@@ -237,14 +227,13 @@ func bindEnvVars(v *viper.Viper) {
 
 	v.BindEnv("worker.worker_id", "WORKER_ID")
 	v.BindEnv("worker.advertise_host", "WORKER_ADVERTISE_HOST")
-	v.BindEnv("worker.master_addrs", "MASTER_ADDRS", "MASTER_ADDR") // comma-separated
+	v.BindEnv("worker.master_addrs", "MASTER_ADDRS") // comma-separated
 	v.BindEnv("worker.heartbeat_interval", "WORKER_HEARTBEAT_INTERVAL")
 	v.BindEnv("worker.heartbeat_timeout", "WORKER_HEARTBEAT_TIMEOUT")
 	v.BindEnv("worker.max_concurrent_jobs", "WORKER_MAX_CONCURRENT_JOBS")
 	v.BindEnv("worker.shutdown_delay", "WORKER_SHUTDOWN_DELAY")
 	v.BindEnv("worker.http_port", "WORKER_HTTP_PORT")
 
-	v.BindEnv("scheduler.scheduling_policy", "SCHEDULER_POLICY")
 	v.BindEnv("scheduler.assignment_timeout", "SCHEDULER_ASSIGNMENT_TIMEOUT")
 	v.BindEnv("scheduler.max_attempts", "SCHEDULER_MAX_ATTEMPTS")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
@@ -255,8 +244,6 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("metrics.port", "METRICS_PORT")
 
 	v.BindEnv("security.tls.enabled", "SECURITY_TLS_ENABLED")
-	v.BindEnv("security.tls.auto_generate", "SECURITY_TLS_AUTO_GENERATE")
-	v.BindEnv("security.tls.skip_verify", "SECURITY_TLS_SKIP_VERIFY")
 	v.BindEnv("security.tls.cert_file", "SECURITY_TLS_CERT_FILE")
 	v.BindEnv("security.tls.key_file", "SECURITY_TLS_KEY_FILE")
 	v.BindEnv("security.tls.ca_file", "SECURITY_TLS_CA_FILE")
@@ -265,11 +252,8 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("security.jwt.secret_key", "JWT_SECRET_KEY")
 	v.BindEnv("security.jwt.issuer", "JWT_ISSUER")
 	v.BindEnv("security.jwt.audience", "JWT_AUDIENCE")
-	v.BindEnv("security.jwt.skip_expiry", "JWT_SKIP_EXPIRY")
 
 	v.BindEnv("security.raft_tls.enabled", "SECURITY_RAFT_TLS_ENABLED")
-	v.BindEnv("security.raft_tls.auto_generate", "SECURITY_RAFT_TLS_AUTO_GENERATE")
-	v.BindEnv("security.raft_tls.skip_verify", "SECURITY_RAFT_TLS_SKIP_VERIFY")
 	v.BindEnv("security.raft_tls.cert_file", "SECURITY_RAFT_TLS_CERT_FILE")
 	v.BindEnv("security.raft_tls.key_file", "SECURITY_RAFT_TLS_KEY_FILE")
 	v.BindEnv("security.raft_tls.ca_file", "SECURITY_RAFT_TLS_CA_FILE")
@@ -286,7 +270,6 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("worker.shutdown_delay", "20s")
 	v.SetDefault("worker.http_port", 8081)
 
-	v.SetDefault("scheduler.scheduling_policy", "least-loaded")
 	v.SetDefault("scheduler.assignment_timeout", "5s")
 	v.SetDefault("scheduler.max_attempts", 3)
 	v.SetDefault("scheduler.max_pending_jobs", 10000)
@@ -317,19 +300,20 @@ func setDevDefaults(v *viper.Viper) {
 
 	v.SetDefault("log.level", "debug")
 
-	v.SetDefault("security.tls.skip_verify", true)
-	v.SetDefault("security.tls.auto_generate", true)
-	v.SetDefault("security.raft_tls.skip_verify", true)
 	v.SetDefault("security.jwt.issuer", "conductor-dev")
-	v.SetDefault("security.jwt.skip_expiry", true)
 }
 
-// setDeployedDefaults holds what staging and production share.
-func setDeployedDefaults(v *viper.Viper) {
+func setProdDefaults(v *viper.Viper) {
 	v.SetDefault("cluster.raft_dir", "/var/lib/conductor/raft")
 
 	v.SetDefault("raft.heartbeat_timeout", "1s")
+	v.SetDefault("raft.election_timeout", "5s")
+	v.SetDefault("raft.barrier_timeout", "10s")
 	v.SetDefault("raft.apply_timeout", "10s")
+	v.SetDefault("raft.snapshot_interval", "300s")
+	v.SetDefault("raft.snapshot_threshold", 16384)
+
+	v.SetDefault("log.level", "warn")
 
 	v.SetDefault("security.tls.enabled", true)
 	v.SetDefault("security.tls.cert_file", "/etc/conductor/certs/server.crt")
@@ -339,24 +323,6 @@ func setDeployedDefaults(v *viper.Viper) {
 	v.SetDefault("security.raft_tls.cert_file", "/etc/conductor/certs/raft.crt")
 	v.SetDefault("security.raft_tls.key_file", "/etc/conductor/certs/raft.key")
 	v.SetDefault("security.raft_tls.ca_file", "/etc/conductor/certs/ca.crt")
-}
-
-func setStagingDefaults(v *viper.Viper) {
-	v.SetDefault("raft.election_timeout", "3s")
-	v.SetDefault("raft.barrier_timeout", "7s")
-	v.SetDefault("raft.snapshot_interval", "120s")
-	v.SetDefault("raft.snapshot_threshold", 8192)
-
-	v.SetDefault("log.level", "info")
-}
-
-func setProdDefaults(v *viper.Viper) {
-	v.SetDefault("raft.election_timeout", "5s")
-	v.SetDefault("raft.barrier_timeout", "10s")
-	v.SetDefault("raft.snapshot_interval", "300s")
-	v.SetDefault("raft.snapshot_threshold", 16384)
-
-	v.SetDefault("log.level", "warn")
 }
 
 // ValidateMaster checks the settings only a master needs. Load cannot, because
@@ -422,10 +388,6 @@ func (c *Config) Validate() error {
 	if c.Scheduler.JobRetention <= 0 {
 		errors = append(errors, ValidationError{"scheduler.job_retention", "must be positive duration"})
 	}
-	validPolicies := map[string]bool{"round-robin": true, "least-loaded": true}
-	if !validPolicies[c.Scheduler.SchedulingPolicy] {
-		errors = append(errors, ValidationError{"scheduler.scheduling_policy", fmt.Sprintf("invalid policy '%s'", c.Scheduler.SchedulingPolicy)})
-	}
 
 	if c.Raft.HeartbeatTimeout <= 0 {
 		errors = append(errors, ValidationError{"raft.heartbeat_timeout", "must be positive duration"})
@@ -456,17 +418,6 @@ func (c *Config) Validate() error {
 		hosts[r.Host] = true
 	}
 
-	if c.Profile == ProfileProduction {
-		if c.Security.TLS.Enabled && c.Security.TLS.AutoGenerate {
-			errors = append(errors, ValidationError{"security.tls.auto_generate", "cannot be enabled in production"})
-		}
-		if c.Security.TLS.Enabled && c.Security.TLS.SkipVerify {
-			errors = append(errors, ValidationError{"security.tls.skip_verify", "cannot be enabled in production"})
-		}
-		if c.Security.JWT.SkipExpiry {
-			errors = append(errors, ValidationError{"security.jwt.skip_expiry", "cannot be enabled in production"})
-		}
-	}
 	if c.Security.JWT.SecretKey == "" {
 		errors = append(errors, ValidationError{"security.jwt.secret_key", "must be set via the JWT_SECRET_KEY environment variable"})
 	}

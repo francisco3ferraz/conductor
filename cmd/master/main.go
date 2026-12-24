@@ -66,7 +66,6 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		SecretKey:       cfg.Security.JWT.SecretKey,
 		Issuer:          cfg.Security.JWT.Issuer,
 		Audience:        cfg.Security.JWT.Audience,
-		SkipExpiry:      cfg.Security.JWT.SkipExpiry,
 		DevelopmentMode: cfg.Profile == config.ProfileDevelopment,
 	}, logger)
 	grpcOpts := []grpc.ServerOption{
@@ -78,12 +77,12 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	// forwarding to the leader, and pushing jobs to workers.
 	peerCreds := insecure.NewCredentials()
 	if cfg.Security.TLS.Enabled {
-		certManager := security.NewCertManager(cfg.Security.TLS, logger)
+		certManager := security.NewCertManager(cfg.Security.TLS)
 		var err error
-		if peerCreds, err = certManager.LoadOrGenerateClientTLS(); err != nil {
+		if peerCreds, err = certManager.LoadClientTLS(); err != nil {
 			return fmt.Errorf("failed to load TLS client credentials: %w", err)
 		}
-		serverCreds, err := certManager.LoadOrGenerateServerTLS()
+		serverCreds, err := certManager.LoadServerTLS()
 		if err != nil {
 			return fmt.Errorf("failed to load TLS server credentials: %w", err)
 		}
@@ -93,7 +92,7 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		logger.Warn("gRPC TLS DISABLED - NOT FOR PRODUCTION")
 	}
 
-	raftConfig, err := newRaftConfig(cfg, logger)
+	raftConfig, err := newRaftConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -199,11 +198,11 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	return nil
 }
 
-func newRaftConfig(cfg *config.Config, logger *zap.Logger) (*consensus.Config, error) {
+func newRaftConfig(cfg *config.Config) (*consensus.Config, error) {
 	var tlsConfig *tls.Config
 	if cfg.Security.RaftTLS.Enabled {
 		var err error
-		tlsConfig, err = security.NewCertManager(cfg.Security.RaftTLS, logger).LoadRaftTLSConfig()
+		tlsConfig, err = security.NewCertManager(cfg.Security.RaftTLS).LoadRaftTLSConfig()
 		if err != nil {
 			return nil, fmt.Errorf("failed to load Raft TLS config: %w", err)
 		}

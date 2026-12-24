@@ -22,7 +22,6 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Equal(t, "dev-node-1", cfg.Cluster.NodeID)
 	assert.Equal(t, "127.0.0.1:7000", cfg.Cluster.BindAddr)
 	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
-	assert.Equal(t, "least-loaded", cfg.Scheduler.SchedulingPolicy)
 }
 
 func TestLoadRequiresDevelopmentFile(t *testing.T) {
@@ -77,9 +76,8 @@ func TestValidation(t *testing.T) {
 			HeartbeatTimeout:  10 * time.Second,
 		},
 		Scheduler: SchedulerConfig{
-			SchedulingPolicy: "least-loaded",
-			MaxAttempts:      3,
-			JobRetention:     24 * time.Hour,
+			MaxAttempts:  3,
+			JobRetention: 24 * time.Hour,
 		},
 		Raft: RaftConfig{
 			HeartbeatTimeout: 1 * time.Second,
@@ -164,25 +162,23 @@ func TestWorkerAdvertiseHost(t *testing.T) {
 		require.NoError(t, cfg.ValidateWorker())
 		assert.Equal(t, "localhost", cfg.Worker.AdvertiseHost)
 	})
-	for _, profile := range []string{"staging", "production"} {
-		t.Run(profile+" requires it", func(t *testing.T) {
-			t.Setenv("CONDUCTOR_PROFILE", profile)
-			cfg, err := Load("")
-			require.NoError(t, err)
-			assert.EqualError(t, cfg.ValidateWorker(), fmt.Sprintf(refused, ""))
+	t.Run("production requires it", func(t *testing.T) {
+		t.Setenv("CONDUCTOR_PROFILE", "production")
+		cfg, err := Load("")
+		require.NoError(t, err)
+		assert.EqualError(t, cfg.ValidateWorker(), fmt.Sprintf(refused, ""))
 
-			t.Setenv("WORKER_ADVERTISE_HOST", "0.0.0.0")
-			cfg, err = Load("")
-			require.NoError(t, err)
-			assert.EqualError(t, cfg.ValidateWorker(), fmt.Sprintf(refused, "0.0.0.0"))
+		t.Setenv("WORKER_ADVERTISE_HOST", "0.0.0.0")
+		cfg, err = Load("")
+		require.NoError(t, err)
+		assert.EqualError(t, cfg.ValidateWorker(), fmt.Sprintf(refused, "0.0.0.0"))
 
-			t.Setenv("WORKER_ADVERTISE_HOST", "10.0.0.9")
-			cfg, err = Load("")
-			require.NoError(t, err)
-			require.NoError(t, cfg.ValidateWorker())
-			assert.Equal(t, "10.0.0.9", cfg.Worker.AdvertiseHost)
-		})
-	}
+		t.Setenv("WORKER_ADVERTISE_HOST", "10.0.0.9")
+		cfg, err = Load("")
+		require.NoError(t, err)
+		require.NoError(t, cfg.ValidateWorker())
+		assert.Equal(t, "10.0.0.9", cfg.Worker.AdvertiseHost)
+	})
 }
 
 func TestRaftConfigParsing(t *testing.T) {
@@ -209,32 +205,17 @@ func TestProductionApplyTimeout(t *testing.T) {
 	assert.Equal(t, 10*time.Second, cfg.Raft.ApplyTimeout)
 }
 
-// The IDs differ on every deployed node, so an unset one must stop the node
+// The IDs differ on every production node, so an unset one must stop the node
 // instead of falling back to an ID another node also has.
-func TestDeployedProfilesRequireNodeIDs(t *testing.T) {
+func TestProductionRequiresNodeIDs(t *testing.T) {
 	t.Chdir("../..")
-	t.Setenv("JWT_SECRET_KEY", "test-secret")
-	for _, profile := range []string{"staging", "production"} {
-		t.Run(profile, func(t *testing.T) {
-			t.Setenv("CONDUCTOR_PROFILE", profile)
-
-			cfg, err := Load("")
-			require.NoError(t, err)
-			assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
-			assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
-		})
-	}
-}
-
-func TestStagingJoinsAtTheMasterGRPCPort(t *testing.T) {
-	t.Chdir("../..")
-	t.Setenv("CONDUCTOR_PROFILE", "staging")
+	t.Setenv("CONDUCTOR_PROFILE", "production")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 
 	cfg, err := Load("")
 	require.NoError(t, err)
-	assert.Equal(t, 9000, cfg.GRPC.MasterPort)
-	assert.Equal(t, "staging-master-1.conductor.svc:9000", cfg.Cluster.JoinAddr)
+	assert.ErrorContains(t, cfg.ValidateMaster(), "cluster.node_id: required field is empty")
+	assert.ErrorContains(t, cfg.ValidateWorker(), "worker.worker_id: required field is empty")
 }
 
 func TestProductionJoinAddrFromEnv(t *testing.T) {
@@ -252,7 +233,7 @@ func TestLoadRejectsUnknownProfile(t *testing.T) {
 	t.Setenv("CONDUCTOR_PROFILE", "prod")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
 	_, err := Load("")
-	assert.EqualError(t, err, `unknown CONDUCTOR_PROFILE "prod": want development, staging or production`)
+	assert.EqualError(t, err, `unknown CONDUCTOR_PROFILE "prod": want development or production`)
 }
 
 func TestLoadRejectsUnknownLogLevel(t *testing.T) {
@@ -319,7 +300,7 @@ func TestRaftTimeoutsMustBePositive(t *testing.T) {
 // every profile refuses to start.
 func TestLoadRequiresJWTSecret(t *testing.T) {
 	t.Chdir("../..") // where ./config/<profile>.yaml lives
-	for _, profile := range []string{"development", "staging", "production"} {
+	for _, profile := range []string{"development", "production"} {
 		t.Run(profile, func(t *testing.T) {
 			t.Setenv("CONDUCTOR_PROFILE", profile)
 			t.Setenv("JWT_SECRET_KEY", "")
@@ -333,18 +314,9 @@ func TestMasterAddrsFromEnv(t *testing.T) {
 	t.Chdir("../..")
 	t.Setenv("CONDUCTOR_PROFILE", "development")
 	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	t.Setenv("MASTER_ADDRS", "m1:9000,m2:9000,m3:9000")
 
-	t.Run("MASTER_ADDRS lists every master", func(t *testing.T) {
-		t.Setenv("MASTER_ADDRS", "m1:9000,m2:9000,m3:9000")
-		cfg, err := Load("")
-		require.NoError(t, err)
-		assert.Equal(t, []string{"m1:9000", "m2:9000", "m3:9000"}, cfg.Worker.MasterAddrs)
-	})
-
-	t.Run("MASTER_ADDR still names a single master", func(t *testing.T) {
-		t.Setenv("MASTER_ADDR", "m1:9000")
-		cfg, err := Load("")
-		require.NoError(t, err)
-		assert.Equal(t, []string{"m1:9000"}, cfg.Worker.MasterAddrs)
-	})
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"m1:9000", "m2:9000", "m3:9000"}, cfg.Worker.MasterAddrs)
 }
