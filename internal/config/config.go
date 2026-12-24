@@ -95,12 +95,13 @@ type WorkerConfig struct {
 }
 
 type SchedulerConfig struct {
-	AssignmentTimeout time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
-	MaxAttempts       int           `mapstructure:"max_attempts"`
-	FirstRetryWait    time.Duration `mapstructure:"first_retry_wait"` // Doubles with each further failed attempt
-	MaxRetryWait      time.Duration `mapstructure:"max_retry_wait"`
-	MaxPendingJobs    int           `mapstructure:"max_pending_jobs"` // Submissions beyond this are refused; 0 = no limit
-	JobRetention      time.Duration `mapstructure:"job_retention"`    // How long completed and cancelled jobs are kept
+	AssignmentTimeout     time.Duration `mapstructure:"assignment_timeout"` // Bounds each push and cancel sent to a worker
+	MaxAttempts           int           `mapstructure:"max_attempts"`
+	FirstRetryWait        time.Duration `mapstructure:"first_retry_wait"` // Doubles with each further failed attempt
+	MaxRetryWait          time.Duration `mapstructure:"max_retry_wait"`
+	MaxPendingJobs        int           `mapstructure:"max_pending_jobs"`         // Submissions beyond this are refused; 0 = no limit
+	MaxPendingPerReceiver int           `mapstructure:"max_pending_per_receiver"` // The same, for each host in webhook.receivers
+	JobRetention          time.Duration `mapstructure:"job_retention"`            // How long completed and cancelled jobs are kept
 }
 
 type LogConfig struct {
@@ -241,6 +242,7 @@ func bindEnvVars(v *viper.Viper) {
 	v.BindEnv("scheduler.first_retry_wait", "SCHEDULER_FIRST_RETRY_WAIT")
 	v.BindEnv("scheduler.max_retry_wait", "SCHEDULER_MAX_RETRY_WAIT")
 	v.BindEnv("scheduler.max_pending_jobs", "SCHEDULER_MAX_PENDING_JOBS")
+	v.BindEnv("scheduler.max_pending_per_receiver", "SCHEDULER_MAX_PENDING_PER_RECEIVER")
 	v.BindEnv("scheduler.job_retention", "SCHEDULER_JOB_RETENTION")
 
 	v.BindEnv("log.level", "LOG_LEVEL")
@@ -279,6 +281,7 @@ func setCommonDefaults(v *viper.Viper) {
 	v.SetDefault("scheduler.first_retry_wait", "5s")
 	v.SetDefault("scheduler.max_retry_wait", "1h")
 	v.SetDefault("scheduler.max_pending_jobs", 10000)
+	v.SetDefault("scheduler.max_pending_per_receiver", 2500)
 	v.SetDefault("scheduler.job_retention", "24h")
 
 	v.SetDefault("metrics.port", 9090)

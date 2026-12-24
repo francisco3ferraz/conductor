@@ -37,7 +37,7 @@ type Scheduler interface {
 	RecordResult(id job.AttemptID, workerID string, result *job.Result) error
 	Wake()
 	WorkerCount() int
-	PendingJobCount() int
+	PendingJobCount(host string) (all, toHost int)
 }
 
 type Server struct {
@@ -75,16 +75,20 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		return forward(ctx, s, req, proto.MasterServiceClient.SubmitJob)
 	}
 
-	if err := s.checkWebhook(req.Url, req.Body); err != nil {
+	host, err := s.checkWebhook(req.Url, req.Body)
+	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	if s.scheduler.WorkerCount() == 0 {
 		return nil, status.Error(codes.Unavailable, "no workers available")
 	}
-	pending, limit := s.scheduler.PendingJobCount(), s.cfg.Scheduler.MaxPendingJobs
-	if limit > 0 && pending >= limit {
+	pending, toHost := s.scheduler.PendingJobCount(host)
+	if limit := s.cfg.Scheduler.MaxPendingJobs; limit > 0 && pending >= limit {
 		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit reached (%d/%d)", pending, limit)
+	}
+	if limit := s.cfg.Scheduler.MaxPendingPerReceiver; limit > 0 && toHost >= limit {
+		return nil, status.Errorf(codes.ResourceExhausted, "pending jobs limit for %s reached (%d/%d)", host, toHost, limit)
 	}
 
 	maxAttempts := int(req.MaxAttempts)
@@ -107,24 +111,25 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 	return &proto.SubmitJobResponse{JobId: j.ID}, nil
 }
 
-func (s *Server) checkWebhook(rawURL string, body []byte) error {
+// checkWebhook returns the receiver's host.
+func (s *Server) checkWebhook(rawURL string, body []byte) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("URL %q must start with http:// or https://", rawURL)
+		return "", fmt.Errorf("URL %q must start with http:// or https://", rawURL)
 	}
 	if !slices.ContainsFunc(s.cfg.Webhook.Receivers, func(r config.Receiver) bool { return r.Host == u.Host }) {
-		return fmt.Errorf("host %q is not in webhook.receivers", u.Host)
+		return "", fmt.Errorf("host %q is not in webhook.receivers", u.Host)
 	}
 	if len(body) > maxBodySize {
-		return fmt.Errorf("body is %d bytes, more than the %d allowed", len(body), maxBodySize)
+		return "", fmt.Errorf("body is %d bytes, more than the %d allowed", len(body), maxBodySize)
 	}
 	if !json.Valid(body) {
-		return errors.New("body is not valid JSON")
+		return "", errors.New("body is not valid JSON")
 	}
-	return nil
+	return u.Host, nil
 }
 
 // applyError gives a failed Raft command its gRPC code. A command Raft did not

@@ -194,6 +194,7 @@ type fakeScheduler struct {
 	Scheduler
 	applier                 *consensus.Applier
 	workers, pending, woken int
+	pendingTo               map[string]int // by host
 	onCancel                func(id job.AttemptID, workerID string) error
 }
 
@@ -207,7 +208,7 @@ func (f *fakeScheduler) RecordResult(id job.AttemptID, workerID string, result *
 func (f *fakeScheduler) Wake()                                    { f.woken++ }
 func (f *fakeScheduler) RegisterWorker(string, string, int) error { return nil }
 func (f *fakeScheduler) WorkerCount() int                         { return f.workers }
-func (f *fakeScheduler) PendingJobCount() int                     { return f.pending }
+func (f *fakeScheduler) PendingJobCount(host string) (int, int)   { return f.pending, f.pendingTo[host] }
 func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, workerID, _ string) error {
 	return f.onCancel(id, workerID)
 }
@@ -392,6 +393,22 @@ func TestErrorsCarryTheirGRPCCode(t *testing.T) {
 	assert.Equal(t, codes.ResourceExhausted, code(s.SubmitJob(ctx, submission())))
 	sched.pending, sched.workers = 0, 0
 	assert.Equal(t, codes.Unavailable, code(s.SubmitJob(ctx, submission())))
+}
+
+func TestReceiverWithTooManyPendingJobsDoesNotBlockOthers(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	s.cfg.Scheduler.MaxPendingJobs = 10
+	s.cfg.Scheduler.MaxPendingPerReceiver = 3
+	s.scheduler = &fakeScheduler{workers: 1, pending: 5, pendingTo: map[string]int{"receiver.test": 3, "receiver.test:8443": 2}}
+	submit := func(host string) error {
+		_, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Url: "https://" + host + "/hook", Body: []byte("{}")})
+		return err
+	}
+
+	err := submit("receiver.test")
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	assert.ErrorContains(t, err, "pending jobs limit for receiver.test reached (3/3)")
+	assert.NoError(t, submit("receiver.test:8443"))
 }
 
 // Raft failing to commit says nothing about the command, so the caller should

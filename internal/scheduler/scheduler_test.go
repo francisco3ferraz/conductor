@@ -44,6 +44,18 @@ func TestJobStaysPendingWhileEveryWorkerIsFull(t *testing.T) {
 	assert.Equal(t, int64(0), got.Attempt)
 }
 
+func TestPendingJobsAreCountedPerHost(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t) // with one assigned job for receiver.test
+	for _, url := range []string{"https://receiver.test/a", "http://receiver.test/b?c=d", "https://receiver.test:8443/a", "https://other.test/receiver.test"} {
+		require.NoError(t, s.applier.SubmitJob(job.New(url, []byte("{}"), 0, 3)))
+	}
+
+	all, toHost := s.PendingJobCount("receiver.test")
+
+	assert.Equal(t, 4, all)
+	assert.Equal(t, 2, toHost)
+}
+
 func TestOldJobsAreDeletedAfterTheRetentionTime(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 	require.NoError(t, s.applier.CompleteJob(job.AttemptID{JobID: id, Attempt: 1}, "worker-1", &job.Result{Success: true}))

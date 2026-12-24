@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -397,13 +398,17 @@ func (s *Scheduler) WorkerCount() int {
 	return len(s.fsm.ListWorkers())
 }
 
-func (s *Scheduler) PendingJobCount() int {
-	jobs := s.fsm.ListJobs()
-	count := 0
-	for _, j := range jobs {
-		if j.Status == job.StatusPending {
-			count++
+// PendingJobCount returns how many jobs are pending in all, and how many of them
+// are for host.
+func (s *Scheduler) PendingJobCount(host string) (all, toHost int) {
+	for _, j := range s.fsm.ListJobs() {
+		if j.Status != job.StatusPending {
+			continue
+		}
+		all++
+		if u, err := url.Parse(j.URL); err == nil && u.Host == host {
+			toHost++
 		}
 	}
-	return count
+	return all, toHost
 }
