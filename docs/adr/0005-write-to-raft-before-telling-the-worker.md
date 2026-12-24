@@ -1,6 +1,6 @@
 # Write to Raft before telling the worker
 
-The leader records an assignment, a cancel or a timeout in Raft before it calls the worker. If it dies in between, the next leader knows which worker may have the job. A worker told to stop reports a failure, which would retry the job if the cancel were not recorded yet.
+The leader records an assignment or a cancel in Raft before it calls the worker. If it dies in between, the next leader knows which worker may have the job. A worker told to stop reports a failure, which would retry the job if the cancel were not recorded yet.
 
 ## Consequences
 

@@ -28,7 +28,6 @@ type JWTConfig struct {
 	SecretKey       string
 	Issuer          string
 	Audience        string
-	SkipExpiry      bool
 	DevelopmentMode bool // Accept requests without a valid token of the right role
 }
 
@@ -93,7 +92,7 @@ func (am *AuthManager) ValidateToken(tokenString string) (*Claims, error) {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return []byte(am.config.SecretKey), nil
-	}, am.parserOptions()...)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse token: %w", err)
 	}
@@ -109,13 +108,6 @@ func (am *AuthManager) ValidateToken(tokenString string) (*Claims, error) {
 		return nil, fmt.Errorf("invalid audience")
 	}
 	return claims, nil
-}
-
-func (am *AuthManager) parserOptions() []jwt.ParserOption {
-	if am.config.SkipExpiry {
-		return []jwt.ParserOption{jwt.WithoutClaimsValidation()}
-	}
-	return nil
 }
 
 // AuthInterceptor rejects gRPC calls that do not carry a valid token with the

@@ -12,8 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // reportedJobs records which attempts delivered a result, meaning they executed.
@@ -43,7 +41,7 @@ func startServer(t *testing.T) (*Server, *JobQueue, *reportedJobs) {
 // it is cancelled.
 func assign(t *testing.T, s *Server, id string, attempt int64) {
 	t.Helper()
-	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: id, Attempt: attempt, Url: testURL, Status: "assigned"}})
+	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: id, Attempt: attempt, Url: testURL}})
 	require.NoError(t, err)
 	require.True(t, resp.Accepted)
 }
@@ -58,7 +56,7 @@ func cancelOn(t *testing.T, s *Server, id string, attempt int64) bool {
 func TestCancelledQueuedJobNeverRuns(t *testing.T) {
 	s, queue, reported := startServer(t)
 	assign(t, s, "running", 1)
-	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return running(queue) == 1 }, 5*time.Second, time.Millisecond)
 	assign(t, s, "queued", 1)
 
 	assert.True(t, cancelOn(t, s, "queued", 1))
@@ -77,7 +75,7 @@ func TestCancelledQueuedJobNeverRuns(t *testing.T) {
 func TestCancelStopsOnlyTheNamedAttempt(t *testing.T) {
 	s, queue, _ := startServer(t)
 	assign(t, s, "running", 2)
-	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return running(queue) == 1 }, 5*time.Second, time.Millisecond)
 	assign(t, s, "queued", 2)
 
 	assert.False(t, cancelOn(t, s, "running", 1))
@@ -98,18 +96,4 @@ func TestCancelIsNotLostWhileJobStarts(t *testing.T) {
 		require.True(t, cancelOn(t, s, id, 1), id)
 	}
 	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
-}
-
-func TestAssignJobRefusesWhatItCannotParse(t *testing.T) {
-	queue := NewJobQueue(NewExecutor(nil, zap.NewNop()), nil, 1, zap.NewNop()) // not started: jobs stay queued
-	s := NewServer(queue, zap.NewNop())
-
-	_, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: "bad", Url: testURL, Status: "paused"}})
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	assert.Empty(t, queue.Held())
-
-	resp, err := s.AssignJob(context.Background(), &proto.AssignJobRequest{Job: &proto.Job{Id: "good", Attempt: 1, Url: testURL, Status: "assigned"}})
-	require.NoError(t, err)
-	assert.True(t, resp.Accepted)
-	assert.Equal(t, []*proto.JobAttempt{{JobId: "good", Attempt: 1}}, queue.Held())
 }

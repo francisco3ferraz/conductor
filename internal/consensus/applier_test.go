@@ -46,7 +46,7 @@ func TestApplyReturnsStateMachineRejection(t *testing.T) {
 
 	require.NoError(t, apply.RegisterWorker(&WorkerInfo{ID: "worker-1"}))
 	require.NoError(t, apply.RegisterWorker(&WorkerInfo{ID: "worker-2"}))
-	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3)
 	require.NoError(t, apply.SubmitJob(j))
 	assigned, err := apply.AssignJob(j.ID, "worker-1")
 	require.NoError(t, err)

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Start a local cluster of 3 masters and 2 workers with the staging profile, and
-# a receiver to send webhooks to: mTLS on every gRPC and Raft link, verified
+# Start a local cluster of 3 masters and 2 workers with the production profile,
+# and a receiver to send webhooks to: mTLS on every gRPC and Raft link, verified
 # against a CA generated here, JWT auth on the masters and signed webhooks, both
 # with random secrets. Runs until Ctrl+C, then stops the processes it started.
 # Everything lives in .cluster/, where the nodes run with a config of their own.
@@ -60,9 +60,11 @@ for cmd in master worker client gentoken receiver; do
 done
 
 cd "$STATE"
-cat >config/staging.yaml <<EOF
+cat >config/prod.yaml <<EOF
 worker:
   max_concurrent_jobs: 20
+log:
+  level: info
 security:
   tls:
     server_name: localhost
@@ -87,7 +89,7 @@ bin/receiver >logs/receiver.log 2>&1 &
 PIDS+=($!)
 wait_ready receiver http://localhost:8000/
 
-export CONDUCTOR_PROFILE=staging
+export CONDUCTOR_PROFILE=production
 JWT_SECRET_KEY=$(openssl rand -hex 32)
 export JWT_SECRET_KEY
 export SECURITY_TLS_CA_FILE=certs/ca.crt SECURITY_RAFT_TLS_CA_FILE=certs/ca.crt

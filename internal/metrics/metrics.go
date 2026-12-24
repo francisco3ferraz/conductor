@@ -8,12 +8,11 @@ import (
 
 type Metrics struct {
 	JobsTotal    *prometheus.CounterVec
-	JobDuration  *prometheus.HistogramVec
+	JobDuration  prometheus.Histogram
 	DLQMovements prometheus.Counter
 
 	SchedulingAttempts *prometheus.CounterVec
 	SchedulingLatency  prometheus.Histogram
-	AssignmentFailures *prometheus.CounterVec
 
 	factory   promauto.Factory
 	namespace string
@@ -31,14 +30,13 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 			},
 			[]string{"status"},
 		),
-		JobDuration: factory.NewHistogramVec(
+		JobDuration: factory.NewHistogram(
 			prometheus.HistogramOpts{
 				Namespace: namespace,
 				Name:      "job_duration_seconds",
-				Help:      "Job execution duration in seconds",
+				Help:      "How long the request that completed a job took",
 				Buckets:   prometheus.DefBuckets,
 			},
-			[]string{"status"},
 		),
 		DLQMovements: factory.NewCounter(
 			prometheus.CounterOpts{
@@ -54,7 +52,7 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 				Name:      "scheduling_attempts_total",
 				Help:      "Total number of scheduling attempts",
 			},
-			[]string{"policy", "result"},
+			[]string{"result"},
 		),
 		SchedulingLatency: factory.NewHistogram(
 			prometheus.HistogramOpts{
@@ -64,14 +62,6 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 				Buckets:   []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1},
 			},
 		),
-		AssignmentFailures: factory.NewCounterVec(
-			prometheus.CounterOpts{
-				Namespace: namespace,
-				Name:      "assignment_failures_total",
-				Help:      "Total number of job assignment failures",
-			},
-			[]string{"reason"},
-		),
 
 		factory:   factory,
 		namespace: namespace,
@@ -80,7 +70,7 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 
 // ObserveCluster registers gauges that read the node's state when Prometheus
 // scrapes.
-func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), isLeader func() bool) {
+func (m *Metrics) ObserveCluster(jobCounts func() (pending, assigned, dead int), isLeader func() bool) {
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,
 		Name:      "job_queue_size",
@@ -88,9 +78,9 @@ func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), i
 	}, func() float64 { pending, _, _ := jobCounts(); return float64(pending) })
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,
-		Name:      "jobs_active",
-		Help:      "Number of jobs assigned to a worker or running",
-	}, func() float64 { _, active, _ := jobCounts(); return float64(active) })
+		Name:      "jobs_assigned",
+		Help:      "Number of jobs assigned to a worker",
+	}, func() float64 { _, assigned, _ := jobCounts(); return float64(assigned) })
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,
 		Name:      "jobs_in_dlq",
@@ -106,11 +96,4 @@ func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), i
 		}
 		return 0
 	})
-}
-
-func (m *Metrics) UpdateJobMetrics(status string, duration float64) {
-	m.JobsTotal.WithLabelValues(status).Inc()
-	if duration > 0 {
-		m.JobDuration.WithLabelValues(status).Observe(duration)
-	}
 }

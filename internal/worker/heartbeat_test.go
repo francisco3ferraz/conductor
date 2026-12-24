@@ -14,13 +14,11 @@ import (
 
 func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 	held := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}, {JobId: "job-b", Attempt: 2}, {JobId: "job-c", Attempt: 1}}
-	running := []*proto.JobAttempt{{JobId: "job-a", Attempt: 1}}
 	var sent *proto.HeartbeatRequest
 	h := newHeartbeatSender("worker-1",
 		func(_ context.Context, req *proto.HeartbeatRequest) error { sent = req; return nil },
 		time.Second,
 		func() []*proto.JobAttempt { return held },
-		func() []*proto.JobAttempt { return running },
 		func() int { return 3 },
 		zap.NewNop(),
 	)
@@ -30,7 +28,6 @@ func TestHeartbeatReportsHeldJobsAsLoad(t *testing.T) {
 	assert.Equal(t, "worker-1", sent.WorkerId)
 	assert.Equal(t, int32(3), sent.Stats.ActiveJobs)
 	assert.Equal(t, held, sent.Held)
-	assert.Equal(t, running, sent.Running)
 }
 
 func TestStoppingWorkerLogsTheLoadItReports(t *testing.T) {

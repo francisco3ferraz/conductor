@@ -56,7 +56,7 @@ func (s *Scheduler) RegisterWorker(id, address string, maxJobs int) error {
 }
 
 // RecordWorkerHeartbeat returns the held attempts that are over.
-func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt) {
+func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held []*proto.JobAttempt) (ended []*proto.JobAttempt) {
 	if !s.leading() {
 		return nil // takeLeadership is about to discard all loads
 	}
@@ -69,7 +69,6 @@ func (s *Scheduler) RecordWorkerHeartbeat(workerID string, activeJobs int, held,
 	s.loads[workerID] = load
 	s.loadsMu.Unlock()
 
-	s.recordStarts(workerID, running, now)
 	s.reconcileAssignments(workerID, held, now)
 
 	for _, a := range held {
@@ -92,18 +91,20 @@ func (s *Scheduler) WorkerLoad(workerID string) (activeJobs int, lastHeartbeat t
 	return load.activeJobs, load.lastHeartbeat, ok
 }
 
-func (s *Scheduler) availableWorkers() []*candidate {
+// leastLoadedWorker returns nil if no worker has a free slot.
+func (s *Scheduler) leastLoadedWorker() *consensus.WorkerInfo {
 	workers := s.fsm.ListWorkers()
 
 	s.loadsMu.Lock()
 	defer s.loadsMu.Unlock()
-	var available []*candidate
+	var least *consensus.WorkerInfo
 	for _, w := range workers {
-		if active := s.loads[w.ID].activeJobs; active < w.MaxConcurrentJobs {
-			available = append(available, &candidate{WorkerInfo: w, activeJobs: active})
+		active := s.loads[w.ID].activeJobs
+		if active < w.MaxConcurrentJobs && (least == nil || active < s.loads[least.ID].activeJobs) {
+			least = w
 		}
 	}
-	return available
+	return least
 }
 
 func (s *Scheduler) watchWorkers(ctx context.Context) {

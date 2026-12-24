@@ -185,15 +185,11 @@ func (c *testCerts) env() []string {
 	}
 	return []string{
 		"SECURITY_TLS_ENABLED=true",
-		"SECURITY_TLS_AUTO_GENERATE=false",
-		"SECURITY_TLS_SKIP_VERIFY=false",
 		"SECURITY_TLS_SERVER_NAME=localhost",
 		"SECURITY_TLS_CA_FILE=" + c.ca,
 		"SECURITY_TLS_CERT_FILE=" + c.cert,
 		"SECURITY_TLS_KEY_FILE=" + c.key,
 		"SECURITY_RAFT_TLS_ENABLED=true",
-		"SECURITY_RAFT_TLS_AUTO_GENERATE=false",
-		"SECURITY_RAFT_TLS_SKIP_VERIFY=false",
 		"SECURITY_RAFT_TLS_CA_FILE=" + c.ca,
 		"SECURITY_RAFT_TLS_CERT_FILE=" + c.cert,
 		"SECURITY_RAFT_TLS_KEY_FILE=" + c.key,

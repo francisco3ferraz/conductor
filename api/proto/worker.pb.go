@@ -23,8 +23,7 @@ const (
 
 type AssignJobRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkerId      string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	Job           *Job                   `protobuf:"bytes,2,opt,name=job,proto3" json:"job,omitempty"`
+	Job           *Job                   `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"` // Only id, url, body, priority, created_at and attempt
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -57,13 +56,6 @@ func (x *AssignJobRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AssignJobRequest.ProtoReflect.Descriptor instead.
 func (*AssignJobRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_worker_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *AssignJobRequest) GetWorkerId() string {
-	if x != nil {
-		return x.WorkerId
-	}
-	return ""
 }
 
 func (x *AssignJobRequest) GetJob() *Job {
@@ -127,10 +119,9 @@ func (x *AssignJobResponse) GetMessage() string {
 
 type WorkerCancelJobRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkerId      string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	JobId         string                 `protobuf:"bytes,2,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	Attempt       int64                  `protobuf:"varint,2,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"` // only logged
-	Attempt       int64                  `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -165,23 +156,9 @@ func (*WorkerCancelJobRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_worker_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *WorkerCancelJobRequest) GetWorkerId() string {
-	if x != nil {
-		return x.WorkerId
-	}
-	return ""
-}
-
 func (x *WorkerCancelJobRequest) GetJobId() string {
 	if x != nil {
 		return x.JobId
-	}
-	return ""
-}
-
-func (x *WorkerCancelJobRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
 	}
 	return ""
 }
@@ -191,6 +168,13 @@ func (x *WorkerCancelJobRequest) GetAttempt() int64 {
 		return x.Attempt
 	}
 	return 0
+}
+
+func (x *WorkerCancelJobRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 type WorkerCancelJobResponse struct {
@@ -249,19 +233,17 @@ var File_api_proto_worker_proto protoreflect.FileDescriptor
 
 const file_api_proto_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16api/proto/worker.proto\x12\x05proto\x1a\x19api/proto/scheduler.proto\"M\n" +
-	"\x10AssignJobRequest\x12\x1b\n" +
-	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x1c\n" +
-	"\x03job\x18\x02 \x01(\v2\n" +
+	"\x16api/proto/worker.proto\x12\x05proto\x1a\x19api/proto/scheduler.proto\"0\n" +
+	"\x10AssignJobRequest\x12\x1c\n" +
+	"\x03job\x18\x01 \x01(\v2\n" +
 	".proto.JobR\x03job\"I\n" +
 	"\x11AssignJobResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"~\n" +
-	"\x16WorkerCancelJobRequest\x12\x1b\n" +
-	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x15\n" +
-	"\x06job_id\x18\x02 \x01(\tR\x05jobId\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x18\n" +
-	"\aattempt\x18\x04 \x01(\x03R\aattempt\"Q\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"a\n" +
+	"\x16WorkerCancelJobRequest\x12\x15\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x18\n" +
+	"\aattempt\x18\x02 \x01(\x03R\aattempt\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"Q\n" +
 	"\x17WorkerCancelJobResponse\x12\x1c\n" +
 	"\tcancelled\x18\x01 \x01(\bR\tcancelled\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage2\x9b\x01\n" +

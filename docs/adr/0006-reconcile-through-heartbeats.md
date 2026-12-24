@@ -1,9 +1,10 @@
 # Heartbeats reconcile the leader and its workers
 
-Pushes, cancels and whole leaders can be lost, so each heartbeat lists the attempts the worker holds and has started, and the reply names those that are over. A job the worker never received is re-queued without counting a failure, and one it had started and lost counts as failed.
+Pushes, cancels and whole leaders can be lost, so each heartbeat lists the attempts the worker holds, and the reply names those that are over. An attempt the leader assigned but the worker does not hold counts as failed, because a job that kills its worker, which then restarts before it is removed, would otherwise be retried for ever.
 
 ## Consequences
 
-- A job must be missing for the assignment timeout plus two heartbeat intervals before it is re-queued, to allow for a push still in flight.
-- A job's start time is when the leader heard of it. A job shorter than a heartbeat can complete without one, and then has no duration in the metrics.
+- An attempt must be missing for the assignment timeout plus two heartbeat intervals before it fails, to allow for a push still in flight.
+- An attempt is also charged if its push never arrived because the leader died before sending it. Telling that apart would mean replicating what each worker received, and a leader pushes one job at a time, so its death costs at most one job one attempt.
+- A push that fails while the leader lives is taken back at once and costs nothing, or a worker that is down would use up the attempts of every job until it is removed. If the push did arrive, the webhook can be sent twice.
 - An unregistered worker's heartbeat is refused, which makes the worker register again.
