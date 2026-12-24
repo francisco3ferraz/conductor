@@ -17,7 +17,6 @@ func testConfig() *config.Config {
 		Scheduler: config.SchedulerConfig{
 			AssignmentTimeout: 5 * time.Second,
 			JobRetention:      24 * time.Hour,
-			SchedulingPolicy:  "least-loaded",
 		},
 		Worker: config.WorkerConfig{
 			HeartbeatTimeout: 10 * time.Second,
@@ -32,7 +31,7 @@ func TestJobStaysPendingWhileEveryWorkerIsFull(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
 	s.loads["worker-1"] = workerLoad{activeJobs: 10}
 	s.loads["worker-2"] = workerLoad{activeJobs: 10}
-	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
+	j := newJob(5)
 	require.NoError(t, s.applier.SubmitJob(j))
 
 	s.schedulePendingJobs(t.Context())
@@ -60,18 +59,14 @@ func TestOldJobsAreDeletedAfterTheRetentionTime(t *testing.T) {
 	assert.ErrorIs(t, err, consensus.ErrNotFound)
 }
 
-type panickingPolicy struct{ leastLoaded }
-
-func (panickingPolicy) selectWorker(*job.Job, []*candidate) *candidate { panic("bad job") }
-
 func TestPanicInTheSchedulingLoopIsNotRecovered(t *testing.T) {
 	s, _, _ := newLeaderScheduler(t)
-	s.policy = panickingPolicy{}
-	require.NoError(t, s.applier.SubmitJob(job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)))
+	s.metrics = nil // the loop panics when it counts its first scheduling attempt
+	require.NoError(t, s.applier.SubmitJob(newJob(5)))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	assert.PanicsWithValue(t, "bad job", func() { s.Start(ctx) })
+	assert.Panics(t, func() { s.Start(ctx) })
 }
 
 func TestStopEndsTheSchedulingLoop(t *testing.T) {

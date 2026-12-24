@@ -31,7 +31,7 @@ const maxBodySize = 256 << 10
 
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
-	RecordWorkerHeartbeat(workerID string, activeJobs int, held, running []*proto.JobAttempt) (ended []*proto.JobAttempt)
+	RecordWorkerHeartbeat(workerID string, activeJobs int, held []*proto.JobAttempt) (ended []*proto.JobAttempt)
 	WorkerLoad(workerID string) (activeJobs int, lastHeartbeat time.Time, ok bool)
 	CancelJobOnWorker(ctx context.Context, id job.AttemptID, workerID, reason string) error
 	WorkerCount() int
@@ -90,7 +90,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		maxAttempts = s.cfg.Scheduler.MaxAttempts
 	}
 
-	j := job.New(req.Url, req.Body, int(req.Priority), maxAttempts, req.GetTimeoutSeconds())
+	j := job.New(req.Url, req.Body, int(req.Priority), maxAttempts)
 
 	s.logger.Info("Submitting job via gRPC",
 		zap.String("job_id", j.ID),
@@ -101,10 +101,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		return nil, applyError(err)
 	}
 
-	return &proto.SubmitJobResponse{
-		JobId:   j.ID,
-		Message: "Job submitted successfully",
-	}, nil
+	return &proto.SubmitJobResponse{JobId: j.ID}, nil
 }
 
 func (s *Server) checkWebhook(rawURL string, body []byte) error {
@@ -171,7 +168,6 @@ func (s *Server) GetJobStatus(ctx context.Context, req *proto.GetJobStatusReques
 
 	pbJob := jobToProto(j)
 	pbJob.Body = j.Body
-	pbJob.TimeoutSeconds = j.TimeoutSeconds
 	if j.Result != nil {
 		pbJob.Result = &proto.JobResult{
 			Success:    j.Result.Success,
@@ -254,10 +250,7 @@ func (s *Server) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*p
 		}
 	}
 
-	return &proto.CancelJobResponse{
-		Success: true,
-		Message: "Job cancelled successfully",
-	}, nil
+	return &proto.CancelJobResponse{}, nil
 }
 
 func (s *Server) JoinCluster(ctx context.Context, req *proto.JoinClusterRequest) (*proto.JoinClusterResponse, error) {
@@ -330,17 +323,14 @@ func (s *Server) Heartbeat(ctx context.Context, req *proto.HeartbeatRequest) (*p
 	if _, err := s.fsm.Worker(req.WorkerId); err != nil {
 		return nil, status.Errorf(codes.NotFound, "worker %s is not registered", req.WorkerId)
 	}
-	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held, req.Running)
+	ended := s.scheduler.RecordWorkerHeartbeat(req.WorkerId, int(req.Stats.ActiveJobs), req.Held)
 
-	return &proto.HeartbeatResponse{
-		Ack:   true,
-		Ended: ended,
-	}, nil
+	return &proto.HeartbeatResponse{Ended: ended}, nil
 }
 
 func (s *Server) ReportResult(ctx context.Context, req *proto.ReportResultRequest) (*proto.ReportResultResponse, error) {
 	if !s.raftNode.IsLeader() {
-		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
+		return &proto.ReportResultResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
 
 	s.logger.Info("Job result reported",
@@ -367,16 +357,13 @@ func (s *Server) ReportResult(ctx context.Context, req *proto.ReportResultReques
 
 	if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
 		// Leadership moved while the result was being written; the worker retries with the new leader.
-		return &proto.ReportResultResponse{Message: "not leader", NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
+		return &proto.ReportResultResponse{NotLeader: true, LeaderAddr: s.leaderGRPCAddr()}, nil
 	}
 	if err != nil {
 		return nil, applyError(err)
 	}
 
-	return &proto.ReportResultResponse{
-		Success: true,
-		Message: "Result recorded successfully",
-	}, nil
+	return &proto.ReportResultResponse{}, nil
 }
 
 // Shutdown closes the connections to other masters. It does not stop the gRPC
@@ -393,8 +380,8 @@ func (s *Server) Shutdown() error {
 	return nil
 }
 
-// jobToProto leaves out the body, timeout and result: only GetJobStatus returns
-// those. A page of bodies could exceed the size of a gRPC message.
+// jobToProto leaves out the body and result: only GetJobStatus returns those. A
+// page of bodies could exceed the size of a gRPC message.
 func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
 		Id:             j.ID,
@@ -409,9 +396,6 @@ func jobToProto(j *job.Job) *proto.Job {
 		Attempt:        j.Attempt,
 	}
 
-	if !j.StartedAt.IsZero() {
-		pbJob.StartedAt = timestamppb.New(j.StartedAt)
-	}
 	if !j.CompletedAt.IsZero() {
 		pbJob.CompletedAt = timestamppb.New(j.CompletedAt)
 	}
@@ -451,10 +435,7 @@ func (s *Server) RetryFromDLQ(ctx context.Context, req *proto.RetryFromDLQReques
 		return nil, applyError(err)
 	}
 
-	return &proto.RetryFromDLQResponse{
-		Success: true,
-		Message: "Job successfully retried from DLQ",
-	}, nil
+	return &proto.RetryFromDLQResponse{}, nil
 }
 
 func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHealthRequest) (*proto.GetClusterHealthResponse, error) {
@@ -462,44 +443,24 @@ func (s *Server) GetClusterHealth(ctx context.Context, req *proto.GetClusterHeal
 	leaderID := s.raftNode.LeaderID()
 	leaderAddr := s.leaderGRPCAddr()
 
-	jobs := s.fsm.ListJobs()
-	pendingCount := 0
-	runningCount := 0
-	for _, j := range jobs {
-		switch j.Status {
-		case job.StatusPending:
-			pendingCount++
-		case job.StatusRunning:
-			runningCount++
-		}
-	}
-
-	dlqJobs := s.fsm.ListDLQJobs()
-	dlqCount := len(dlqJobs)
-
+	pending, assigned, dead := s.fsm.JobCounts()
 	workerCount := len(s.fsm.ListWorkers())
-
-	raftState := "Follower"
-	if isLeader {
-		raftState = "Leader"
-	}
 
 	s.logger.Debug("Cluster health check",
 		zap.Bool("is_leader", isLeader),
 		zap.String("leader", leaderAddr),
 		zap.Int("workers", workerCount),
-		zap.Int("pending_jobs", pendingCount),
-		zap.Int("running_jobs", runningCount))
+		zap.Int("pending_jobs", pending),
+		zap.Int("assigned_jobs", assigned))
 
 	return &proto.GetClusterHealthResponse{
 		LeaderId:      leaderID,
 		LeaderAddress: leaderAddr,
 		IsLeader:      isLeader,
 		WorkerCount:   int32(workerCount),
-		PendingJobs:   int32(pendingCount),
-		RunningJobs:   int32(runningCount),
-		DlqJobs:       int32(dlqCount),
-		RaftState:     raftState,
+		PendingJobs:   int32(pending),
+		AssignedJobs:  int32(assigned),
+		DlqJobs:       int32(dead),
 	}, nil
 }
 
@@ -522,8 +483,5 @@ func (s *Server) ListWorkers(ctx context.Context, req *proto.ListWorkersRequest)
 
 	s.logger.Debug("Listed workers", zap.Int("total", len(protoWorkers)))
 
-	return &proto.ListWorkersResponse{
-		Workers: protoWorkers,
-		Total:   int32(len(protoWorkers)),
-	}, nil
+	return &proto.ListWorkersResponse{Workers: protoWorkers}, nil
 }

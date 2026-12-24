@@ -119,7 +119,7 @@ func (w *Client) heartbeats(interval time.Duration, jobs *JobQueue) *heartbeatSe
 		}
 		return err
 	}
-	return newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.Running, jobs.load, w.logger)
+	return newHeartbeatSender(w.workerID, heartbeat, interval, jobs.Held, jobs.load, w.logger)
 }
 
 // ReportResult keeps trying across leader changes until ctx ends, because
@@ -147,13 +147,7 @@ func (w *Client) ReportResult(ctx context.Context, id job.AttemptID, result *job
 		if err != nil {
 			return reply{}, err
 		}
-		if resp.NotLeader {
-			return reply{notLeader: true, leaderAddr: resp.LeaderAddr}, nil
-		}
-		if !resp.Success {
-			return reply{}, fmt.Errorf("result for job %s rejected: %s", id.JobID, resp.Message)
-		}
-		return reply{}, nil
+		return reply{notLeader: resp.NotLeader, leaderAddr: resp.LeaderAddr}, nil
 	})
 }
 

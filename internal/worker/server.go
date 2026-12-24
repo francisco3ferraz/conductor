@@ -7,8 +7,6 @@ import (
 	"github.com/francisco3ferraz/conductor/api/proto"
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"go.uber.org/zap"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type Server struct {
@@ -31,13 +29,15 @@ func (w *Server) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*p
 		zap.Int32("priority", req.Job.Priority),
 	)
 
-	j, err := protoToJob(req.Job)
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+	j := &job.Job{
+		ID:        req.Job.Id,
+		URL:       req.Job.Url,
+		Body:      req.Job.Body,
+		Priority:  int(req.Job.Priority),
+		CreatedAt: req.Job.CreatedAt.AsTime(),
+		Attempt:   req.Job.Attempt,
 	}
-
-	// Not ctx: it ends when this call returns, and the job runs longer.
-	if err := w.jobQueue.Enqueue(context.Background(), j); err != nil {
+	if err := w.jobQueue.Enqueue(j); err != nil {
 		return &proto.AssignJobResponse{Accepted: false, Message: err.Error()}, nil
 	}
 
@@ -64,25 +64,5 @@ func (w *Server) CancelJob(ctx context.Context, req *proto.WorkerCancelJobReques
 	return &proto.WorkerCancelJobResponse{
 		Cancelled: false,
 		Message:   fmt.Sprintf("Job %s not found or already completed", req.JobId),
-	}, nil
-}
-
-// protoToJob converts what the leader pushes: only what running the job takes.
-// The leader keeps the retries and enforces the timeout.
-func protoToJob(pj *proto.Job) (*job.Job, error) {
-	jobStatus, err := job.ParseStatus(pj.Status)
-	if err != nil {
-		return nil, err
-	}
-
-	return &job.Job{
-		ID:         pj.Id,
-		URL:        pj.Url,
-		Body:       pj.Body,
-		Priority:   int(pj.Priority),
-		Status:     jobStatus,
-		AssignedTo: pj.AssignedTo,
-		CreatedAt:  pj.CreatedAt.AsTime(),
-		Attempt:    pj.Attempt,
 	}, nil
 }

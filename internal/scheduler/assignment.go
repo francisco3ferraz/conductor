@@ -18,24 +18,17 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *co
 	}
 	client := proto.NewWorkerServiceClient(conn)
 
-	pbJob := &proto.Job{
-		Id:         j.ID,
-		Url:        j.URL,
-		Body:       j.Body,
-		Priority:   int32(j.Priority),
-		Status:     j.Status.String(),
-		AssignedTo: j.AssignedTo,
-		CreatedAt:  timestamppb.New(j.CreatedAt),
-		Attempt:    j.Attempt,
-	}
-
 	ctx, cancel := context.WithTimeout(parentCtx, s.cfg.Scheduler.AssignmentTimeout)
 	defer cancel()
 
-	resp, err := client.AssignJob(ctx, &proto.AssignJobRequest{
-		WorkerId: w.ID,
-		Job:      pbJob,
-	})
+	resp, err := client.AssignJob(ctx, &proto.AssignJobRequest{Job: &proto.Job{
+		Id:        j.ID,
+		Url:       j.URL,
+		Body:      j.Body,
+		Priority:  int32(j.Priority),
+		CreatedAt: timestamppb.New(j.CreatedAt),
+		Attempt:   j.Attempt,
+	}})
 	if err != nil {
 		return fmt.Errorf("failed to send job %s to worker %s: %w", j.ID, w.ID, err)
 	}
@@ -63,10 +56,9 @@ func (s *Scheduler) CancelJobOnWorker(parentCtx context.Context, id job.AttemptI
 	defer cancel()
 
 	resp, err := client.CancelJob(ctx, &proto.WorkerCancelJobRequest{
-		WorkerId: workerID,
-		JobId:    id.JobID,
-		Attempt:  id.Attempt,
-		Reason:   reason,
+		JobId:   id.JobID,
+		Attempt: id.Attempt,
+		Reason:  reason,
 	})
 	if err != nil {
 		return fmt.Errorf("cancellation RPC failed: %w", err)

@@ -18,7 +18,6 @@ func main() {
 	jobID := flag.String("job", "", "Job ID for status/cancel")
 	url := flag.String("url", "", "Where submit sends the webhook; its host must be in the masters' webhook.receivers")
 	body := flag.String("body", "", "JSON body of the webhook")
-	timeoutSeconds := flag.Int64("timeout", 0, "Job timeout in seconds (0 = no timeout)")
 
 	caCert := flag.String("ca-cert", "", "Path to CA certificate")
 	certFile := flag.String("cert", "", "Path to client certificate")
@@ -55,7 +54,7 @@ func main() {
 
 	switch *action {
 	case "submit":
-		jobID, err := c.SubmitJobWithTimeout(ctx, *url, []byte(*body), 5, 3, *timeoutSeconds)
+		jobID, err := c.SubmitJob(ctx, *url, []byte(*body), 5, 3)
 		if err != nil {
 			log.Fatalf("SubmitJob failed: %v", err)
 		}
@@ -63,9 +62,6 @@ func main() {
 		fmt.Printf("Status: success\n")
 		fmt.Printf("Message: Job submitted successfully\n")
 		fmt.Printf("Job ID: %s\n", jobID)
-		if *timeoutSeconds > 0 {
-			fmt.Printf("Timeout: %d seconds\n", *timeoutSeconds)
-		}
 
 	case "status":
 		if *jobID == "" {

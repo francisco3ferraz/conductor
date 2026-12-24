@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestSilentWorkerJobsAreAllFreedTogether(t *testing.T) {
 	s.cfg.Worker.HeartbeatTimeout = time.Second
 	ids := []string{first}
 	for range 3 {
-		j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
+		j := newJob(5)
 		require.NoError(t, s.applier.SubmitJob(j))
 		_, err := s.applier.AssignJob(j.ID, "worker-1")
 		require.NoError(t, err)
@@ -47,7 +48,7 @@ func TestHeartbeatKeepsWorkerRegistered(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
 	s.removeSilentWorkers(time.Now().Add(-9 * time.Second)) // starts both timeouts
 
-	s.RecordWorkerHeartbeat("worker-1", 0, nil, nil)
+	s.RecordWorkerHeartbeat("worker-1", 0, nil)
 	s.removeSilentWorkers(time.Now().Add(2 * time.Second))
 
 	workers := fsm.ListWorkers()
@@ -63,10 +64,10 @@ func TestHeartbeatNamesTheHeldAttemptsThatAreOver(t *testing.T) {
 	newer, unknown := &proto.JobAttempt{JobId: id, Attempt: 3}, &proto.JobAttempt{JobId: "job-new", Attempt: 1}
 	held := []*proto.JobAttempt{earlier, current, newer, unknown}
 
-	assert.Equal(t, []*proto.JobAttempt{earlier}, s.RecordWorkerHeartbeat("worker-1", 4, held, nil))
+	assert.Equal(t, []*proto.JobAttempt{earlier}, s.RecordWorkerHeartbeat("worker-1", 4, held))
 
 	require.NoError(t, s.applier.CancelJob(id))
-	assert.Equal(t, []*proto.JobAttempt{earlier, current}, s.RecordWorkerHeartbeat("worker-1", 4, held, nil))
+	assert.Equal(t, []*proto.JobAttempt{earlier, current}, s.RecordWorkerHeartbeat("worker-1", 4, held))
 }
 
 // The leader removed worker-1 while it was paused. Once it resumes, the job it
@@ -82,17 +83,17 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	client, err := worker.NewClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	url, executor := silentReceiver(t)
+	url, executor, requests := silentReceiver(t)
 	queue := worker.NewJobQueue(executor, client, 1, zap.NewNop())
 	queue.Start()
 	t.Cleanup(queue.Stop)
 
-	j := job.New(url, []byte("{}"), 5, 3, 0)
+	j := job.New(url, []byte("{}"), 5, 3)
 	require.NoError(t, s.applier.SubmitJob(j))
 	assigned, err := s.applier.AssignJob(j.ID, "worker-1")
 	require.NoError(t, err)
-	require.NoError(t, queue.Enqueue(context.Background(), assigned))
-	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	require.NoError(t, queue.Enqueue(assigned))
+	<-requests
 	require.NoError(t, s.applier.RemoveWorker("worker-1"))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -109,22 +110,34 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	assert.Equal(t, "worker worker-1 failed", got.ErrorMessage)
 }
 
-func TestFullWorkerIsNotAvailable(t *testing.T) {
+func TestLeastLoadedWorkerWithAFreeSlotIsPicked(t *testing.T) {
 	s, _, _ := newLeaderScheduler(t) // both workers have 10 slots
-	s.RecordWorkerHeartbeat("worker-1", 10, nil, nil)
-	s.RecordWorkerHeartbeat("worker-2", 9, nil, nil)
+	require.NoError(t, s.RegisterWorker("worker-3", "127.0.0.1:1", 2))
 
-	available := s.availableWorkers()
+	for _, tc := range []struct {
+		loads [3]int
+		want  string
+	}{
+		{[3]int{5, 4, 1}, "worker-3"},
+		{[3]int{5, 4, 2}, "worker-2"}, // worker-3 has the lowest load but is full
+		{[3]int{9, 10, 2}, "worker-1"},
+	} {
+		for i, load := range tc.loads {
+			s.RecordWorkerHeartbeat(fmt.Sprintf("worker-%d", i+1), load, nil)
+		}
+		for range 20 { // the workers are listed in random order
+			require.Equal(t, tc.want, s.leastLoadedWorker().ID, "loads %v", tc.loads)
+		}
+	}
 
-	require.Len(t, available, 1)
-	assert.Equal(t, "worker-2", available[0].ID)
-	assert.Equal(t, 9, available[0].activeJobs)
+	s.RecordWorkerHeartbeat("worker-1", 10, nil)
+	assert.Nil(t, s.leastLoadedWorker(), "every worker is full")
 }
 
 func TestWorkerLoadIsKnownOnlyToTheLeader(t *testing.T) {
 	s, _, _ := newLeaderScheduler(t)
 	before := time.Now()
-	s.RecordWorkerHeartbeat("worker-1", 3, nil, nil)
+	s.RecordWorkerHeartbeat("worker-1", 3, nil)
 	after := time.Now()
 
 	active, heartbeat, ok := s.WorkerLoad("worker-1")

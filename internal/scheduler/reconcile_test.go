@@ -54,7 +54,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	for _, id := range []string{"worker-1", "worker-2"} {
 		require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
 	}
-	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
+	j := newJob(5)
 	require.NoError(t, s.applier.SubmitJob(j))
 	_, err = s.applier.AssignJob(j.ID, "worker-1")
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func status(t *testing.T, fsm *consensus.FSM, id string) (job.Status, string) {
 	return j.Status, j.AssignedTo
 }
 
-func TestReconcileRequeuesJobMissingForGracePeriod(t *testing.T) {
+func TestReconcileFailsAttemptMissingForGracePeriod(t *testing.T) {
 	s, fsm, id := newLeaderScheduler(t)
 	t0 := time.Now()
 
@@ -92,9 +92,33 @@ func TestReconcileRequeuesJobMissingForGracePeriod(t *testing.T) {
 	assert.Equal(t, "worker-1", worker)
 
 	s.reconcileAssignments("worker-1", nil, t0.Add(11*time.Second))
-	st, worker = status(t, fsm, id)
-	assert.Equal(t, job.StatusPending, st)
-	assert.Equal(t, "", worker)
+	j, err := fsm.Job(id)
+	require.NoError(t, err)
+	assert.Equal(t, job.StatusPending, j.Status)
+	assert.Equal(t, "", j.AssignedTo)
+	assert.Equal(t, 1, j.FailedAttempts)
+	assert.Equal(t, "worker worker-1 does not hold the job", j.ErrorMessage)
+}
+
+// The job kills its worker, which restarts within the heartbeat timeout every
+// time, so the leader never removes it.
+func TestJobThatKeepsKillingItsWorkerIsDeadLettered(t *testing.T) {
+	s, fsm, id := newLeaderScheduler(t)
+	at := time.Now()
+
+	for attempt := range 3 {
+		if attempt > 0 {
+			_, err := s.applier.AssignJob(id, "worker-1")
+			require.NoError(t, err)
+		}
+		s.reconcileAssignments("worker-1", nil, at)
+		at = at.Add(11 * time.Second)
+		s.reconcileAssignments("worker-1", nil, at)
+	}
+
+	st, _ := status(t, fsm, id)
+	assert.Equal(t, job.StatusFailed, st)
+	assert.Len(t, fsm.ListDLQJobs(), 1)
 }
 
 func TestReconcileKeepsJobTheWorkerHolds(t *testing.T) {

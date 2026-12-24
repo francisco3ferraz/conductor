@@ -132,7 +132,6 @@ func TestListWorkersReportsLoadOnlyWhenKnown(t *testing.T) {
 		resp, err := s.ListWorkers(context.Background(), &proto.ListWorkersRequest{})
 		require.NoError(t, err)
 		require.Len(t, resp.Workers, 1, tc.name)
-		assert.Equal(t, int32(1), resp.Total, tc.name)
 		assert.True(t, protobuf.Equal(tc.want, resp.Workers[0]), "%s: got %v, want %v", tc.name, resp.Workers[0], tc.want)
 	}
 }
@@ -148,6 +147,21 @@ func TestClusterHealthCountsRegisteredWorkers(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, int32(2), resp.WorkerCount)
+}
+
+func TestClusterHealthCountsUnfinishedJobs(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	assignJob(t, s)
+	assignJob(t, s)
+	_, err := s.SubmitJob(context.Background(), submission())
+	require.NoError(t, err)
+
+	resp, err := s.GetClusterHealth(context.Background(), &proto.GetClusterHealthRequest{})
+	require.NoError(t, err)
+
+	assert.Equal(t, int32(1), resp.PendingJobs)
+	assert.Equal(t, int32(2), resp.AssignedJobs)
+	assert.Equal(t, int32(0), resp.DlqJobs)
 }
 
 // The leader's address must be the gRPC one clients can call, not its Raft
@@ -205,32 +219,27 @@ func assignJob(t *testing.T, s *Server) string {
 // worker-1 was given the job, lost it and was given it again. A result it
 // delivers late from attempt 1 must not count as attempt 2's.
 func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		for _, result := range []*job.Result{{Success: true}, {Error: "late"}} {
-			s, fsm := newLeaderMaster(t)
-			id := assignJob(t, s)
-			require.NoError(t, s.applier.UnassignJob(job.AttemptID{JobID: id, Attempt: 1}))
-			_, err := s.applier.AssignJob(id, "worker-1")
-			require.NoError(t, err)
-			if running {
-				require.NoError(t, s.applier.StartJob(job.AttemptID{JobID: id, Attempt: 2}, "worker-1", time.Now()))
-			}
-			before, err := fsm.Job(id)
-			require.NoError(t, err)
-			c := newWorkerClient(t, serve(t, s))
+	for _, result := range []*job.Result{{Success: true}, {Error: "late"}} {
+		s, fsm := newLeaderMaster(t)
+		id := assignJob(t, s)
+		require.NoError(t, s.applier.UnassignJob(job.AttemptID{JobID: id, Attempt: 1}))
+		_, err := s.applier.AssignJob(id, "worker-1")
+		require.NoError(t, err)
+		before, err := fsm.Job(id)
+		require.NoError(t, err)
+		c := newWorkerClient(t, serve(t, s))
 
-			err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
+		err = c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, result)
 
-			assert.Equal(t, codes.FailedPrecondition, status.Code(err), "running %t, success %t", running, result.Success)
-			after, err := fsm.Job(id)
-			require.NoError(t, err)
-			assert.Equal(t, before, after, "running %t, success %t", running, result.Success)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err), "success %t", result.Success)
+		after, err := fsm.Job(id)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "success %t", result.Success)
 
-			require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 2}, &job.Result{Success: true}))
-			after, err = fsm.Job(id)
-			require.NoError(t, err)
-			assert.Equal(t, job.StatusCompleted, after.Status)
-		}
+		require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 2}, &job.Result{Success: true}))
+		after, err = fsm.Job(id)
+		require.NoError(t, err)
+		assert.Equal(t, job.StatusCompleted, after.Status)
 	}
 }
 
@@ -247,10 +256,9 @@ func TestCancelIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	}}
 	id := assignJob(t, s)
 
-	resp, err := s.CancelJob(context.Background(), &proto.CancelJobRequest{JobId: id})
+	_, err := s.CancelJob(context.Background(), &proto.CancelJobRequest{JobId: id})
 
 	require.NoError(t, err)
-	assert.True(t, resp.Success)
 	assert.Error(t, reportErr)
 	j, err := fsm.Job(id)
 	require.NoError(t, err)
@@ -269,10 +277,9 @@ func TestCancelSucceedsWhenTheWorkerCannotBeReached(t *testing.T) {
 	}}
 	id := assignJob(t, s)
 
-	resp, err := s.CancelJob(context.Background(), &proto.CancelJobRequest{JobId: id})
+	_, err := s.CancelJob(context.Background(), &proto.CancelJobRequest{JobId: id})
 
 	require.NoError(t, err)
-	assert.True(t, resp.Success)
 	assert.Equal(t, []string{"worker-1"}, told)
 	j, err := fsm.Job(id)
 	require.NoError(t, err)

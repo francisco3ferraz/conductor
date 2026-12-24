@@ -31,12 +31,10 @@ message SubmitJobRequest {
   bytes body = 2;            // JSON, at most 256 KB
   int32 priority = 3;        // Higher runs first
   int32 max_attempts = 4;    // 0 = the cluster's scheduler.max_attempts
-  int64 timeout_seconds = 5; // 0 = no timeout
 }
 
 message SubmitJobResponse {
   string job_id = 1;
-  string message = 2;
 }
 
 message GetJobStatusRequest {
@@ -54,7 +52,7 @@ message ListJobsRequest {
 }
 
 message ListJobsResponse {
-  repeated Job jobs = 1;  // Oldest first, without body, result and timeout_seconds
+  repeated Job jobs = 1;  // Oldest first, without body and result
   int32 total = 2;        // Every job the filter matches, not just this page
 }
 
@@ -63,8 +61,6 @@ message CancelJobRequest {
 }
 
 message CancelJobResponse {
-  bool success = 1;
-  string message = 2;
 }
 
 message Job {
@@ -72,17 +68,15 @@ message Job {
   string url = 2;
   bytes body = 3;
   int32 priority = 4;
-  string status = 5;          // "pending", "assigned", "running", "completed", "failed" or "cancelled"
+  string status = 5;          // "pending", "assigned", "completed", "failed" or "cancelled"
   string assigned_to = 6;     // Worker ID
   google.protobuf.Timestamp created_at = 7;
-  google.protobuf.Timestamp started_at = 8;
-  google.protobuf.Timestamp completed_at = 9;
-  JobResult result = 10;
-  int32 failed_attempts = 11;
-  int32 max_attempts = 12;
-  string error_message = 13;
-  int64 timeout_seconds = 14;
-  int64 attempt = 15;          // How many times the job has been assigned; names the latest assignment
+  google.protobuf.Timestamp completed_at = 8;
+  JobResult result = 9;
+  int32 failed_attempts = 10;
+  int32 max_attempts = 11;
+  string error_message = 12;
+  int64 attempt = 13;         // How many times the job has been assigned; names the latest assignment
 }
 
 // One assignment of a job to a worker.
@@ -129,19 +123,15 @@ message HeartbeatRequest {
   string worker_id = 1;
   WorkerStats stats = 2;
   // Every attempt the worker holds, from the push until its result is delivered.
-  // The leader re-queues jobs it assigned to this worker that are not listed.
+  // The leader fails the attempts it assigned to this worker that are not listed.
   repeated JobAttempt held = 3;
-  // The held attempts that have started executing. The leader records their
-  // jobs as running, which starts their timeout.
-  repeated JobAttempt running = 4;
 }
 
 message HeartbeatResponse {
-  bool ack = 1;
-  bool not_leader = 2;
-  string leader_addr = 3;
+  bool not_leader = 1;
+  string leader_addr = 2;
   // The held attempts that are over, which the worker must stop.
-  repeated JobAttempt ended = 4;
+  repeated JobAttempt ended = 3;
 }
 
 message WorkerStats {
@@ -156,10 +146,8 @@ message ReportResultRequest {
 }
 
 message ReportResultResponse {
-  bool success = 1;
-  string message = 2;
-  bool not_leader = 3;
-  string leader_addr = 4;
+  bool not_leader = 1;
+  string leader_addr = 2;
 }
 
 message ListDLQRequest {
@@ -177,8 +165,6 @@ message RetryFromDLQRequest {
 }
 
 message RetryFromDLQResponse {
-  bool success = 1;
-  string message = 2;
 }
 
 message GetClusterHealthRequest {
@@ -190,9 +176,8 @@ message GetClusterHealthResponse {
   bool is_leader = 3;             // Whether the master that answers is the leader
   int32 worker_count = 4;
   int32 pending_jobs = 5;
-  int32 running_jobs = 6;
+  int32 assigned_jobs = 6;
   int32 dlq_jobs = 7;
-  string raft_state = 8;          // "Leader" or "Follower"
 }
 
 message ListWorkersRequest {
@@ -200,7 +185,6 @@ message ListWorkersRequest {
 
 message ListWorkersResponse {
   repeated WorkerInfo workers = 1;
-  int32 total = 2;
 }
 
 message WorkerInfo {

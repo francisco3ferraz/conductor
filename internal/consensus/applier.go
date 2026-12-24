@@ -51,13 +51,9 @@ func (a *Applier) AssignJob(jobID, workerID string) (*job.Job, error) {
 	return resp.(*job.Job), nil
 }
 
-func (a *Applier) StartJob(id job.AttemptID, workerID string, startedAt time.Time) error {
-	return a.apply(commandStartJob, startJobPayload{JobID: id.JobID, Attempt: id.Attempt, WorkerID: workerID, StartedAt: startedAt})
-}
-
 // UnassignJob returns an assigned job to pending without counting a failure. A
-// job that has moved on, because its worker already started it for example, is
-// left alone and the error is ErrRejected.
+// job that has moved on, because it was cancelled for example, is left alone and
+// the error is ErrRejected.
 func (a *Applier) UnassignJob(id job.AttemptID) error {
 	return a.apply(commandUnassignJob, unassignJobPayload{JobID: id.JobID, Attempt: id.Attempt})
 }

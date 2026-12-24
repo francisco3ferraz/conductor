@@ -35,7 +35,7 @@ func registerWorker(t *testing.T, fsm *FSM, id string) {
 func assignedJob(t *testing.T, fsm *FSM) string {
 	t.Helper()
 	registerWorker(t, fsm, "worker-1")
-	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3)
 	require.NoError(t, apply(t, fsm, commandSubmitJob, submitJobPayload{Job: j}))
 	require.NoError(t, apply(t, fsm, commandAssignJob, assignJobPayload{JobID: j.ID, WorkerID: "worker-1"}))
 	return j.ID
@@ -164,29 +164,22 @@ func TestCompletionFromPreviousAssigneeIsRejected(t *testing.T) {
 // Attempt 1 was taken back and worker-1 was given the job again, so only the
 // attempt number tells its late reports from those of attempt 2.
 func TestReportsFromAnEarlierAttemptOnTheSameWorkerAreRejected(t *testing.T) {
-	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
-	for _, running := range []bool{false, true} {
-		fsm := newFSM()
-		id := assignedJob(t, fsm)
-		require.NoError(t, apply(t, fsm, commandUnassignJob, unassignJobPayload{JobID: id, Attempt: 1}))
-		require.NoError(t, apply(t, fsm, commandAssignJob, assignJobPayload{JobID: id, WorkerID: "worker-1"}))
-		if running {
-			require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: id, Attempt: 2, WorkerID: "worker-1", StartedAt: at}))
-		}
-		before, err := fsm.Job(id)
-		require.NoError(t, err)
+	fsm := newFSM()
+	id := assignedJob(t, fsm)
+	require.NoError(t, apply(t, fsm, commandUnassignJob, unassignJobPayload{JobID: id, Attempt: 1}))
+	require.NoError(t, apply(t, fsm, commandAssignJob, assignJobPayload{JobID: id, WorkerID: "worker-1"}))
+	before, err := fsm.Job(id)
+	require.NoError(t, err)
 
-		for cmd, payload := range map[string]any{
-			commandStartJob:    startJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", StartedAt: at.Add(time.Minute)},
-			commandCompleteJob: completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}},
-			commandFailJob:     failJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Error: "late"},
-			commandUnassignJob: unassignJobPayload{JobID: id, Attempt: 1},
-		} {
-			assert.ErrorContains(t, apply(t, fsm, cmd, payload), "is on attempt 2, not 1", "%s, running %t", cmd, running)
-			after, err := fsm.Job(id)
-			require.NoError(t, err)
-			assert.Equal(t, before, after, "%s, running %t", cmd, running)
-		}
+	for cmd, payload := range map[string]any{
+		commandCompleteJob: completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}},
+		commandFailJob:     failJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Error: "late"},
+		commandUnassignJob: unassignJobPayload{JobID: id, Attempt: 1},
+	} {
+		assert.ErrorContains(t, apply(t, fsm, cmd, payload), "is on attempt 2, not 1", cmd)
+		after, err := fsm.Job(id)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, cmd)
 	}
 }
 
@@ -259,33 +252,18 @@ func TestDeleteOldJobsKeepsEverythingStillNeeded(t *testing.T) {
 	require.NoError(t, apply(t, fsm, commandRetryFromDLQ, retryFromDLQPayload{JobID: dead}))
 }
 
-func TestUnassignRejectsAJobThatIsRunning(t *testing.T) {
+func TestUnassignRejectsAJobThatHasEnded(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", StartedAt: time.Now()}))
+	require.NoError(t, apply(t, fsm, commandCancelJob, cancelJobPayload{JobID: id}))
 	before, err := fsm.Job(id)
 	require.NoError(t, err)
 
-	assert.EqualError(t, apply(t, fsm, commandUnassignJob, unassignJobPayload{JobID: id, Attempt: 1}), "cannot unassign job "+id+" in status running")
+	assert.EqualError(t, apply(t, fsm, commandUnassignJob, unassignJobPayload{JobID: id, Attempt: 1}), "cannot unassign job "+id+" in status cancelled")
 
 	after, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-}
-
-func TestStartJobRecordsRunningSinceGivenTime(t *testing.T) {
-	fsm := newFSM()
-	id := assignedJob(t, fsm)
-	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
-
-	assert.Error(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-2", StartedAt: at}), "not worker-2's job")
-	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", StartedAt: at}))
-	assert.Error(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", StartedAt: at.Add(time.Minute)}), "already running")
-
-	j, err := fsm.Job(id)
-	require.NoError(t, err)
-	assert.Equal(t, job.StatusRunning, j.Status)
-	assert.True(t, at.Equal(j.StartedAt), "StartedAt = %v, want %v", j.StartedAt, at)
 }
 
 func TestJobEndTimesComeFromThePayload(t *testing.T) {
@@ -311,8 +289,7 @@ func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {
 	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
 	earlier := at.Add(-time.Minute)
 
-	assigned, running, completed := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: earlier}))
+	first, second, completed := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
 	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}, At: earlier}))
 	lastAttempt := assignedJob(t, fsm)
 	for attempt := range int64(2) {
@@ -334,8 +311,8 @@ func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {
 		failedAttempts int
 		endedAt        time.Time
 	}{
-		{"assigned", assigned, job.StatusPending, "", 1, at},
-		{"running", running, job.StatusPending, "", 1, at},
+		{"assigned", first, job.StatusPending, "", 1, at},
+		{"also assigned", second, job.StatusPending, "", 1, at},
 		{"on its last attempt", lastAttempt, job.StatusFailed, "worker-1", 3, at},
 		{"completed", completed, job.StatusCompleted, "worker-1", 0, earlier},
 		{"on another worker", others, job.StatusAssigned, "worker-2", 0, time.Time{}},

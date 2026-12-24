@@ -39,7 +39,6 @@ type FSM struct {
 const (
 	commandSubmitJob      = "submit_job"
 	commandAssignJob      = "assign_job"
-	commandStartJob       = "start_job"
 	commandUnassignJob    = "unassign_job"
 	commandCompleteJob    = "complete_job"
 	commandFailJob        = "fail_job"
@@ -65,13 +64,6 @@ type submitJobPayload struct {
 type assignJobPayload struct {
 	JobID    string `json:"job_id"`
 	WorkerID string `json:"worker_id"`
-}
-
-type startJobPayload struct {
-	JobID     string    `json:"job_id"`
-	Attempt   int64     `json:"attempt"`
-	WorkerID  string    `json:"worker_id"`
-	StartedAt time.Time `json:"started_at"`
 }
 
 type unassignJobPayload struct {
@@ -147,8 +139,6 @@ func (f *FSM) Apply(log *raft.Log) any {
 		return f.applySubmitJob(cmd.Payload)
 	case commandAssignJob:
 		return f.applyAssignJob(cmd.Payload)
-	case commandStartJob:
-		return f.applyStartJob(cmd.Payload)
 	case commandUnassignJob:
 		return f.applyUnassignJob(cmd.Payload)
 	case commandCompleteJob:
@@ -225,27 +215,6 @@ func (f *FSM) applyAssignJob(payload json.RawMessage) any {
 	return &assigned
 }
 
-func (f *FSM) applyStartJob(payload json.RawMessage) any {
-	var p startJobPayload
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return fmt.Errorf("failed to unmarshal startJobPayload: %w", err)
-	}
-
-	j, err := f.jobOnAttempt(p.JobID, p.Attempt)
-	if err != nil {
-		return fmt.Errorf("StartJob: %w", err)
-	}
-	if j.AssignedTo != p.WorkerID {
-		return fmt.Errorf("StartJob: job %s is assigned to %q, not %q", p.JobID, j.AssignedTo, p.WorkerID)
-	}
-	if err := j.Start(p.StartedAt); err != nil {
-		return fmt.Errorf("failed to start job %s: %w", p.JobID, err)
-	}
-
-	f.logger.Debug("Job running", zap.String("job_id", p.JobID), zap.String("worker_id", p.WorkerID))
-	return nil
-}
-
 func (f *FSM) applyUnassignJob(payload json.RawMessage) any {
 	var p unassignJobPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
@@ -283,18 +252,14 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) any {
 		return fmt.Errorf("CompleteJob: job %s is assigned to %q, not %q", p.JobID, job.AssignedTo, p.WorkerID)
 	}
 
-	var duration float64
-	if !job.StartedAt.IsZero() {
-		duration = p.At.Sub(job.StartedAt).Seconds()
-	}
-
 	if err := job.Complete(p.Result, p.At); err != nil {
 		return fmt.Errorf("failed to complete job %s: %w", p.JobID, err)
 	}
 
 	f.logger.Debug("Job completed", zap.String("job_id", p.JobID))
 
-	f.metrics.UpdateJobMetrics("completed", duration)
+	f.metrics.JobsTotal.WithLabelValues("completed").Inc()
+	f.metrics.JobDuration.Observe(float64(p.Result.DurationMs) / 1000)
 
 	return nil
 }
@@ -335,7 +300,7 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 		zap.Int("failed_attempts", j.FailedAttempts),
 		zap.Int("max_attempts", j.MaxAttempts))
 
-	f.metrics.UpdateJobMetrics("failed", 0)
+	f.metrics.JobsTotal.WithLabelValues("failed").Inc()
 	if j.Status == job.StatusFailed {
 		f.metrics.DLQMovements.Inc()
 	}
@@ -417,7 +382,7 @@ func (f *FSM) applyRemoveWorker(payload json.RawMessage) any {
 	delete(f.workers, p.WorkerID)
 
 	for _, j := range f.jobs {
-		if j.AssignedTo != p.WorkerID || (j.Status != job.StatusAssigned && j.Status != job.StatusRunning) {
+		if j.AssignedTo != p.WorkerID || j.Status != job.StatusAssigned {
 			continue
 		}
 		if err := f.failJob(j, fmt.Sprintf("worker %s failed", p.WorkerID), p.At); err != nil {
@@ -482,8 +447,7 @@ func copyAll(jobs map[string]*job.Job) []*job.Job {
 	return copies
 }
 
-// JobCounts counts assigned and running jobs together, as active.
-func (f *FSM) JobCounts() (pending, active, dead int) {
+func (f *FSM) JobCounts() (pending, assigned, dead int) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
@@ -491,11 +455,11 @@ func (f *FSM) JobCounts() (pending, active, dead int) {
 		switch j.Status {
 		case job.StatusPending:
 			pending++
-		case job.StatusAssigned, job.StatusRunning:
-			active++
+		case job.StatusAssigned:
+			assigned++
 		}
 	}
-	return pending, active, len(f.deadLetterQueue)
+	return pending, assigned, len(f.deadLetterQueue)
 }
 
 func (f *FSM) Worker(id string) (*WorkerInfo, error) {

@@ -13,8 +13,7 @@ service WorkerService {
 }
 
 message AssignJobRequest {
-  string worker_id = 1;
-  Job job = 2;
+  Job job = 1; // Only id, url, body, priority, created_at and attempt
 }
 
 message AssignJobResponse {
@@ -23,10 +22,9 @@ message AssignJobResponse {
 }
 
 message WorkerCancelJobRequest {
-  string worker_id = 1;
-  string job_id = 2;
+  string job_id = 1;
+  int64 attempt = 2;
   string reason = 3; // only logged
-  int64 attempt = 4;
 }
 
 message WorkerCancelJobResponse {

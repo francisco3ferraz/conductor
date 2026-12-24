@@ -48,7 +48,7 @@ func (m *fakeMaster) Heartbeat(_ context.Context, req *proto.HeartbeatRequest) (
 	}
 	m.heartbeats++
 	m.activeJobs = req.Stats.GetActiveJobs()
-	return &proto.HeartbeatResponse{Ack: true}, nil
+	return &proto.HeartbeatResponse{}, nil
 }
 
 func (m *fakeMaster) RegisterWorker(_ context.Context, req *proto.RegisterWorkerRequest) (*proto.RegisterWorkerResponse, error) {
@@ -71,12 +71,12 @@ func (m *fakeMaster) ReportResult(ctx context.Context, req *proto.ReportResultRe
 		return &proto.ReportResultResponse{NotLeader: true, LeaderAddr: m.leaderHint}, nil
 	}
 	if m.rejectResult {
-		return &proto.ReportResultResponse{Message: "job not found"}, nil
+		return nil, status.Error(codes.NotFound, "job not found")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.results = append(m.results, req.JobId)
-	return &proto.ReportResultResponse{Success: true}, nil
+	return &proto.ReportResultResponse{}, nil
 }
 
 func (m *fakeMaster) calls() (registered, results []string) {
@@ -272,7 +272,7 @@ func TestStoppingWorkerReportsNoFreeSlot(t *testing.T) {
 	leader := &fakeMaster{leader: true}
 	c := newTestClient(t, serve(t, leader))
 	queue := NewJobQueue(NewExecutor(nil, zap.NewNop()), nil, 4, zap.NewNop())
-	require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(1)))
+	require.NoError(t, queue.Enqueue(attemptOfJ(1)))
 
 	require.NoError(t, c.Heartbeat(testCtx(t), queue))
 	assert.Equal(t, int32(1), leader.activeJobs)

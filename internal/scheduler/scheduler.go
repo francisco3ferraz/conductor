@@ -30,8 +30,6 @@ type Scheduler struct {
 	logger   *zap.Logger
 	cfg      *config.Config
 
-	policy policy
-
 	workerConns *rpc.ConnPool
 
 	metrics *metrics.Metrics
@@ -53,7 +51,6 @@ func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, w
 		applier:     consensus.NewApplier(raftNode, cfg.Raft.ApplyTimeout),
 		logger:      logger,
 		cfg:         cfg,
-		policy:      newPolicy(cfg.Scheduler.SchedulingPolicy),
 		workerConns: rpc.NewConnPool(workerCreds),
 		metrics:     metrics,
 		loads:       make(map[string]workerLoad),
@@ -69,7 +66,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.watchLeadership(ctx)
 	go s.watchWorkers(ctx)
 
-	s.logger.Info("Scheduler started", zap.String("policy", s.policy.name()))
+	s.logger.Info("Scheduler started")
 
 	for {
 		select {
@@ -82,7 +79,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 		case <-ticker.C:
 			if s.leading() {
 				s.schedulePendingJobs(ctx)
-				s.checkJobTimeouts(ctx)
 				s.deleteOldJobs(time.Now())
 			}
 		}
@@ -145,37 +141,6 @@ func (s *Scheduler) Stop() {
 	s.logger.Info("Scheduler stopped")
 }
 
-func (s *Scheduler) checkJobTimeouts(ctx context.Context) {
-	jobs := s.fsm.ListJobs()
-
-	for _, j := range jobs {
-		if j.IsTimeout() {
-			s.logger.Warn("Job timed out",
-				zap.String("job_id", j.ID),
-				zap.String("worker_id", j.AssignedTo),
-				zap.Duration("timeout", j.TimeoutDuration()),
-				zap.Duration("elapsed", time.Since(j.StartedAt)),
-			)
-
-			timeoutErr := fmt.Sprintf("job timed out after %v", j.TimeoutDuration())
-			if err := s.applier.FailJob(j.AttemptID(), j.AssignedTo, timeoutErr); err != nil {
-				s.logger.Error("Failed to timeout job",
-					zap.String("job_id", j.ID),
-					zap.Error(err),
-				)
-				continue
-			}
-			if err := s.CancelJobOnWorker(ctx, j.AttemptID(), j.AssignedTo, "timeout"); err != nil {
-				s.logger.Error("Failed to cancel job on worker",
-					zap.String("job_id", j.ID),
-					zap.String("worker_id", j.AssignedTo),
-					zap.Error(err),
-				)
-			}
-		}
-	}
-}
-
 func (s *Scheduler) deleteOldJobs(now time.Time) {
 	endedBy := now.Add(-s.cfg.Scheduler.JobRetention)
 	if !slices.ContainsFunc(s.fsm.ListJobs(), func(j *job.Job) bool { return j.EndedForGoodBy(endedBy) }) {
@@ -206,7 +171,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		j := queue.dequeue()
 
 		start := time.Now()
-		worker := s.policy.selectWorker(j, s.availableWorkers())
+		worker := s.leastLoadedWorker()
 		if worker == nil {
 			s.logger.Debug("No available workers")
 			break
@@ -219,20 +184,18 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
 			)
-			s.metrics.SchedulingAttempts.WithLabelValues(s.policy.name(), "raft_error").Inc()
-			s.metrics.AssignmentFailures.WithLabelValues("raft_error").Inc()
+			s.metrics.SchedulingAttempts.WithLabelValues("raft_error").Inc()
 			continue
 		}
 
-		if err := s.sendJobToWorker(ctx, assigned, worker.WorkerInfo); err != nil {
+		if err := s.sendJobToWorker(ctx, assigned, worker); err != nil {
 			s.logger.Error("Failed to send job to worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
 				zap.Error(err),
 			)
 
-			s.metrics.SchedulingAttempts.WithLabelValues(s.policy.name(), "send_error").Inc()
-			s.metrics.AssignmentFailures.WithLabelValues("send_error").Inc()
+			s.metrics.SchedulingAttempts.WithLabelValues("send_error").Inc()
 
 			err := s.applier.UnassignJob(assigned.AttemptID())
 			switch {
@@ -246,7 +209,7 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			continue
 		}
 
-		s.metrics.SchedulingAttempts.WithLabelValues(s.policy.name(), "success").Inc()
+		s.metrics.SchedulingAttempts.WithLabelValues("success").Inc()
 		s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
 
 		// The worker's next heartbeat corrects this; until then later jobs in
@@ -278,32 +241,16 @@ func (s *Scheduler) attemptEnded(id job.AttemptID) bool {
 	if err != nil {
 		return false
 	}
-	active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
-	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && !active
-}
-
-// recordStarts moves the jobs a worker reports running from assigned to
-// running in Raft, which starts their timeout.
-func (s *Scheduler) recordStarts(workerID string, running []*proto.JobAttempt, now time.Time) {
-	for _, a := range running {
-		id := job.AttemptID{JobID: a.JobId, Attempt: a.Attempt}
-		j, err := s.fsm.Job(id.JobID)
-		if err != nil || j.AttemptID() != id || j.AssignedTo != workerID || j.Status != job.StatusAssigned {
-			continue // already recorded, or no longer this worker's attempt
-		}
-		if err := s.applier.StartJob(id, workerID, now); err != nil {
-			s.logger.Error("Failed to record job start", zap.String("job_id", id.JobID), zap.Error(err))
-		}
-	}
+	return j.Attempt > id.Attempt || j.Attempt == id.Attempt && j.Status != job.StatusAssigned
 }
 
 // lostAssignmentGrace is how long a job assigned to a worker may be missing
-// from its heartbeats before it is re-queued.
+// from its heartbeats before its attempt fails.
 func (s *Scheduler) lostAssignmentGrace() time.Duration {
 	return s.cfg.Scheduler.AssignmentTimeout + 2*s.cfg.Worker.HeartbeatInterval
 }
 
-// reconcileAssignments re-queues jobs that Raft gives to workerID but the
+// reconcileAssignments fails the attempts that Raft gives to workerID but the
 // worker does not hold.
 func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.JobAttempt, now time.Time) {
 	held := make(map[job.AttemptID]bool, len(heldAttempts))
@@ -319,8 +266,7 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 	missing := make(map[job.AttemptID]time.Time)
 	for _, j := range s.fsm.ListJobs() {
 		id := j.AttemptID()
-		active := j.Status == job.StatusAssigned || j.Status == job.StatusRunning
-		if j.AssignedTo != workerID || !active || held[id] {
+		if j.AssignedTo != workerID || j.Status != job.StatusAssigned || held[id] {
 			continue
 		}
 		since, seen := prev[id]
@@ -331,25 +277,19 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 			missing[id] = since
 			continue
 		}
-		var err error
-		if j.Status == job.StatusAssigned {
-			err = s.applier.UnassignJob(id)
-		} else {
-			err = s.applier.FailJob(id, workerID, fmt.Sprintf("worker %s no longer holds the job", workerID))
-		}
+		err := s.applier.FailJob(id, workerID, fmt.Sprintf("worker %s does not hold the job", workerID))
 		if errors.Is(err, consensus.ErrRejected) {
-			s.logger.Info("Job moved on, not re-queued", zap.String("job_id", j.ID), zap.Error(err))
+			s.logger.Info("Job moved on, attempt not failed", zap.String("job_id", j.ID), zap.Error(err))
 			continue
 		}
 		if err != nil {
-			s.logger.Error("Failed to re-queue lost job", zap.String("job_id", j.ID), zap.Error(err))
+			s.logger.Error("Failed to fail lost attempt", zap.String("job_id", j.ID), zap.Error(err))
 			missing[id] = since
 			continue
 		}
-		s.logger.Warn("Re-queued job its worker does not hold",
+		s.logger.Warn("Failed attempt its worker does not hold",
 			zap.String("job_id", j.ID),
 			zap.String("worker_id", workerID),
-			zap.String("was", j.Status.String()),
 			zap.Duration("missing_for", now.Sub(since)),
 		)
 	}

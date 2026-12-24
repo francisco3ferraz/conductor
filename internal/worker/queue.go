@@ -19,20 +19,15 @@ type ResultReporter interface {
 	ReportResult(ctx context.Context, id job.AttemptID, result *job.Result) error
 }
 
-type queuedJob struct {
-	job *job.Job
-	ctx context.Context
-}
-
-type jobHeap []*queuedJob
+type jobHeap []*job.Job
 
 func (h jobHeap) Len() int { return len(h) }
 
 func (h jobHeap) Less(i, j int) bool {
-	if h[i].job.Priority != h[j].job.Priority {
-		return h[i].job.Priority > h[j].job.Priority
+	if h[i].Priority != h[j].Priority {
+		return h[i].Priority > h[j].Priority
 	}
-	return h[i].job.CreatedAt.Before(h[j].job.CreatedAt)
+	return h[i].CreatedAt.Before(h[j].CreatedAt)
 }
 
 func (h jobHeap) Swap(i, j int) {
@@ -40,7 +35,7 @@ func (h jobHeap) Swap(i, j int) {
 }
 
 func (h *jobHeap) Push(x any) {
-	*h = append(*h, x.(*queuedJob))
+	*h = append(*h, x.(*job.Job))
 }
 
 func (h *jobHeap) Pop() any {
@@ -145,7 +140,7 @@ func (jq *JobQueue) Stop() {
 
 // Enqueue adds a job to the priority queue and cancels its earlier attempts. An
 // attempt older than one already held is refused.
-func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) error {
+func (jq *JobQueue) Enqueue(j *job.Job) error {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()
 
@@ -162,7 +157,7 @@ func (jq *JobQueue) Enqueue(ctx context.Context, j *job.Job) error {
 		jq.cancelLocked(id)
 	}
 
-	heap.Push(&jq.queue, &queuedJob{job: j, ctx: ctx})
+	heap.Push(&jq.queue, j)
 	jq.held[j.AttemptID()] = struct{}{}
 
 	jq.logger.Debug("Job enqueued",
@@ -193,61 +188,38 @@ func (jq *JobQueue) worker(id int) {
 
 		// Unqueue and start under one lock, so Cancel always finds a job
 		// either queued or running.
-		item := heap.Pop(&jq.queue).(*queuedJob)
-		jobCtx, cancel := context.WithCancel(item.ctx)
+		j := heap.Pop(&jq.queue).(*job.Job)
+		jobCtx, cancel := context.WithCancel(jq.jobsCtx)
 		current := &execution{cancel: cancel, stopped: make(chan struct{})}
 		var earlier []*execution // attempts of this job that Enqueue cancelled
-		err := item.job.Start(time.Now())
-		if err == nil {
-			for id, e := range jq.running {
-				if id.JobID == item.job.ID {
-					earlier = append(earlier, e)
-				}
+		for id, e := range jq.running {
+			if id.JobID == j.ID {
+				earlier = append(earlier, e)
 			}
-			jq.running[item.job.AttemptID()] = current
 		}
+		jq.running[j.AttemptID()] = current
 		jq.mu.Unlock()
 
 		jq.logger.Info("Processing job from queue",
-			zap.String("job_id", item.job.ID),
-			zap.Int("priority", item.job.Priority),
+			zap.String("job_id", j.ID),
+			zap.Int("priority", j.Priority),
 			zap.Int("worker_id", id))
-
-		if err != nil {
-			cancel()
-			jq.logger.Error("Failed to start job",
-				zap.String("job_id", item.job.ID),
-				zap.Error(err))
-			if jq.reporter != nil {
-				failResult := &job.Result{
-					Success: false,
-					Error:   fmt.Sprintf("failed to start job: %v", err),
-				}
-				if reportErr := jq.reporter.ReportResult(jq.reportsCtx, item.job.AttemptID(), failResult); reportErr != nil {
-					jq.logger.Error("Failed to report job start failure", zap.Error(reportErr))
-				}
-			}
-			jq.release(item.job.AttemptID())
-			continue
-		}
 
 		for _, e := range earlier {
 			<-e.stopped
 		}
-		detach := context.AfterFunc(jq.jobsCtx, cancel)
-		result := jq.executor.Execute(jobCtx, item.job)
-		detach()
+		result := jq.executor.Execute(jobCtx, j)
 		cancel()
 		close(current.stopped)
 
 		if jq.reporter != nil {
-			if err := jq.reporter.ReportResult(jq.reportsCtx, item.job.AttemptID(), result); err != nil {
+			if err := jq.reporter.ReportResult(jq.reportsCtx, j.AttemptID(), result); err != nil {
 				jq.logger.Error("Failed to report job result",
-					zap.String("job_id", item.job.ID),
+					zap.String("job_id", j.ID),
 					zap.Error(err))
 			}
 		}
-		jq.release(item.job.AttemptID())
+		jq.release(j.AttemptID())
 	}
 }
 
@@ -264,7 +236,7 @@ func (jq *JobQueue) cancelLocked(id job.AttemptID) bool {
 		e.cancel()
 		return true
 	}
-	i := slices.IndexFunc(jq.queue, func(item *queuedJob) bool { return item.job.AttemptID() == id })
+	i := slices.IndexFunc(jq.queue, func(j *job.Job) bool { return j.AttemptID() == id })
 	if i < 0 {
 		return false
 	}
@@ -281,18 +253,16 @@ func (jq *JobQueue) release(id job.AttemptID) {
 	delete(jq.running, id)
 }
 
-func (jq *JobQueue) Running() []*proto.JobAttempt {
-	jq.mu.Lock()
-	defer jq.mu.Unlock()
-	return attemptsToProto(jq.running)
-}
-
 // Held returns every attempt this worker holds: queued, running, or with its
 // result not yet delivered.
 func (jq *JobQueue) Held() []*proto.JobAttempt {
 	jq.mu.Lock()
 	defer jq.mu.Unlock()
-	return attemptsToProto(jq.held)
+	list := make([]*proto.JobAttempt, 0, len(jq.held))
+	for id := range jq.held {
+		list = append(list, &proto.JobAttempt{JobId: id.JobID, Attempt: id.Attempt})
+	}
+	return list
 }
 
 // load is the number of slots the leader must count as taken. A stopping worker
@@ -304,12 +274,4 @@ func (jq *JobQueue) load() int {
 		return jq.workers
 	}
 	return len(jq.held)
-}
-
-func attemptsToProto[V any](attempts map[job.AttemptID]V) []*proto.JobAttempt {
-	list := make([]*proto.JobAttempt, 0, len(attempts))
-	for id := range attempts {
-		list = append(list, &proto.JobAttempt{JobId: id.JobID, Attempt: id.Attempt})
-	}
-	return list
 }

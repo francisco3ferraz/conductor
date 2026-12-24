@@ -35,10 +35,17 @@ func received(ids chan string) []string {
 	return list
 }
 
+// running returns how many attempts have started executing.
+func running(jq *JobQueue) int {
+	jq.mu.Lock()
+	defer jq.mu.Unlock()
+	return len(jq.running)
+}
+
 // pushedJob is a job as the leader pushes it: already assigned.
 func pushedJob(t *testing.T, priority int) *job.Job {
 	t.Helper()
-	j := job.New(testURL, []byte("{}"), priority, 3, 0)
+	j := job.New(testURL, []byte("{}"), priority, 3)
 	require.NoError(t, j.Assign("test-worker"))
 	return j
 }
@@ -49,7 +56,7 @@ func TestJobQueue_RunsHighestPriorityFirst(t *testing.T) {
 		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		low, high, med := pushedJob(t, 1), pushedJob(t, 10), pushedJob(t, 5)
 		for _, j := range []*job.Job{low, high, med} {
-			require.NoError(t, queue.Enqueue(t.Context(), j))
+			require.NoError(t, queue.Enqueue(j))
 		}
 
 		queue.Start()
@@ -70,7 +77,7 @@ func TestJobQueue_RunsOldestFirstAmongEqualPriorities(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		for _, i := range []int{2, 0, 1} {
-			require.NoError(t, queue.Enqueue(t.Context(), jobs[i]))
+			require.NoError(t, queue.Enqueue(jobs[i]))
 		}
 
 		queue.Start()
@@ -91,11 +98,11 @@ func TestJobQueue_RunsAsManyJobsAtOnceAsItHasSlots(t *testing.T) {
 		for range 10 {
 			j := pushedJob(t, 5)
 			ids = append(ids, j.ID)
-			require.NoError(t, queue.Enqueue(t.Context(), j))
+			require.NoError(t, queue.Enqueue(j))
 		}
 
 		synctest.Wait()
-		assert.Len(t, queue.Running(), 3)
+		assert.Equal(t, 3, running(queue))
 		assert.Len(t, queue.Held(), 10)
 
 		time.Sleep(30 * time.Second)
@@ -116,31 +123,6 @@ func (b *blockingReporter) ReportResult(_ context.Context, id job.AttemptID, _ *
 	return nil
 }
 
-func TestJobQueue_ListsOnlyStartedJobsAsRunning(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		reporter := &blockingReporter{reporting: make(chan string, 2), release: make(chan struct{})}
-		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
-		queue.Start()
-		defer queue.Stop()
-
-		first, second := pushedJob(t, 5), pushedJob(t, 5)
-		require.NoError(t, queue.Enqueue(t.Context(), first))
-		require.Equal(t, first.ID, <-reporter.reporting)
-
-		// first is stuck delivering its result, so second waits in the queue.
-		require.NoError(t, queue.Enqueue(t.Context(), second))
-		synctest.Wait()
-		assert.ElementsMatch(t, []*proto.JobAttempt{{JobId: first.ID, Attempt: 1}, {JobId: second.ID, Attempt: 1}}, queue.Held())
-		assert.Equal(t, []*proto.JobAttempt{{JobId: first.ID, Attempt: 1}}, queue.Running())
-
-		close(reporter.release)
-		require.Equal(t, second.ID, <-reporter.reporting)
-		synctest.Wait()
-		assert.Empty(t, queue.Held())
-		assert.Empty(t, queue.Running())
-	})
-}
-
 func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &blockingReporter{reporting: make(chan string, 1), release: make(chan struct{})}
@@ -149,7 +131,7 @@ func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
 		defer queue.Stop()
 
 		j := pushedJob(t, 5)
-		require.NoError(t, queue.Enqueue(t.Context(), j))
+		require.NoError(t, queue.Enqueue(j))
 		assert.Equal(t, []*proto.JobAttempt{{JobId: j.ID, Attempt: 1}}, queue.Held(), "held from the moment it is queued")
 
 		require.Equal(t, j.ID, <-reporter.reporting)
@@ -176,8 +158,8 @@ func TestJobQueue_DropsRefusedResult(t *testing.T) {
 	queue.Start()
 
 	j := pushedJob(t, 5)
-	queue.Enqueue(context.Background(), j)
-	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
+	queue.Enqueue(j)
+	require.Eventually(t, func() bool { return running(queue) == 1 }, 5*time.Second, time.Millisecond)
 	require.True(t, queue.Cancel(j.AttemptID()))
 
 	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)
@@ -187,17 +169,17 @@ func TestJobQueue_DropsRefusedResult(t *testing.T) {
 
 // attemptOfJ is one attempt of job "j".
 func attemptOfJ(attempt int64) *job.Job {
-	return &job.Job{ID: "j", Attempt: attempt, URL: testURL, Status: job.StatusAssigned}
+	return &job.Job{ID: "j", Attempt: attempt, URL: testURL}
 }
 
 func TestJobQueue_NewerAttemptReplacesQueuedOne(t *testing.T) {
 	queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), nil, 1, zap.NewNop()) // not started: jobs stay queued
 
-	require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(1)))
-	require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(3)))
+	require.NoError(t, queue.Enqueue(attemptOfJ(1)))
+	require.NoError(t, queue.Enqueue(attemptOfJ(3)))
 	assert.Equal(t, []*proto.JobAttempt{{JobId: "j", Attempt: 3}}, queue.Held())
 
-	assert.EqualError(t, queue.Enqueue(context.Background(), attemptOfJ(2)), "already holds attempt 3 of job j, not taking attempt 2")
+	assert.EqualError(t, queue.Enqueue(attemptOfJ(2)), "already holds attempt 3 of job j, not taking attempt 2")
 	assert.Equal(t, []*proto.JobAttempt{{JobId: "j", Attempt: 3}}, queue.Held())
 	assert.Len(t, queue.queue, 1)
 }
@@ -232,22 +214,22 @@ func TestJobQueue_ShutdownDeliversTheResultsOfHeldJobs(t *testing.T) {
 		reporter := &leaderReporter{start: time.Now(), deliveries: make(chan delivery, 10)}
 		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
-		running, queued := pushedJob(t, 5), pushedJob(t, 1)
-		require.NoError(t, queue.Enqueue(t.Context(), running))
-		require.NoError(t, queue.Enqueue(t.Context(), queued))
+		first, second := pushedJob(t, 5), pushedJob(t, 1)
+		require.NoError(t, queue.Enqueue(first))
+		require.NoError(t, queue.Enqueue(second))
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 
 		queue.Shutdown(ctx)
 
 		require.Len(t, reporter.deliveries, 2)
-		for _, want := range []string{running.ID, queued.ID} {
+		for _, want := range []string{first.ID, second.ID} {
 			got := <-reporter.deliveries
 			assert.Equal(t, want, got.jobID)
 			assert.Empty(t, got.errMsg)
 		}
 		assert.NoError(t, ctx.Err(), "it returns as soon as the jobs are done")
-		assert.EqualError(t, queue.Enqueue(t.Context(), pushedJob(t, 5)), "worker is stopping")
+		assert.EqualError(t, queue.Enqueue(pushedJob(t, 5)), "worker is stopping")
 	})
 }
 
@@ -257,7 +239,7 @@ func TestJobQueue_ShutdownCancelsAndReportsJobsThatTakeTooLong(t *testing.T) {
 		queue := NewJobQueue(newTestExecutor(never, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
 		for _, id := range []string{"running", "queued"} {
-			require.NoError(t, queue.Enqueue(t.Context(), &job.Job{ID: id, Attempt: 1, URL: testURL, Status: job.StatusAssigned}))
+			require.NoError(t, queue.Enqueue(&job.Job{ID: id, Attempt: 1, URL: testURL}))
 			synctest.Wait()
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -276,7 +258,7 @@ func TestJobQueue_ShutdownEndsWithoutALeader(t *testing.T) {
 		start := time.Now()
 		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), &leaderReporter{down: true}, 1, zap.NewNop())
 		queue.Start()
-		require.NoError(t, queue.Enqueue(t.Context(), pushedJob(t, 5)))
+		require.NoError(t, queue.Enqueue(pushedJob(t, 5)))
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 
@@ -315,12 +297,12 @@ func TestJobQueue_NeverRunsTwoAttemptsOfAJobAtOnce(t *testing.T) {
 
 	const last = 300
 	for attempt := int64(1); attempt <= last; attempt++ {
-		require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(attempt)))
+		require.NoError(t, queue.Enqueue(attemptOfJ(attempt)))
 		time.Sleep(time.Duration(attempt%4) * 50 * time.Microsecond)
 	}
 	require.Eventually(t, func() bool {
 		held := queue.Held()
-		return len(held) == 1 && held[0].Attempt == last && len(queue.Running()) == 1
+		return len(held) == 1 && held[0].Attempt == last && running(queue) == 1
 	}, 5*time.Second, time.Millisecond)
 	require.True(t, queue.Cancel(job.AttemptID{JobID: "j", Attempt: last}))
 	require.Eventually(t, func() bool { return len(queue.Held()) == 0 }, 5*time.Second, time.Millisecond)

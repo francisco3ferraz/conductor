@@ -151,16 +151,11 @@ func (c *Client) Close() error {
 
 // SubmitJob returns the ID of a job that posts body, which must be JSON, to url.
 func (c *Client) SubmitJob(ctx context.Context, url string, body []byte, priority, maxAttempts int32) (string, error) {
-	return c.SubmitJobWithTimeout(ctx, url, body, priority, maxAttempts, 0)
-}
-
-func (c *Client) SubmitJobWithTimeout(ctx context.Context, url string, body []byte, priority, maxAttempts int32, timeoutSeconds int64) (string, error) {
 	resp, err := c.client.SubmitJob(ctx, &proto.SubmitJobRequest{
-		Url:            url,
-		Body:           body,
-		Priority:       priority,
-		MaxAttempts:    maxAttempts,
-		TimeoutSeconds: timeoutSeconds,
+		Url:         url,
+		Body:        body,
+		Priority:    priority,
+		MaxAttempts: maxAttempts,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to submit job: %w", err)
@@ -195,17 +190,9 @@ func (c *Client) ListJobs(ctx context.Context, limit, offset int32) ([]*proto.Jo
 }
 
 func (c *Client) CancelJob(ctx context.Context, jobID string) error {
-	resp, err := c.client.CancelJob(ctx, &proto.CancelJobRequest{
-		JobId: jobID,
-	})
-	if err != nil {
+	if _, err := c.client.CancelJob(ctx, &proto.CancelJobRequest{JobId: jobID}); err != nil {
 		return fmt.Errorf("failed to cancel job: %w", err)
 	}
-
-	if !resp.Success {
-		return fmt.Errorf("cancel failed: %s", resp.Message)
-	}
-
 	return nil
 }
 

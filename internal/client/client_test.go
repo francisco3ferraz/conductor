@@ -105,7 +105,7 @@ func TestClient_SendsToken(t *testing.T) {
 			mock := &MockMasterServer{
 				cancelJobFunc: func(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
 					authorization = metadata.ValueFromIncomingContext(ctx, "authorization")
-					return &proto.CancelJobResponse{Success: true}, nil
+					return &proto.CancelJobResponse{}, nil
 				},
 			}
 			addr := startMockServer(t, mock, tt.serverOptions...)
@@ -136,7 +136,7 @@ func TestWithTLS_UsesEveryOptionGiven(t *testing.T) {
 	cancelJob := func(t *testing.T, clientAuth tls.ClientAuthType, option Option) error {
 		mock := &MockMasterServer{
 			cancelJobFunc: func(context.Context, *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
-				return &proto.CancelJobResponse{Success: true}, nil
+				return &proto.CancelJobResponse{}, nil
 			},
 		}
 		addr := startMockServer(t, mock, grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: clientAuth})))
@@ -163,7 +163,7 @@ func TestWithTLS_UsesEveryOptionGiven(t *testing.T) {
 	})
 }
 
-func TestClient_SubmitJobWithTimeout(t *testing.T) {
+func TestClient_SubmitJob(t *testing.T) {
 	var sent *proto.SubmitJobRequest
 	mock := &MockMasterServer{
 		submitJobFunc: func(ctx context.Context, req *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error) {
@@ -178,7 +178,7 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobID, err := client.SubmitJobWithTimeout(ctx, "https://receiver.test/hook", []byte(`{"n": 1}`), 5, 3, 60)
+	jobID, err := client.SubmitJob(ctx, "https://receiver.test/hook", []byte(`{"n": 1}`), 5, 3)
 
 	require.NoError(t, err)
 	assert.Equal(t, "job-test-123", jobID)
@@ -186,7 +186,6 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	assert.Equal(t, `{"n": 1}`, string(sent.Body))
 	assert.Equal(t, int32(5), sent.Priority)
 	assert.Equal(t, int32(3), sent.MaxAttempts)
-	assert.Equal(t, int64(60), sent.TimeoutSeconds)
 }
 
 func TestClient_SubmitJob_RPCError(t *testing.T) {
@@ -298,7 +297,7 @@ func TestClient_CancelJob(t *testing.T) {
 	mock := &MockMasterServer{
 		cancelJobFunc: func(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
 			sent = req
-			return &proto.CancelJobResponse{Success: true}, nil
+			return &proto.CancelJobResponse{}, nil
 		},
 	}
 	addr := startMockServer(t, mock)
@@ -312,28 +311,6 @@ func TestClient_CancelJob(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "job-123", sent.JobId)
-}
-
-func TestClient_CancelJob_Failure(t *testing.T) {
-	mock := &MockMasterServer{
-		cancelJobFunc: func(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
-			return &proto.CancelJobResponse{
-				Success: false,
-				Message: "Job already completed",
-			}, nil
-		},
-	}
-	addr := startMockServer(t, mock)
-
-	client, err := New(addr)
-	require.NoError(t, err)
-	defer client.Close()
-
-	ctx := context.Background()
-	err = client.CancelJob(ctx, "job-123")
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "cancel failed")
 }
 
 func TestClient_CancelJob_RPCError(t *testing.T) {
