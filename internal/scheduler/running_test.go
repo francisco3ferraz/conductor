@@ -67,7 +67,7 @@ func TestReconcileFailsRunningJobTheWorkerLost(t *testing.T) {
 // can reach the master before the worker has even answered the cancel.
 func TestTimeoutIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
-	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 1, "node-1") // 1s timeout
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 1) // 1s timeout
 	var cancelled []job.AttemptID
 	var reportErr error
 	addr := serveWorker(t, &fakeWorker{onCancel: func(req *proto.WorkerCancelJobRequest) {
@@ -94,7 +94,7 @@ func TestTimeoutIsRecordedBeforeTheWorkerReportsFailure(t *testing.T) {
 
 func TestRunningJobPastItsTimeoutIsFailed(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
-	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 1, "node-1") // 1s timeout
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 1) // 1s timeout
 	require.NoError(t, s.applier.SubmitJob(j))
 	assigned, err := s.applier.AssignJob(j.ID, "worker-1")
 	require.NoError(t, err)

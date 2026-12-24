@@ -5,7 +5,8 @@
 #   master:     NODE_ID, ADVERTISE_HOST, and JOIN_ADDR if the leader is not at
 #               join_addr below or, on the first master of a new cluster,
 #               BOOTSTRAP=true
-#   worker:     WORKER_ID, WORKER_ADVERTISE_HOST
+#   worker:     WORKER_ID, WORKER_ADVERTISE_HOST, and the secret_env of every
+#               receiver below
 
 cluster:
   bind_addr: 0.0.0.0:7000
@@ -23,3 +24,8 @@ security:
     server_name: conductor-staging.svc
   jwt:
     issuer: conductor-staging
+
+webhook:
+  receivers:
+    - host: staging-receiver.example.com
+      secret_env: RECEIVER_WEBHOOK_SECRET

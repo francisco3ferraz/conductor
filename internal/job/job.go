@@ -2,6 +2,7 @@
 package job
 
 import (
+	"bytes"
 	"fmt"
 	"time"
 
@@ -59,8 +60,8 @@ func ParseStatus(s string) (Status, error) {
 
 type Job struct {
 	ID             string
-	Type           Type
-	Payload        []byte
+	URL            string
+	Body           []byte // JSON, sent as it was submitted
 	Priority       int
 	Status         Status
 	AssignedTo     string
@@ -87,11 +88,11 @@ func (j *Job) AttemptID() AttemptID {
 	return AttemptID{JobID: j.ID, Attempt: j.Attempt}
 }
 
-func New(jobType Type, payload []byte, priority int, maxAttempts int, timeoutSeconds int64, nodeID string) *Job {
+func New(url string, body []byte, priority int, maxAttempts int, timeoutSeconds int64) *Job {
 	return &Job{
-		ID:             generateID(nodeID),
-		Type:           jobType,
-		Payload:        payload,
+		ID:             "job-" + uuid.NewString(),
+		URL:            url,
+		Body:           body,
 		Priority:       priority,
 		Status:         StatusPending,
 		CreatedAt:      time.Now(),
@@ -189,45 +190,13 @@ func (j *Job) TimeoutDuration() time.Duration {
 	return time.Duration(j.TimeoutSeconds) * time.Second
 }
 
-// Clone copies the payload and result too.
+// Clone copies the body and result too.
 func (j *Job) Clone() *Job {
-	payloadCopy := make([]byte, len(j.Payload))
-	copy(payloadCopy, j.Payload)
-
-	var resultCopy *Result
+	c := *j
+	c.Body = bytes.Clone(j.Body)
 	if j.Result != nil {
-		outputCopy := make([]byte, len(j.Result.Output))
-		copy(outputCopy, j.Result.Output)
-		resultCopy = &Result{
-			Success:    j.Result.Success,
-			Output:     outputCopy,
-			Error:      j.Result.Error,
-			DurationMs: j.Result.DurationMs,
-		}
+		result := *j.Result
+		c.Result = &result
 	}
-
-	return &Job{
-		ID:             j.ID,
-		Type:           j.Type,
-		Payload:        payloadCopy,
-		Priority:       j.Priority,
-		Status:         j.Status,
-		AssignedTo:     j.AssignedTo,
-		CreatedAt:      j.CreatedAt,
-		StartedAt:      j.StartedAt,
-		CompletedAt:    j.CompletedAt,
-		Result:         resultCopy,
-		FailedAttempts: j.FailedAttempts,
-		MaxAttempts:    j.MaxAttempts,
-		ErrorMessage:   j.ErrorMessage,
-		TimeoutSeconds: j.TimeoutSeconds,
-		Attempt:        j.Attempt,
-	}
-}
-
-func generateID(nodeID string) string {
-	return fmt.Sprintf("job-%s-%d-%s",
-		nodeID,
-		time.Now().UnixNano(),
-		uuid.New().String()[:8])
+	return &c
 }

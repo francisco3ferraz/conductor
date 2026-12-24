@@ -27,9 +27,9 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 			prometheus.CounterOpts{
 				Namespace: namespace,
 				Name:      "jobs_total",
-				Help:      "Total number of jobs by type and status",
+				Help:      "Total number of jobs by status",
 			},
-			[]string{"type", "status"},
+			[]string{"status"},
 		),
 		JobDuration: factory.NewHistogramVec(
 			prometheus.HistogramOpts{
@@ -38,7 +38,7 @@ func New(reg prometheus.Registerer, namespace string) *Metrics {
 				Help:      "Job execution duration in seconds",
 				Buckets:   prometheus.DefBuckets,
 			},
-			[]string{"type", "status"},
+			[]string{"status"},
 		),
 		DLQMovements: factory.NewCounter(
 			prometheus.CounterOpts{
@@ -108,9 +108,9 @@ func (m *Metrics) ObserveCluster(jobCounts func() (pending, active, dead int), i
 	})
 }
 
-func (m *Metrics) UpdateJobMetrics(jobType, status string, duration float64) {
-	m.JobsTotal.WithLabelValues(jobType, status).Inc()
+func (m *Metrics) UpdateJobMetrics(status string, duration float64) {
+	m.JobsTotal.WithLabelValues(status).Inc()
 	if duration > 0 {
-		m.JobDuration.WithLabelValues(jobType, status).Observe(duration)
+		m.JobDuration.WithLabelValues(status).Observe(duration)
 	}
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -260,6 +261,26 @@ func TestLoadRejectsUnknownLogLevel(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "verbose")
 	_, err := Load("")
 	assert.EqualError(t, err, "configuration validation failed:\n  - log.level: unrecognized level: \"verbose\"\n")
+}
+
+func TestWebhookReceivers(t *testing.T) {
+	t.Setenv("CONDUCTOR_PROFILE", "development")
+	t.Setenv("JWT_SECRET_KEY", "test-secret")
+	load := func(receivers string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("webhook:\n  receivers:\n"+receivers), 0o600))
+		return Load(path)
+	}
+
+	cfg, err := load("    - {host: 'a.example:8443', secret_env: SECRET_A}\n    - {host: b.example, secret_env: SECRET_B}\n")
+	require.NoError(t, err)
+	assert.Equal(t, []Receiver{{Host: "a.example:8443", SecretEnv: "SECRET_A"}, {Host: "b.example", SecretEnv: "SECRET_B"}}, cfg.Webhook.Receivers)
+
+	_, err = load("    - {host: a.example}\n    - {secret_env: SECRET_B}\n    - {host: a.example, secret_env: SECRET_C}\n")
+	assert.EqualError(t, err, "configuration validation failed:\n"+
+		"  - webhook.receivers[0]: needs a host and a secret_env\n"+
+		"  - webhook.receivers[1]: needs a host and a secret_env\n"+
+		"  - webhook.receivers[2]: host \"a.example\" is listed twice\n")
 }
 
 func TestJobRetention(t *testing.T) {

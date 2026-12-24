@@ -137,7 +137,7 @@ func (w *Client) ReportResult(ctx context.Context, id job.AttemptID, result *job
 		WorkerId: w.workerID,
 		Result: &proto.JobResult{
 			Success:    result.Success,
-			Output:     result.Output,
+			StatusCode: int32(result.StatusCode),
 			Error:      result.Error,
 			DurationMs: result.DurationMs,
 		},

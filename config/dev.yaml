@@ -1,6 +1,13 @@
 # Development. Defaults are in internal/config/config.go.
 #
-# Set through the environment on every node: JWT_SECRET_KEY.
+# Set through the environment:
+#   every node: JWT_SECRET_KEY
+#   worker:     WEBHOOK_SECRET
 
 worker:
   advertise_host: localhost
+
+webhook:
+  receivers:
+    - host: localhost:8000 # cmd/receiver
+      secret_env: WEBHOOK_SECRET

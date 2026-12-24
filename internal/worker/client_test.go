@@ -271,8 +271,8 @@ func TestClientRegistersAgainAfterRemoval(t *testing.T) {
 func TestStoppingWorkerReportsNoFreeSlot(t *testing.T) {
 	leader := &fakeMaster{leader: true}
 	c := newTestClient(t, serve(t, leader))
-	queue := NewJobQueue(NewExecutor("worker-1", zap.NewNop()), nil, 4, zap.NewNop())
-	require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(1)))
+	queue := NewJobQueue(NewExecutor(nil, zap.NewNop()), nil, 4, zap.NewNop())
+	require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(1)))
 
 	require.NoError(t, c.Heartbeat(testCtx(t), queue))
 	assert.Equal(t, int32(1), leader.activeJobs)

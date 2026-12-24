@@ -4,9 +4,11 @@ package master
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +25,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// maxBodySize is small because every master keeps the body of every job in memory.
+const maxBodySize = 256 << 10
 
 type Scheduler interface {
 	RegisterWorker(id, address string, maxJobs int) error
@@ -68,8 +73,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		return forward(ctx, s, req, proto.MasterServiceClient.SubmitJob)
 	}
 
-	jobType, err := job.ParseType(req.Type)
-	if err != nil {
+	if err := s.checkWebhook(req.Url, req.Body); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
@@ -86,11 +90,10 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		maxAttempts = s.cfg.Scheduler.MaxAttempts
 	}
 
-	j := job.New(jobType, req.Payload, int(req.Priority), maxAttempts, req.GetTimeoutSeconds(), s.raftNode.NodeID())
+	j := job.New(req.Url, req.Body, int(req.Priority), maxAttempts, req.GetTimeoutSeconds())
 
 	s.logger.Info("Submitting job via gRPC",
 		zap.String("job_id", j.ID),
-		zap.String("type", req.Type),
 		zap.Int32("priority", req.Priority),
 	)
 
@@ -102,6 +105,26 @@ func (s *Server) SubmitJob(ctx context.Context, req *proto.SubmitJobRequest) (*p
 		JobId:   j.ID,
 		Message: "Job submitted successfully",
 	}, nil
+}
+
+func (s *Server) checkWebhook(rawURL string, body []byte) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("URL %q must start with http:// or https://", rawURL)
+	}
+	if !slices.ContainsFunc(s.cfg.Webhook.Receivers, func(r config.Receiver) bool { return r.Host == u.Host }) {
+		return fmt.Errorf("host %q is not in webhook.receivers", u.Host)
+	}
+	if len(body) > maxBodySize {
+		return fmt.Errorf("body is %d bytes, more than the %d allowed", len(body), maxBodySize)
+	}
+	if !json.Valid(body) {
+		return errors.New("body is not valid JSON")
+	}
+	return nil
 }
 
 // applyError gives a failed Raft command its gRPC code. A command Raft did not
@@ -147,11 +170,12 @@ func (s *Server) GetJobStatus(ctx context.Context, req *proto.GetJobStatusReques
 	}
 
 	pbJob := jobToProto(j)
+	pbJob.Body = j.Body
 	pbJob.TimeoutSeconds = j.TimeoutSeconds
 	if j.Result != nil {
 		pbJob.Result = &proto.JobResult{
 			Success:    j.Result.Success,
-			Output:     j.Result.Output,
+			StatusCode: int32(j.Result.StatusCode),
 			Error:      j.Result.Error,
 			DurationMs: j.Result.DurationMs,
 		}
@@ -328,7 +352,7 @@ func (s *Server) ReportResult(ctx context.Context, req *proto.ReportResultReques
 
 	result := &job.Result{
 		Success:    req.Result.Success,
-		Output:     req.Result.Output,
+		StatusCode: int(req.Result.StatusCode),
 		Error:      req.Result.Error,
 		DurationMs: req.Result.DurationMs,
 	}
@@ -369,12 +393,12 @@ func (s *Server) Shutdown() error {
 	return nil
 }
 
-// jobToProto leaves out the timeout and result: only GetJobStatus returns those.
+// jobToProto leaves out the body, timeout and result: only GetJobStatus returns
+// those. A page of bodies could exceed the size of a gRPC message.
 func jobToProto(j *job.Job) *proto.Job {
 	pbJob := &proto.Job{
 		Id:             j.ID,
-		Type:           j.Type.String(),
-		Payload:        j.Payload,
+		Url:            j.URL,
 		Priority:       int32(j.Priority),
 		Status:         j.Status.String(),
 		AssignedTo:     j.AssignedTo,

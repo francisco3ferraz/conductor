@@ -1,5 +1,5 @@
 // Command worker runs one worker node: it registers with the leading master and
-// runs the jobs it is given.
+// sends the webhooks it is given.
 package main
 
 import (
@@ -54,6 +54,11 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		zap.Int("max_jobs", cfg.Worker.MaxConcurrentJobs),
 	)
 
+	signingKeys, err := worker.SigningKeys(cfg.Webhook.Receivers)
+	if err != nil {
+		return err
+	}
+
 	var tlsCreds credentials.TransportCredentials
 	serverOpts := []grpc.ServerOption{rpc.ServerInterceptors(logger)}
 	if cfg.Security.TLS.Enabled {
@@ -100,7 +105,7 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 		return fmt.Errorf("failed to register with master: %w", err)
 	}
 
-	jobQueue := worker.NewJobQueue(worker.NewExecutor(cfg.Worker.WorkerID, logger), workerClient, cfg.Worker.MaxConcurrentJobs, logger)
+	jobQueue := worker.NewJobQueue(worker.NewExecutor(signingKeys, logger), workerClient, cfg.Worker.MaxConcurrentJobs, logger)
 	jobQueue.Start()
 	defer jobQueue.Stop()
 

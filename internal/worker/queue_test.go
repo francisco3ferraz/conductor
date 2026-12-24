@@ -35,10 +35,10 @@ func received(ids chan string) []string {
 	return list
 }
 
-// pushedJob is a 1-3s job as the leader pushes it: already assigned.
+// pushedJob is a job as the leader pushes it: already assigned.
 func pushedJob(t *testing.T, priority int) *job.Job {
 	t.Helper()
-	j := job.New(job.TypeImageProcessing, []byte("x"), priority, 3, 0, "test")
+	j := job.New(testURL, []byte("{}"), priority, 3, 0)
 	require.NoError(t, j.Assign("test-worker"))
 	return j
 }
@@ -46,7 +46,7 @@ func pushedJob(t *testing.T, priority int) *job.Job {
 func TestJobQueue_RunsHighestPriorityFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &succeededReporter{ids: make(chan string, 10)}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		low, high, med := pushedJob(t, 1), pushedJob(t, 10), pushedJob(t, 5)
 		for _, j := range []*job.Job{low, high, med} {
 			require.NoError(t, queue.Enqueue(t.Context(), j))
@@ -63,7 +63,7 @@ func TestJobQueue_RunsHighestPriorityFirst(t *testing.T) {
 func TestJobQueue_RunsOldestFirstAmongEqualPriorities(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &succeededReporter{ids: make(chan string, 10)}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		var jobs []*job.Job
 		for range 3 {
 			jobs = append(jobs, pushedJob(t, 5))
@@ -84,7 +84,7 @@ func TestJobQueue_RunsOldestFirstAmongEqualPriorities(t *testing.T) {
 func TestJobQueue_RunsAsManyJobsAtOnceAsItHasSlots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &succeededReporter{ids: make(chan string, 20)}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 3, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 3, zap.NewNop())
 		queue.Start()
 		defer queue.Stop()
 		var ids []string
@@ -119,7 +119,7 @@ func (b *blockingReporter) ReportResult(_ context.Context, id job.AttemptID, _ *
 func TestJobQueue_ListsOnlyStartedJobsAsRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &blockingReporter{reporting: make(chan string, 2), release: make(chan struct{})}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
 		defer queue.Stop()
 
@@ -144,7 +144,7 @@ func TestJobQueue_ListsOnlyStartedJobsAsRunning(t *testing.T) {
 func TestJobQueue_HoldsJobUntilResultDelivered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &blockingReporter{reporting: make(chan string, 1), release: make(chan struct{})}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
 		defer queue.Stop()
 
@@ -172,11 +172,10 @@ func (r *refusingReporter) ReportResult(_ context.Context, id job.AttemptID, _ *
 
 func TestJobQueue_DropsRefusedResult(t *testing.T) {
 	reporter := &refusingReporter{reports: make(chan job.AttemptID, 10)}
-	queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+	queue := NewJobQueue(newTestExecutor(never, zap.NewNop()), reporter, 1, zap.NewNop())
 	queue.Start()
 
-	j := job.New(job.TypeTestSleep, nil, 5, 3, 0, "test")
-	require.NoError(t, j.Assign("test-worker"))
+	j := pushedJob(t, 5)
 	queue.Enqueue(context.Background(), j)
 	require.Eventually(t, func() bool { return len(queue.Running()) == 1 }, 5*time.Second, time.Millisecond)
 	require.True(t, queue.Cancel(j.AttemptID()))
@@ -186,19 +185,19 @@ func TestJobQueue_DropsRefusedResult(t *testing.T) {
 	assert.Len(t, reporter.reports, 1)
 }
 
-// sleepAttempt is one attempt of job "j", which runs 30s unless stopped.
-func sleepAttempt(attempt int64) *job.Job {
-	return &job.Job{ID: "j", Attempt: attempt, Type: job.TypeTestSleep, Status: job.StatusAssigned}
+// attemptOfJ is one attempt of job "j".
+func attemptOfJ(attempt int64) *job.Job {
+	return &job.Job{ID: "j", Attempt: attempt, URL: testURL, Status: job.StatusAssigned}
 }
 
 func TestJobQueue_NewerAttemptReplacesQueuedOne(t *testing.T) {
-	queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), nil, 1, zap.NewNop()) // not started: jobs stay queued
+	queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), nil, 1, zap.NewNop()) // not started: jobs stay queued
 
-	require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(1)))
-	require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(3)))
+	require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(1)))
+	require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(3)))
 	assert.Equal(t, []*proto.JobAttempt{{JobId: "j", Attempt: 3}}, queue.Held())
 
-	assert.EqualError(t, queue.Enqueue(context.Background(), sleepAttempt(2)), "already holds attempt 3 of job j, not taking attempt 2")
+	assert.EqualError(t, queue.Enqueue(context.Background(), attemptOfJ(2)), "already holds attempt 3 of job j, not taking attempt 2")
 	assert.Equal(t, []*proto.JobAttempt{{JobId: "j", Attempt: 3}}, queue.Held())
 	assert.Len(t, queue.queue, 1)
 }
@@ -231,7 +230,7 @@ func (r *leaderReporter) ReportResult(ctx context.Context, id job.AttemptID, res
 func TestJobQueue_ShutdownDeliversTheResultsOfHeldJobs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &leaderReporter{start: time.Now(), deliveries: make(chan delivery, 10)}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
 		running, queued := pushedJob(t, 5), pushedJob(t, 1)
 		require.NoError(t, queue.Enqueue(t.Context(), running))
@@ -255,27 +254,27 @@ func TestJobQueue_ShutdownDeliversTheResultsOfHeldJobs(t *testing.T) {
 func TestJobQueue_ShutdownCancelsAndReportsJobsThatTakeTooLong(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reporter := &leaderReporter{start: time.Now(), deliveries: make(chan delivery, 10)}
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), reporter, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(never, zap.NewNop()), reporter, 1, zap.NewNop())
 		queue.Start()
 		for _, id := range []string{"running", "queued"} {
-			require.NoError(t, queue.Enqueue(t.Context(), &job.Job{ID: id, Attempt: 1, Type: job.TypeTestSleep, Status: job.StatusAssigned}))
+			require.NoError(t, queue.Enqueue(t.Context(), &job.Job{ID: id, Attempt: 1, URL: testURL, Status: job.StatusAssigned}))
 			synctest.Wait()
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		queue.Shutdown(ctx)
 
 		require.Len(t, reporter.deliveries, 2)
-		assert.Equal(t, delivery{"running", "context canceled", 20 * time.Second}, <-reporter.deliveries)
-		assert.Equal(t, delivery{"queued", "context canceled", 20 * time.Second}, <-reporter.deliveries)
+		assert.Equal(t, delivery{"running", "context canceled", 5 * time.Second}, <-reporter.deliveries)
+		assert.Equal(t, delivery{"queued", "context canceled", 5 * time.Second}, <-reporter.deliveries)
 	})
 }
 
 func TestJobQueue_ShutdownEndsWithoutALeader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), &leaderReporter{down: true}, 1, zap.NewNop())
+		queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), &leaderReporter{down: true}, 1, zap.NewNop())
 		queue.Start()
 		require.NoError(t, queue.Enqueue(t.Context(), pushedJob(t, 5)))
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -293,7 +292,7 @@ func TestJobQueue_StopAlwaysReturns(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		for range 20000 {
-			queue := NewJobQueue(NewExecutor("test-worker", zap.NewNop()), nil, 4, zap.NewNop())
+			queue := NewJobQueue(newTestExecutor(2*time.Second, zap.NewNop()), nil, 4, zap.NewNop())
 			queue.Start()
 			queue.Stop()
 		}
@@ -310,13 +309,13 @@ func TestJobQueue_StopAlwaysReturns(t *testing.T) {
 // wait until the old one has stopped.
 func TestJobQueue_NeverRunsTwoAttemptsOfAJobAtOnce(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
-	queue := NewJobQueue(NewExecutor("test-worker", zap.New(core)), nil, 4, zap.NewNop())
+	queue := NewJobQueue(newTestExecutor(never, zap.New(core)), nil, 4, zap.NewNop())
 	queue.Start()
 	defer queue.Stop()
 
 	const last = 300
 	for attempt := int64(1); attempt <= last; attempt++ {
-		require.NoError(t, queue.Enqueue(context.Background(), sleepAttempt(attempt)))
+		require.NoError(t, queue.Enqueue(context.Background(), attemptOfJ(attempt)))
 		time.Sleep(time.Duration(attempt%4) * 50 * time.Microsecond)
 	}
 	require.Eventually(t, func() bool {

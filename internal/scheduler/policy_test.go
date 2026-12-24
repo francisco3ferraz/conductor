@@ -10,12 +10,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func newJob(priority int) *job.Job {
+	return job.New("https://receiver.test/hook", []byte("{}"), priority, 3, 0)
+}
+
 func TestJobQueue_PriorityOrdering(t *testing.T) {
 	queue := &jobQueue{}
 
-	lowPriorityJob := job.New(job.TypeImageProcessing, []byte("low"), 1, 3, 0, "test-node")
-	mediumPriorityJob := job.New(job.TypeWebScraping, []byte("medium"), 5, 3, 0, "test-node")
-	highPriorityJob := job.New(job.TypeDataAnalysis, []byte("high"), 10, 3, 0, "test-node")
+	lowPriorityJob := newJob(1)
+	mediumPriorityJob := newJob(5)
+	highPriorityJob := newJob(10)
 
 	queue.enqueue(mediumPriorityJob)
 	queue.enqueue(lowPriorityJob)
@@ -38,13 +42,13 @@ func TestJobQueue_SamePriority_FIFO(t *testing.T) {
 	queue := &jobQueue{}
 
 	time.Sleep(1 * time.Millisecond)
-	job1 := job.New(job.TypeImageProcessing, []byte("first"), 5, 3, 0, "test-node")
+	job1 := newJob(5)
 
 	time.Sleep(1 * time.Millisecond)
-	job2 := job.New(job.TypeImageProcessing, []byte("second"), 5, 3, 0, "test-node")
+	job2 := newJob(5)
 
 	time.Sleep(1 * time.Millisecond)
-	job3 := job.New(job.TypeImageProcessing, []byte("third"), 5, 3, 0, "test-node")
+	job3 := newJob(5)
 
 	queue.enqueue(job1)
 	queue.enqueue(job2)
@@ -61,7 +65,7 @@ func testWorker(id string, activeJobs int) *candidate {
 
 func TestRoundRobinPolicy(t *testing.T) {
 	policy := newPolicy("round-robin")
-	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
+	j := newJob(5)
 
 	// The workers come in random order, and a full one is not among them.
 	for i, call := range []struct {
@@ -89,7 +93,7 @@ func TestLeastLoadedPolicy(t *testing.T) {
 
 	workers := []*candidate{testWorker("worker-1", 5), testWorker("worker-2", 2), testWorker("worker-3", 8)}
 
-	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
+	j := newJob(5)
 
 	selected := policy.selectWorker(j, workers)
 	assert.Equal(t, "worker-2", selected.ID, "Should select least loaded worker")
@@ -98,7 +102,7 @@ func TestLeastLoadedPolicy(t *testing.T) {
 func TestSchedulingPolicy_EmptyWorkers(t *testing.T) {
 	policies := []policy{newPolicy("round-robin"), newPolicy("least-loaded")}
 
-	j := job.New(job.TypeImageProcessing, []byte("test"), 5, 3, 0, "test-node")
+	j := newJob(5)
 	emptyWorkers := []*candidate{}
 
 	for _, policy := range policies {
