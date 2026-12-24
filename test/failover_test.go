@@ -41,30 +41,32 @@ func TestLeaderFailover(t *testing.T) {
 		t.Skip("starts a 3-master cluster")
 	}
 
-	bin := buildBinaries(t)
-	testLeaderFailover(t, bin, bin, stop)
+	receiver := newReceiver(t)
+	leader, followers := startCluster(t, buildBinaries(t), newRunDir(t, receiver))
+
+	beforeDeath := submit(t, leader, receiver)
+	stop(t, leader.cmd)
+
+	newLeader := requireFailover(t, followers, receiver)
+	checkDelivered(t, newLeader, receiver, beforeDeath)
 }
 
-// testLeaderFailover runs the first leader from leaderBin and all other nodes
-// from bin. leaderDies returns once the leader's process has ended.
-func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*testing.T, *exec.Cmd)) {
+// startCluster starts 3 masters and a worker, and returns once all have joined.
+func startCluster(t *testing.T, bin, runDir string) (leader *master, followers []*master) {
 	t.Helper()
-	receiver := newReceiver(t)
-	runDir := newRunDir(t, receiver)
-
 	masters := make([]*master, 3)
 	for i := range masters {
-		masterBin, joinAddr := leaderBin, ""
+		joinAddr := ""
 		if i > 0 {
-			masterBin, joinAddr = bin, masters[0].grpcAddr
+			joinAddr = masters[0].grpcAddr
 		}
-		masters[i] = startMaster(t, masterBin, runDir, i+1, joinAddr, nil)
+		masters[i] = startMaster(t, bin, runDir, i+1, joinAddr, nil)
 		// A node joins by calling the leader, so the first one must lead before the others start.
 		if i == 0 {
 			waitForLeader(t, masters[:1], 15*time.Second)
 		}
 	}
-	leader := waitForLeader(t, masters, 15*time.Second)
+	leader = waitForLeader(t, masters, 15*time.Second)
 	if leader != masters[0] {
 		t.Fatalf("expected bootstrap node %s to lead, got %s", masters[0].nodeID, leader.nodeID)
 	}
@@ -80,30 +82,27 @@ func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*te
 	}
 	startWorker(t, bin, runDir, "worker-1", masterAddrs, freePort(t), nil)
 	waitForWorkers(t, leader, 1, 15*time.Second)
+	return leader, masters[1:]
+}
 
-	beforeDeath := submit(t, leader, receiver)
-	leaderDies(t, leader.cmd)
-
-	survivors := make([]*master, 0, 2)
-	for _, m := range masters {
-		if m != leader {
-			survivors = append(survivors, m)
-		}
-	}
-	newLeader := waitForLeader(t, survivors, 10*time.Second)
+// requireFailover requires that one of the survivors takes the lead, and that a
+// webhook submitted to each of them arrives. It returns the new leader.
+func requireFailover(t *testing.T, survivors []*master, receiver *receiver) *master {
+	t.Helper()
+	leader := waitForLeader(t, survivors, 10*time.Second)
 	waitForJoined(t, survivors, 10*time.Second) // a new leader announces its address only after winning
-	var follower *master
+	var ids []string
 	for _, m := range survivors {
-		if m != newLeader {
-			follower = m
-		}
+		ids = append(ids, submit(t, m, receiver))
 	}
+	checkDelivered(t, leader, receiver, ids...)
+	return leader
+}
 
-	viaLeader := submit(t, newLeader, receiver)
-	viaFollower := submit(t, follower, receiver)
-
-	for _, id := range []string{beforeDeath, viaLeader, viaFollower} {
-		if got := waitForTerminal(t, newLeader, id, 45*time.Second); got.Status != "completed" {
+func checkDelivered(t *testing.T, m *master, receiver *receiver, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if got := waitForTerminal(t, m, id, 45*time.Second); got.Status != "completed" {
 			t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 		}
 		if receiver.timesReceived(id) == 0 {
@@ -584,6 +583,11 @@ func waitForStopping(t *testing.T, leader *master, workerID string, timeout time
 // submit sends a webhook for r to m and returns the job's ID.
 func submit(t *testing.T, m *master, r *receiver) string {
 	t.Helper()
+	return submitTo(t, m, r.URL+"/hook")
+}
+
+func submitTo(t *testing.T, m *master, url string) string {
+	t.Helper()
 	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
@@ -591,7 +595,7 @@ func submit(t *testing.T, m *master, r *receiver) string {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	id, err := c.SubmitJob(ctx, r.URL+"/hook", []byte(webhookBody), 5, 3)
+	id, err := c.SubmitJob(ctx, url, []byte(webhookBody), 5, 3)
 	if err != nil {
 		t.Fatalf("submit via %s: %v", m.nodeID, err)
 	}
