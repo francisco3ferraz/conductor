@@ -68,6 +68,11 @@ func (a *Applier) FailJob(id job.AttemptID, workerID, errorMsg string, wait time
 	return a.apply(commandFailJob, failJobPayload{JobID: id.JobID, Attempt: id.Attempt, WorkerID: workerID, Error: errorMsg, At: now, DueAt: now.Add(wait)})
 }
 
+// SetAsideJob dead-letters a pending or assigned job, whatever attempts it has left.
+func (a *Applier) SetAsideJob(jobID, errorMsg string) error {
+	return a.apply(commandSetAsideJob, setAsideJobPayload{JobID: jobID, Error: errorMsg, At: time.Now()})
+}
+
 // CancelJob is final: a cancelled job is never retried.
 func (a *Applier) CancelJob(jobID string) error {
 	return a.apply(commandCancelJob, cancelJobPayload{JobID: jobID, At: time.Now()})

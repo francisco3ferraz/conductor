@@ -42,6 +42,7 @@ const (
 	commandUnassignJob    = "unassign_job"
 	commandCompleteJob    = "complete_job"
 	commandFailJob        = "fail_job"
+	commandSetAsideJob    = "set_aside_job"
 	commandCancelJob      = "cancel_job"
 	commandRetryFromDLQ   = "retry_from_dlq"
 	commandDeleteOldJobs  = "delete_old_jobs"
@@ -86,6 +87,12 @@ type failJobPayload struct {
 	Error    string    `json:"error"`
 	At       time.Time `json:"at"`
 	DueAt    time.Time `json:"due_at"`
+}
+
+type setAsideJobPayload struct {
+	JobID string    `json:"job_id"`
+	Error string    `json:"error"`
+	At    time.Time `json:"at"`
 }
 
 type cancelJobPayload struct {
@@ -147,6 +154,8 @@ func (f *FSM) Apply(log *raft.Log) any {
 		return f.applyCompleteJob(cmd.Payload)
 	case commandFailJob:
 		return f.applyFailJob(cmd.Payload)
+	case commandSetAsideJob:
+		return f.applySetAsideJob(cmd.Payload)
 	case commandCancelJob:
 		return f.applyCancelJob(cmd.Payload)
 	case commandRetryFromDLQ:
@@ -289,11 +298,7 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at, dueAt time.Time) error {
 	}
 
 	if j.Status == job.StatusFailed {
-		f.deadLetterQueue[j.ID] = j
-		f.logger.Info("Job moved to dead letter queue",
-			zap.String("job_id", j.ID),
-			zap.Int("failed_attempts", j.FailedAttempts),
-			zap.Int("max_attempts", j.MaxAttempts))
+		f.deadLetter(j)
 	}
 
 	f.logger.Debug("Job failed",
@@ -303,10 +308,32 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at, dueAt time.Time) error {
 		zap.Int("max_attempts", j.MaxAttempts))
 
 	f.metrics.JobsTotal.WithLabelValues("failed").Inc()
-	if j.Status == job.StatusFailed {
-		f.metrics.DLQMovements.Inc()
+	return nil
+}
+
+func (f *FSM) deadLetter(j *job.Job) {
+	f.deadLetterQueue[j.ID] = j
+	f.metrics.DLQMovements.Inc()
+	f.logger.Info("Job moved to dead letter queue",
+		zap.String("job_id", j.ID),
+		zap.Int("failed_attempts", j.FailedAttempts),
+		zap.Int("max_attempts", j.MaxAttempts))
+}
+
+func (f *FSM) applySetAsideJob(payload json.RawMessage) any {
+	var p setAsideJobPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("failed to unmarshal setAsideJobPayload: %w", err)
 	}
 
+	j, exists := f.jobs[p.JobID]
+	if !exists {
+		return fmt.Errorf("SetAsideJob: job %w: %s", ErrNotFound, p.JobID)
+	}
+	if err := j.SetAside(p.Error, p.At); err != nil {
+		return fmt.Errorf("failed to set aside job %s: %w", p.JobID, err)
+	}
+	f.deadLetter(j)
 	return nil
 }
 

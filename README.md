@@ -4,7 +4,7 @@ A webhook delivery service in Go. You submit a URL and a JSON body, and Conducto
 
 - **Delivery.** An attempt is one POST of at most 10 s. A 2xx answer completes the job. Anything else fails the attempt, redirects included, and so does no answer. The job keeps the answer's status code but not its body.
 - **Receivers.** Masters accept webhooks only for the hosts listed in `webhook.receivers`, with a JSON body of at most 256 KB, and refuse any other at submission. Each request is signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) specifies, with that receiver's own secret, and carries the job ID as `webhook-id`. The ID is the same in every attempt, so a receiver can drop duplicates.
-- **Leader failover.** Masters replicate jobs and workers through hashicorp/raft: the log is kept in BoltDB, and the state machine is in memory with snapshots on disk. Any master accepts a client's job request (submit, status, list, cancel and the dead-letter calls) and forwards it to the leader, so reads are never stale; with no leader the call fails as `Unavailable`. A new leader catches up on the log, takes over the replicated worker list, and announces its gRPC address, so followers and workers find it.
+- **Leader failover.** Masters replicate jobs and workers through hashicorp/raft: the log is kept in BoltDB, and the state machine is in memory with snapshots on disk. Any master accepts a client's job request (submit, status, list, cancel and the dead-letter calls) and forwards it to the leader, so reads are never stale; with no leader the call fails as `Unavailable`. A new leader catches up on the log, takes over the replicated worker list, and announces its gRPC address, so followers and workers find it. If a job makes the leader's scheduler panic, the leader moves it to the dead-letter queue and crashes, so the next leader does not panic on it too.
 - **Worker failover.** Workers send a heartbeat every 3 s. The leader drops a worker it hasn't heard from in 10 s and gives its jobs to other workers, which costs each job one attempt.
 - **A job lifecycle that holds under failure.** A job moves from pending to assigned, then to completed, failed or cancelled. A cancelled or completed job is never reopened, and a failed one only on request. Each assignment gets a new attempt number, and the state machine refuses a result from any attempt but the current one. A worker never runs two attempts of a job at once, and the reply to its heartbeat names the attempts that are over, which it stops.
 - **Retries.** After a failed attempt a job waits 5 s, and twice as long after each further one, up to 1 h (`scheduler.first_retry_wait` and `scheduler.max_retry_wait`). It may fail 8 times in all (`scheduler.max_attempts`), which takes about 10 minutes, unless its submission sets another number. Then it moves to a dead-letter queue, where it stays until someone [retries it](#retry-failed-webhooks). A job lost with its worker is due again at once, and so is one retried from the dead-letter queue, which gets all its attempts back.
@@ -54,6 +54,8 @@ $(cat .cluster/client) -action retry-dlq -job <job-id>
 
 With the development profile, use `./bin/client` instead of `$(cat .cluster/client)`. The list shows the 10 oldest jobs and says how many there are in all; `-limit 50` shows up to 50. `-action list` does the same for jobs in any status.
 
+A job whose last error starts with `the scheduler panicked` crashed a master, whose log has the stack trace. Fix the bug before you retry it, or it will crash the leader again.
+
 ## Configure it
 
 `CONDUCTOR_PROFILE` picks `development` (the default) or `production`. Environment variables override the profile's file (`config/dev.yaml` or `config/prod.yaml`), which overrides the defaults in `internal/config/config.go`. The file is looked up from the working directory, so run the binaries from the repository root. A node refuses to start when the file or a setting it needs is missing.
@@ -88,7 +90,7 @@ To run across machines, set these on each node. The host names in `prod.yaml` ar
 - `.github/workflows/ci.yml` runs `check`, `test-short` and `test-e2e` on every push and pull request.
 - The end-to-end tests in `test/` build the real binaries and run them as separate processes, sending to a receiver in the test that checks every signature:
   - `TestLeaderFailover` kills the leader of a 3-master cluster. The webhook submitted just before the kill, and new ones submitted to either survivor, must all arrive.
-  - `TestSchedulerPanicFailover` does the same with a leader whose scheduler panics.
+  - `TestSchedulerPanicFailover` submits a webhook that makes every master's scheduler panic. Only the leader may crash. The webhook must end up in the dead-letter queue, and new ones submitted to either survivor must arrive.
   - `TestWorkerFailover` kills a worker while the receiver holds its request. The webhook must arrive again, with the same ID, from the other worker.
   - `TestFailedWebhookIsSentAgain` has the receiver fail a webhook twice. It must arrive exactly three times, with the same ID.
   - `TestDeadLetteredWebhookIsRetried` has the receiver fail every attempt. The webhook must be listed in the dead-letter queue with its last error, and arrive with the same ID once it is retried.
