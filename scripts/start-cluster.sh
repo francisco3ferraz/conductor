@@ -85,9 +85,11 @@ for name in master-1 master-2 master-3 worker-1 worker-2 client; do
 done
 
 log "Starting receiver"
+WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)
+export WEBHOOK_SECRET
 bin/receiver >logs/receiver.log 2>&1 &
 PIDS+=($!)
-wait_ready receiver http://localhost:8000/
+wait_ready receiver http://localhost:8000/ready
 
 export CONDUCTOR_PROFILE=production
 JWT_SECRET_KEY=$(openssl rand -hex 32)
@@ -110,20 +112,20 @@ for i in 1 2 3; do
         exec bin/master
     ) >"logs/$name.log" 2>&1 &
     PIDS+=($!)
+    echo $! >"data/$name.pid"
     wait_ready "$name" "http://localhost:810$i/ready"
 done
 
-WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)
 for i in 1 2; do
     name=worker-$i
     log "Starting $name"
     (
         use_cert "$name"
-        export WEBHOOK_SECRET
         export WORKER_ID=$name WORKER_ADVERTISE_HOST=localhost MASTER_ADDRS=$MASTERS GRPC_WORKER_PORT=920$i WORKER_HTTP_PORT=820$i
         exec bin/worker
     ) >"logs/$name.log" 2>&1 &
     PIDS+=($!)
+    echo $! >"data/$name.pid"
     wait_ready "$name" "http://localhost:820$i/ready"
 done
 
@@ -135,4 +137,4 @@ log "Cluster is up: masters on $MASTERS, workers on localhost:9201,9202, receive
 log "Submit a webhook through master-2, which forwards it to the leader while it follows:"
 echo "  \$(cat $STATE/client) -url http://localhost:8000/hook -body '{\"hello\":\"world\"}'"
 log "Webhooks the receiver gets are in $STATE/logs/receiver.log. Press Ctrl+C to stop."
-wait
+wait 2>/dev/null # bash would report each node someone kills
