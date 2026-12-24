@@ -62,16 +62,38 @@ func TestJobWaitsLongerAfterEachFailedAttempt(t *testing.T) {
 		return failed
 	}
 
+	// Each wait is up to a fifth longer, chosen at random.
+	inRange := func(failed *job.Job, shortest time.Duration) {
+		wait := failed.DueAt.Sub(failed.CompletedAt)
+		assert.True(t, wait >= shortest && wait <= shortest*6/5, "waits %v, want %v to %v", wait, shortest, shortest*6/5)
+	}
+
 	for _, seconds := range []int{5, 10, 20, 40, 80, 160, 320} {
 		failed := fail()
 		assert.Equal(t, job.StatusPending, failed.Status)
-		assert.Equal(t, time.Duration(seconds)*time.Second, failed.DueAt.Sub(failed.CompletedAt))
+		inRange(failed, time.Duration(seconds)*time.Second)
 	}
 	assert.Equal(t, job.StatusFailed, fail().Status)
 
 	require.NoError(t, s.applier.RetryFromDLQ(j.ID))
-	failed := fail()
-	assert.Equal(t, 5*time.Second, failed.DueAt.Sub(failed.CompletedAt), "the waits start over")
+	inRange(fail(), 5*time.Second) // the waits start over
+}
+
+func TestJobsThatFailTogetherAreDueApart(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	waits := map[time.Duration]bool{}
+	for range 5 {
+		j := newJob(5)
+		require.NoError(t, s.applier.SubmitJob(j))
+		assigned, err := s.applier.AssignJob(j.ID, "worker-1")
+		require.NoError(t, err)
+		require.NoError(t, s.RecordResult(assigned.AttemptID(), "worker-1", &job.Result{Error: "status 503"}))
+		failed, err := fsm.Job(j.ID)
+		require.NoError(t, err)
+		waits[failed.DueAt.Sub(failed.CompletedAt)] = true
+	}
+
+	assert.Len(t, waits, 5)
 }
 
 // The loop runs without a ticker, so only a wake-up can start a pass.

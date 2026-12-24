@@ -41,7 +41,7 @@ flowchart LR
     w2 -->|signed POST| receiver
 ```
 
-A webhook to deliver is called a job. A client can submit it to any master, and gets an ID back once a majority of the masters have stored it. The leader pushes each job to the worker with the fewest, and the worker makes one POST of at most 10 s. A 2xx completes the job. After any other answer, or none, the job waits 5 s, then twice as long after each failure, up to 1 h. After 8 failed attempts, about 10 minutes, it moves to a dead-letter queue until someone retries it.
+A webhook to deliver is called a job. A client can submit it to any master, and gets an ID back once a majority of the masters have stored it. The leader pushes each job to the worker with the fewest, and the worker makes one POST of at most 10 s. A 2xx completes the job. After any other answer, or none, the job waits 5 s, then twice as long after each failure, up to 1 h, plus up to a fifth at random. After 8 failed attempts, about 10 minutes, it moves to a dead-letter queue until someone retries it.
 
 - **If the leader dies,** the other two masters elect a new one, which has every accepted job in its copy of the log. Submissions fail until then, about 2 to 4 seconds in the demo.
 - **If a worker dies,** the leader misses its heartbeats for 10 s, removes it and gives its jobs to the others. Each of those jobs loses one attempt.
