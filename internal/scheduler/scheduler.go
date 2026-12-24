@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"slices"
@@ -318,10 +319,11 @@ func (s *Scheduler) failJob(id job.AttemptID, workerID, errMsg string) error {
 		return fmt.Errorf("job %s: %w", id.JobID, err)
 	}
 	wait := retryWait(j.FailedAttempts+1, s.cfg.Scheduler.FirstRetryWait, s.cfg.Scheduler.MaxRetryWait)
-	return s.applier.FailJob(id, workerID, errMsg, wait)
+	spread := rand.N(wait/5 + 1) // or jobs that failed together would all come back together
+	return s.applier.FailJob(id, workerID, errMsg, wait+spread)
 }
 
-// retryWait returns how long a job waits after its nth failed attempt.
+// retryWait returns how long a job waits at least after its nth failed attempt.
 func retryWait(n int, first, longest time.Duration) time.Duration {
 	wait := first
 	for i := 1; i < n && wait < longest; i++ {
