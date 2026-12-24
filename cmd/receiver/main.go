@@ -42,6 +42,7 @@ func main() {
 	r := &receiver{key: key, requests: make(map[string]int)}
 	http.HandleFunc("GET /ready", func(http.ResponseWriter, *http.Request) {})
 	http.HandleFunc("POST /", r.receive)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds) // scripts/load-test.sh reads the times
 	log.Fatal(http.ListenAndServe("localhost:8000", nil))
 }
 
