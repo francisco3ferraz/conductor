@@ -42,15 +42,22 @@ func TestLeaderFailover(t *testing.T) {
 	}
 
 	bin := buildBinaries(t)
+	testLeaderFailover(t, bin, bin, stop)
+}
+
+// testLeaderFailover runs the first leader from leaderBin and all other nodes
+// from bin. leaderDies returns once the leader's process has ended.
+func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*testing.T, *exec.Cmd)) {
+	t.Helper()
 	logDir := keptOnFailure(t)
 
 	masters := make([]*master, 3)
 	for i := range masters {
-		joinAddr := ""
+		masterBin, joinAddr := leaderBin, ""
 		if i > 0 {
-			joinAddr = masters[0].grpcAddr
+			masterBin, joinAddr = bin, masters[0].grpcAddr
 		}
-		masters[i] = startMaster(t, bin, logDir, i+1, joinAddr, nil)
+		masters[i] = startMaster(t, masterBin, logDir, i+1, joinAddr, nil)
 		// A node joins by calling the leader, so the first one must lead before the others start.
 		if i == 0 {
 			waitForLeader(t, masters[:1], 15*time.Second)
@@ -73,8 +80,8 @@ func TestLeaderFailover(t *testing.T) {
 	startWorker(t, bin, logDir, "worker-1", masterAddrs, freePort(t), nil)
 	waitForWorkers(t, leader, 1, 15*time.Second)
 
-	beforeKill := submit(t, leader, "image_processing")
-	stop(t, leader.cmd)
+	beforeDeath := submit(t, leader, "image_processing")
+	leaderDies(t, leader.cmd)
 
 	survivors := make([]*master, 0, 2)
 	for _, m := range masters {
@@ -94,7 +101,7 @@ func TestLeaderFailover(t *testing.T) {
 	viaLeader := submit(t, newLeader, "image_processing")
 	viaFollower := submit(t, follower, "image_processing")
 
-	for _, id := range []string{beforeKill, viaLeader, viaFollower} {
+	for _, id := range []string{beforeDeath, viaLeader, viaFollower} {
 		if got := waitForTerminal(t, newLeader, id, 45*time.Second); got.Status != "completed" {
 			t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 		}
