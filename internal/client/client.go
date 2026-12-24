@@ -175,18 +175,33 @@ func (c *Client) GetJobStatus(ctx context.Context, jobID string) (*proto.Job, er
 	return resp.Job, nil
 }
 
-// ListJobs returns one page of jobs, oldest first and without their bodies, and
+// ListJobs returns the oldest jobs, at most limit and without their bodies, and
 // how many there are in all.
-func (c *Client) ListJobs(ctx context.Context, limit, offset int32) ([]*proto.Job, int32, error) {
-	resp, err := c.client.ListJobs(ctx, &proto.ListJobsRequest{
-		Limit:  limit,
-		Offset: offset,
-	})
+func (c *Client) ListJobs(ctx context.Context, limit int32) ([]*proto.Job, int32, error) {
+	resp, err := c.client.ListJobs(ctx, &proto.ListJobsRequest{Limit: limit})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list jobs: %w", err)
 	}
 
 	return resp.Jobs, resp.Total, nil
+}
+
+// ListDLQ is ListJobs for the jobs in the dead-letter queue.
+func (c *Client) ListDLQ(ctx context.Context, limit int32) ([]*proto.Job, int32, error) {
+	resp, err := c.client.ListDLQ(ctx, &proto.ListDLQRequest{Limit: limit})
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list the dead-letter queue: %w", err)
+	}
+
+	return resp.Jobs, resp.Total, nil
+}
+
+// RetryFromDLQ makes a dead-lettered job due now, with all its attempts back.
+func (c *Client) RetryFromDLQ(ctx context.Context, jobID string) error {
+	if _, err := c.client.RetryFromDLQ(ctx, &proto.RetryFromDLQRequest{JobId: jobID}); err != nil {
+		return fmt.Errorf("failed to retry job: %w", err)
+	}
+	return nil
 }
 
 func (c *Client) CancelJob(ctx context.Context, jobID string) error {

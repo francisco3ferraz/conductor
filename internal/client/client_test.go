@@ -28,6 +28,7 @@ type MockMasterServer struct {
 	submitJobFunc    func(context.Context, *proto.SubmitJobRequest) (*proto.SubmitJobResponse, error)
 	getJobStatusFunc func(context.Context, *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error)
 	listJobsFunc     func(context.Context, *proto.ListJobsRequest) (*proto.ListJobsResponse, error)
+	listDLQFunc      func(context.Context, *proto.ListDLQRequest) (*proto.ListDLQResponse, error)
 	cancelJobFunc    func(context.Context, *proto.CancelJobRequest) (*proto.CancelJobResponse, error)
 }
 
@@ -52,6 +53,10 @@ func (m *MockMasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobSt
 
 func (m *MockMasterServer) ListJobs(ctx context.Context, req *proto.ListJobsRequest) (*proto.ListJobsResponse, error) {
 	return m.listJobsFunc(ctx, req)
+}
+
+func (m *MockMasterServer) ListDLQ(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
+	return m.listDLQFunc(ctx, req)
 }
 
 func (m *MockMasterServer) CancelJob(ctx context.Context, req *proto.CancelJobRequest) (*proto.CancelJobResponse, error) {
@@ -261,11 +266,10 @@ func TestClient_ListJobs(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobs, total, err := client.ListJobs(ctx, 2, 20)
+	jobs, total, err := client.ListJobs(ctx, 2)
 
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), sent.Limit)
-	assert.Equal(t, int32(20), sent.Offset)
 	require.Len(t, jobs, 2)
 	assert.Equal(t, int32(22), total)
 	assert.Equal(t, "job-1", jobs[0].Id)
@@ -285,11 +289,33 @@ func TestClient_ListJobs_Error(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobs, total, err := client.ListJobs(ctx, 10, 0)
+	jobs, total, err := client.ListJobs(ctx, 10)
 
 	assert.Error(t, err)
 	assert.Nil(t, jobs)
 	assert.Equal(t, int32(0), total)
+}
+
+func TestClient_ListDLQ(t *testing.T) {
+	var sent *proto.ListDLQRequest
+	mock := &MockMasterServer{
+		listDLQFunc: func(ctx context.Context, req *proto.ListDLQRequest) (*proto.ListDLQResponse, error) {
+			sent = req
+			return &proto.ListDLQResponse{Jobs: []*proto.Job{{Id: "job-1"}, {Id: "job-2"}}, Total: 22}, nil
+		},
+	}
+	client, err := New(startMockServer(t, mock))
+	require.NoError(t, err)
+	defer client.Close()
+
+	jobs, total, err := client.ListDLQ(context.Background(), 2)
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), sent.Limit)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, "job-1", jobs[0].Id)
+	assert.Equal(t, "job-2", jobs[1].Id)
+	assert.Equal(t, int32(22), total)
 }
 
 func TestClient_CancelJob(t *testing.T) {

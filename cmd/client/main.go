@@ -1,4 +1,5 @@
-// Command client submits, inspects and cancels webhooks from the command line.
+// Command client submits, inspects, cancels and retries webhooks from the
+// command line.
 package main
 
 import (
@@ -7,15 +8,19 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
+	"text/tabwriter"
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/client"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func main() {
 	addr := flag.String("addr", "localhost:9000", "Master server address")
-	action := flag.String("action", "submit", "Action: submit, status, list, cancel")
-	jobID := flag.String("job", "", "Job ID for status/cancel")
+	action := flag.String("action", "submit", "Action: submit, status, list, cancel, list-dlq, retry-dlq")
+	jobID := flag.String("job", "", "Job ID for status, cancel and retry-dlq")
+	limit := flag.Int("limit", 10, "How many jobs list and list-dlq show at most, oldest first")
 	url := flag.String("url", "", "Where submit sends the webhook; its host must be in the masters' webhook.receivers")
 	body := flag.String("body", "", "JSON body of the webhook")
 	priority := flag.Int("priority", 0, "Priority of the webhook; higher is sent first")
@@ -29,6 +34,7 @@ func main() {
 	allowPlaintextToken := flag.Bool("allow-plaintext-token", false, "Send the token without TLS: anyone on the network path can read it and act as you until it expires")
 
 	flag.Parse()
+	log.SetFlags(0)
 
 	var opts []client.Option
 	if *caCert != "" || *certFile != "" || *keyFile != "" || *insecureSkipVerify {
@@ -46,7 +52,7 @@ func main() {
 		log.Fatal("Refusing to send the token over a plaintext connection: set -ca-cert to use TLS, or -allow-plaintext-token to accept the risk")
 	}
 	if err != nil {
-		log.Fatalf("Failed to connect: %v", err)
+		log.Fatal(err)
 	}
 	defer c.Close()
 
@@ -54,31 +60,32 @@ func main() {
 	defer cancel()
 
 	switch *action {
-	case "submit":
-		jobID, err := c.SubmitJob(ctx, *url, []byte(*body), int32(*priority), 0)
-		if err != nil {
-			log.Fatalf("SubmitJob failed: %v", err)
+	case "status", "cancel", "retry-dlq":
+		if *jobID == "" {
+			log.Fatalf("-action %s needs -job", *action)
 		}
-		fmt.Printf("Job submitted: %s\n", jobID)
-		fmt.Printf("Status: success\n")
-		fmt.Printf("Message: Job submitted successfully\n")
-		fmt.Printf("Job ID: %s\n", jobID)
+	}
+
+	switch *action {
+	case "submit":
+		id, err := c.SubmitJob(ctx, *url, []byte(*body), int32(*priority), 0)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Job submitted: %s\n", id)
 
 	case "status":
-		if *jobID == "" {
-			log.Fatal("Job ID required for status")
-		}
 		job, err := c.GetJobStatus(ctx, *jobID)
 		if err != nil {
-			log.Fatalf("GetJobStatus failed: %v", err)
+			log.Fatal(err)
 		}
 		fmt.Printf("Job: %s\n", job.Id)
 		fmt.Printf("URL: %s\n", job.Url)
 		fmt.Printf("Status: %s\n", job.Status)
 		fmt.Printf("Priority: %d\n", job.Priority)
-		fmt.Printf("Created: %v\n", job.CreatedAt.AsTime())
+		fmt.Printf("Created: %s\n", formatTime(job.CreatedAt))
 		if job.DueAt != nil {
-			fmt.Printf("Next attempt due: %v\n", job.DueAt.AsTime())
+			fmt.Printf("Next attempt due: %s\n", formatTime(job.DueAt))
 		}
 		if job.AssignedTo != "" {
 			fmt.Printf("Assigned to: %s\n", job.AssignedTo)
@@ -91,28 +98,48 @@ func main() {
 		}
 
 	case "list":
-		jobs, total, err := c.ListJobs(ctx, 10, 0)
+		jobs, total, err := c.ListJobs(ctx, int32(*limit))
 		if err != nil {
-			log.Fatalf("ListJobs failed: %v", err)
+			log.Fatal(err)
 		}
-		fmt.Printf("Total jobs: %d\n", total)
-		for i, job := range jobs {
-			fmt.Printf("%d. ID=%s URL=%s Status=%s Priority=%d\n",
-				i+1, job.Id, job.Url, job.Status, job.Priority)
+		fmt.Printf("Showing %d of %d jobs, oldest first\n", len(jobs), total)
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tSTATUS\tPRIORITY\tURL")
+		for _, job := range jobs {
+			fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", job.Id, job.Status, job.Priority, job.Url)
 		}
+		w.Flush()
 
 	case "cancel":
-		if *jobID == "" {
-			log.Fatal("Job ID required for cancel")
+		if err := c.CancelJob(ctx, *jobID); err != nil {
+			log.Fatal(err)
 		}
-		err := c.CancelJob(ctx, *jobID)
+		fmt.Printf("Job cancelled: %s\n", *jobID)
+
+	case "list-dlq":
+		jobs, total, err := c.ListDLQ(ctx, int32(*limit))
 		if err != nil {
-			log.Fatalf("CancelJob failed: %v", err)
+			log.Fatal(err)
 		}
-		fmt.Printf("Success: true\n")
-		fmt.Printf("Message: Job cancelled successfully\n")
+		fmt.Printf("Showing %d of %d dead-lettered jobs, oldest first\n", len(jobs), total)
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tFAILED AT\tFAILED ATTEMPTS\tURL\tLAST ERROR")
+		for _, job := range jobs {
+			fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", job.Id, formatTime(job.CompletedAt), job.FailedAttempts, job.Url, job.ErrorMessage)
+		}
+		w.Flush()
+
+	case "retry-dlq":
+		if err := c.RetryFromDLQ(ctx, *jobID); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Job due again: %s\n", *jobID)
 
 	default:
 		log.Fatalf("Unknown action: %s", *action)
 	}
+}
+
+func formatTime(t *timestamppb.Timestamp) string {
+	return t.AsTime().Format(time.RFC3339)
 }
