@@ -16,6 +16,8 @@ func testConfig() *config.Config {
 	return &config.Config{
 		Scheduler: config.SchedulerConfig{
 			AssignmentTimeout: 5 * time.Second,
+			FirstRetryWait:    5 * time.Second,
+			MaxRetryWait:      time.Hour,
 			JobRetention:      24 * time.Hour,
 		},
 		Worker: config.WorkerConfig{

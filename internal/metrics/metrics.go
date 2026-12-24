@@ -74,7 +74,7 @@ func (m *Metrics) ObserveCluster(jobCounts func() (pending, assigned, dead int),
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,
 		Name:      "job_queue_size",
-		Help:      "Number of jobs waiting to be assigned",
+		Help:      "Number of pending jobs, including those waiting for a retry",
 	}, func() float64 { pending, _, _ := jobCounts(); return float64(pending) })
 	m.factory.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: m.namespace,

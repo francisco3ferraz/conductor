@@ -64,7 +64,7 @@ func TestFollowerForwardsDLQCalls(t *testing.T) {
 	require.NoError(t, leader.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	assigned, err := leader.applier.AssignJob("job-1", "worker-1")
 	require.NoError(t, err)
-	require.NoError(t, leader.applier.FailJob(assigned.AttemptID(), "worker-1", "boom"))
+	require.NoError(t, leader.applier.FailJob(assigned.AttemptID(), "worker-1", "boom", 0))
 
 	dlq, err := viaFollower.ListDLQ(testCtx(t), &proto.ListDLQRequest{})
 	require.NoError(t, err)

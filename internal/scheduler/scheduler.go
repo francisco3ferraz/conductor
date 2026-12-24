@@ -3,6 +3,7 @@
 package scheduler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ type Scheduler struct {
 	// readyTerm is the last Raft term takeLeadership finished in.
 	readyTerm atomic.Uint64
 
+	wake   chan struct{} // holds one request for a scheduling pass
 	stopCh chan struct{}
 }
 
@@ -54,6 +56,7 @@ func New(raftNode *consensus.RaftNode, fsm *consensus.FSM, cfg *config.Config, w
 		workerConns: rpc.NewConnPool(workerCreds),
 		metrics:     metrics,
 		loads:       make(map[string]workerLoad),
+		wake:        make(chan struct{}, 1),
 		stopCh:      make(chan struct{}),
 	}
 }
@@ -67,7 +70,12 @@ func (s *Scheduler) Start(ctx context.Context) {
 	go s.watchWorkers(ctx)
 
 	s.logger.Info("Scheduler started")
+	s.run(ctx, ticker.C)
+}
 
+// run makes a scheduling pass on every tick, for the retries that have become
+// due, and on every Wake.
+func (s *Scheduler) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -76,12 +84,24 @@ func (s *Scheduler) Start(ctx context.Context) {
 		case <-s.stopCh:
 			s.logger.Info("Scheduler stopped")
 			return
-		case <-ticker.C:
+		case <-s.wake:
+			if s.leading() {
+				s.schedulePendingJobs(ctx)
+			}
+		case <-ticks:
 			if s.leading() {
 				s.schedulePendingJobs(ctx)
 				s.deleteOldJobs(time.Now())
 			}
 		}
+	}
+}
+
+// Wake asks for a scheduling pass now, or right after the current one.
+func (s *Scheduler) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default: // a pass is already due
 	}
 }
 
@@ -151,27 +171,32 @@ func (s *Scheduler) deleteOldJobs(now time.Time) {
 	}
 }
 
+// dueJobs returns the jobs that can be assigned at now: highest priority first,
+// then due longest. It reorders jobs.
+func dueJobs(jobs []*job.Job, now time.Time) []*job.Job {
+	due := slices.DeleteFunc(jobs, func(j *job.Job) bool {
+		return j.Status != job.StatusPending || j.DueAt.After(now)
+	})
+	slices.SortFunc(due, func(a, b *job.Job) int {
+		return cmp.Or(cmp.Compare(b.Priority, a.Priority), a.DueAt.Compare(b.DueAt))
+	})
+	return due
+}
+
 func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
-	jobs := s.fsm.ListJobs()
-
-	var queue jobQueue
-	for _, j := range jobs {
-		if j.Status == job.StatusPending {
-			queue.enqueue(j)
-		}
-	}
-
-	if queue.size() == 0 {
+	due := dueJobs(s.fsm.ListJobs(), time.Now())
+	if len(due) == 0 {
 		return
 	}
 
-	s.logger.Debug("Scheduling pending jobs", zap.Int("count", queue.size()))
+	s.logger.Debug("Scheduling due jobs", zap.Int("count", len(due)))
 
-	for queue.size() > 0 {
-		j := queue.dequeue()
-
+	// A worker that is down or stopping can look like the least loaded one. It
+	// gets one push per pass, or every due job would be tried on it.
+	failed := make(map[string]bool)
+	for _, j := range due {
 		start := time.Now()
-		worker := s.leastLoadedWorker()
+		worker := s.leastLoadedWorker(failed)
 		if worker == nil {
 			s.logger.Debug("No available workers")
 			break
@@ -188,7 +213,11 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			continue
 		}
 
+		// Before the push, because the result can arrive before the push returns.
+		s.addLoad(worker.ID, 1)
 		if err := s.sendJobToWorker(ctx, assigned, worker); err != nil {
+			s.addLoad(worker.ID, -1)
+			failed[worker.ID] = true
 			s.logger.Error("Failed to send job to worker",
 				zap.String("job_id", j.ID),
 				zap.String("worker_id", worker.ID),
@@ -212,14 +241,6 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 		s.metrics.SchedulingAttempts.WithLabelValues("success").Inc()
 		s.metrics.SchedulingLatency.Observe(time.Since(start).Seconds())
 
-		// The worker's next heartbeat corrects this; until then later jobs in
-		// this pass must see the slot as taken.
-		s.loadsMu.Lock()
-		load := s.loads[worker.ID]
-		load.activeJobs++
-		s.loads[worker.ID] = load
-		s.loadsMu.Unlock()
-
 		s.logger.Info("Job assigned to worker",
 			zap.String("job_id", j.ID),
 			zap.String("worker_id", worker.ID),
@@ -232,6 +253,45 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// RecordResult ends an attempt with the result its worker reports, which frees
+// a slot on that worker.
+func (s *Scheduler) RecordResult(id job.AttemptID, workerID string, result *job.Result) error {
+	var err error
+	if result.Success {
+		err = s.applier.CompleteJob(id, workerID, result)
+	} else {
+		err = s.failJob(id, workerID, result.Error)
+	}
+	if err != nil {
+		return err
+	}
+	s.addLoad(workerID, -1)
+	s.Wake()
+	return nil
+}
+
+// failJob fails an attempt and makes its job wait before the next one.
+func (s *Scheduler) failJob(id job.AttemptID, workerID, errMsg string) error {
+	if !s.leading() {
+		return errors.New("this master is not ready to lead") // it may not know every failed attempt yet
+	}
+	j, err := s.fsm.Job(id.JobID)
+	if err != nil {
+		return fmt.Errorf("job %s: %w", id.JobID, err)
+	}
+	wait := retryWait(j.FailedAttempts+1, s.cfg.Scheduler.FirstRetryWait, s.cfg.Scheduler.MaxRetryWait)
+	return s.applier.FailJob(id, workerID, errMsg, wait)
+}
+
+// retryWait returns how long a job waits after its nth failed attempt.
+func retryWait(n int, first, longest time.Duration) time.Duration {
+	wait := first
+	for i := 1; i < n && wait < longest; i++ {
+		wait *= 2
+	}
+	return min(wait, longest)
 }
 
 // attemptEnded reports whether an attempt is over: finished, cancelled or
@@ -277,7 +337,7 @@ func (s *Scheduler) reconcileAssignments(workerID string, heldAttempts []*proto.
 			missing[id] = since
 			continue
 		}
-		err := s.applier.FailJob(id, workerID, fmt.Sprintf("worker %s does not hold the job", workerID))
+		err := s.failJob(id, workerID, fmt.Sprintf("worker %s does not hold the job", workerID))
 		if errors.Is(err, consensus.ErrRejected) {
 			s.logger.Info("Job moved on, attempt not failed", zap.String("job_id", j.ID), zap.Error(err))
 			continue

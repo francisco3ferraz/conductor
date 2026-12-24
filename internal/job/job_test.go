@@ -46,24 +46,39 @@ func TestJobStateMachine(t *testing.T) {
 
 func TestJobFailAndRetry(t *testing.T) {
 	j := newJob()
+	assert.Equal(t, j.CreatedAt, j.DueAt, "a new job is due at once")
 	j.Assign("worker-1")
 
-	err := j.Fail("network error", time.Now())
+	dueAt := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
+	err := j.Fail("network error", time.Now(), dueAt)
 	require.NoError(t, err)
 	assert.Equal(t, StatusPending, j.Status)
 	assert.Equal(t, 1, j.FailedAttempts)
 	assert.Empty(t, j.AssignedTo)
+	assert.Equal(t, dueAt, j.DueAt)
 
 	j.Assign("worker-2")
-	j.Fail("timeout", time.Now())
+	j.Fail("timeout", time.Now(), dueAt)
 
 	assert.Equal(t, 2, j.FailedAttempts)
 
 	j.Assign("worker-3")
-	j.Fail("persistent error", time.Now())
+	j.Fail("persistent error", time.Now(), dueAt)
 
 	assert.Equal(t, 3, j.FailedAttempts)
 	assert.Equal(t, StatusFailed, j.Status)
+}
+
+func TestCompletedJobKeepsNoEarlierError(t *testing.T) {
+	j := newJob()
+	require.NoError(t, j.Assign("worker-1"))
+	require.NoError(t, j.Fail("status 503", time.Now(), time.Now()))
+	assert.Equal(t, "status 503", j.ErrorMessage)
+	require.NoError(t, j.Assign("worker-1"))
+
+	require.NoError(t, j.Complete(&Result{Success: true}, time.Now()))
+
+	assert.Empty(t, j.ErrorMessage)
 }
 
 func TestJobFailRequiresActiveAttempt(t *testing.T) {
@@ -80,7 +95,7 @@ func TestJobFailRequiresActiveAttempt(t *testing.T) {
 		job  *Job
 		want Status
 	}{{pending, StatusPending}, {completed, StatusCompleted}, {cancelled, StatusCancelled}} {
-		assert.Error(t, tc.job.Fail("late failure", time.Now()), "fail from %s", tc.want)
+		assert.Error(t, tc.job.Fail("late failure", time.Now(), time.Now()), "fail from %s", tc.want)
 		assert.Equal(t, tc.want, tc.job.Status)
 		assert.Equal(t, 0, tc.job.FailedAttempts)
 	}

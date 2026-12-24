@@ -138,8 +138,8 @@ func TestWorkerFailover(t *testing.T) {
 	stop(t, workers[first])
 	receiver.answerRequests()
 
-	// The worker is removed 10-11s after its last heartbeat (dev timeout), and
-	// the retry may then wait 2s for a scheduling pass.
+	// The worker is removed 10-11s after its last heartbeat (dev timeout). The
+	// job is then due at once, but may wait 2s for a scheduling pass.
 	j := waitForTerminal(t, m, id, 30*time.Second)
 	if j.Status != "completed" {
 		t.Fatalf("job %s ended %q, want \"completed\"", id, j.Status)
@@ -149,6 +149,36 @@ func TestWorkerFailover(t *testing.T) {
 	}
 	if got := receiver.timesReceived(id); got != 2 {
 		t.Errorf("webhook %s arrived %d times, want 2 with the same ID", id, got)
+	}
+}
+
+// TestFailedWebhookIsSentAgain has the receiver fail a webhook twice before it
+// accepts it. Every request must carry the same ID, and none may follow the last.
+func TestFailedWebhookIsSentAgain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and a worker")
+	}
+
+	bin := buildBinaries(t)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
+	m := startMaster(t, bin, runDir, 1, "", nil, "SCHEDULER_FIRST_RETRY_WAIT=100ms")
+	waitForLeader(t, []*master{m}, 15*time.Second)
+	startWorker(t, bin, runDir, "worker-1", m.grpcAddr, freePort(t), nil)
+	waitForWorkers(t, m, 1, 15*time.Second)
+
+	held := receiver.holdRequests()
+	id := submit(t, m, receiver)
+	for _, code := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusOK} {
+		waitForRequest(t, held, id, 10*time.Second).answer <- code
+	}
+
+	j := waitForTerminal(t, m, id, 10*time.Second)
+	if j.Status != "completed" || j.FailedAttempts != 2 || j.ErrorMessage != "" {
+		t.Errorf("job %s ended %q after %d failed attempts with error %q, want \"completed\" after 2 with none", id, j.Status, j.FailedAttempts, j.ErrorMessage)
+	}
+	if got := receiver.timesReceived(id); got != 3 {
+		t.Errorf("webhook %s arrived %d times, want 3", id, got)
 	}
 }
 
