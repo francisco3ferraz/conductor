@@ -66,7 +66,7 @@ message CancelJobResponse {
 message Job {
   string id = 1;
   string url = 2;
-  bytes body = 3;
+  bytes body = 3;             // Empty once the job is completed or cancelled
   int32 priority = 4;
   string status = 5;          // "pending", "assigned", "completed", "failed" or "cancelled"
   string assigned_to = 6;     // Worker ID

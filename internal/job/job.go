@@ -39,7 +39,7 @@ func (s Status) String() string {
 type Job struct {
 	ID             string
 	URL            string
-	Body           []byte // JSON, sent as it was submitted
+	Body           []byte // JSON, sent as it was submitted; nil once the job is completed or cancelled
 	Priority       int
 	Status         Status
 	AssignedTo     string
@@ -94,6 +94,7 @@ func (j *Job) Complete(result *Result, at time.Time) error {
 		return fmt.Errorf("cannot complete job in status %s", j.Status)
 	}
 	j.Status = StatusCompleted
+	j.Body = nil
 	j.CompletedAt = at
 	j.Result = result
 	j.ErrorMessage = ""
@@ -140,6 +141,7 @@ func (j *Job) Cancel(at time.Time) error {
 		return fmt.Errorf("cannot cancel job in status %s", j.Status)
 	}
 	j.Status = StatusCancelled
+	j.Body = nil
 	j.CompletedAt = at
 	return nil
 }

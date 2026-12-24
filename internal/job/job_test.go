@@ -81,6 +81,19 @@ func TestCompletedJobKeepsNoEarlierError(t *testing.T) {
 	assert.Empty(t, j.ErrorMessage)
 }
 
+// Every master holds ended jobs in memory for a day, so they must be small.
+func TestOnlyAJobThatCanBeSentAgainKeepsItsBody(t *testing.T) {
+	completed, cancelled, failed := newJob(), newJob(), newJob()
+	require.NoError(t, completed.Assign("worker-1"))
+	require.NoError(t, completed.Complete(&Result{Success: true}, time.Now()))
+	require.NoError(t, cancelled.Cancel(time.Now()))
+	require.NoError(t, failed.SetAside("bad job", time.Now()))
+
+	assert.Nil(t, completed.Body)
+	assert.Nil(t, cancelled.Body)
+	assert.Equal(t, "{}", string(failed.Body))
+}
+
 func TestJobFailRequiresActiveAttempt(t *testing.T) {
 	pending := newJob()
 
