@@ -1,7 +1,7 @@
 .PHONY: all help deps proto-deps proto build build-race \
         test test-short test-e2e test-verbose cover \
         fmt fmt-check vet staticcheck check \
-        run-master run-worker cluster clean clean-data
+        run-master run-worker cluster demo clean clean-data
 
 BINARY_DIR     := bin
 PROTO_DIR      := api/proto
@@ -131,6 +131,9 @@ run-worker: build ## Run worker node (development mode)
 
 cluster: ## Start a local cluster (3 masters + 2 workers) with mTLS and JWT
 	@./scripts/start-cluster.sh
+
+demo: ## Kill the leader and a worker while 300 webhooks are sent, and count the lost ones
+	@./scripts/demo.sh
 
 clean: clean-data ## Remove binaries, coverage files and local node data
 	@echo "==> Cleaning..."

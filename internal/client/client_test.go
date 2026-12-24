@@ -363,7 +363,7 @@ func TestClient_WaitForJobCompletion_Completed(t *testing.T) {
 	mock := &MockMasterServer{
 		getJobStatusFunc: func(ctx context.Context, req *proto.GetJobStatusRequest) (*proto.GetJobStatusResponse, error) {
 			callCount++
-			status := "running"
+			status := "assigned"
 			if callCount >= 3 {
 				status = "completed"
 			}
@@ -447,7 +447,7 @@ func TestClient_WaitForJobCompletion_ContextCancelled(t *testing.T) {
 			return &proto.GetJobStatusResponse{
 				Job: &proto.Job{
 					Id:     req.JobId,
-					Status: "running",
+					Status: "assigned",
 				},
 			}, nil
 		},
