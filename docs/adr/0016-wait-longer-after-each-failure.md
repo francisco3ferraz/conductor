@@ -6,5 +6,5 @@ A receiver that is down needs time, so the wait before a retry starts at 5 s and
 
 - The default of 8 attempts spreads over about 10 minutes. A longer outage sends jobs to the dead-letter queue.
 - A job lost with its worker is due again at once, because its receiver may be fine. It still loses an attempt, or a job that kills its workers would be retried for ever.
-- A waiting job counts towards `scheduler.max_pending_jobs`, because its body takes up memory like any other.
+- A waiting job counts towards `scheduler.max_pending_jobs`, because its body takes up memory like any other. So that one receiver that is down cannot use up that limit for all, each may have at most a quarter of it waiting, set by `scheduler.max_pending_per_receiver`.
 - A new leader compares the due time with its own clock, so a clock that is off shifts the retry by as much.
