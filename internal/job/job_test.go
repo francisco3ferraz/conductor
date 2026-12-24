@@ -9,20 +9,24 @@ import (
 )
 
 func TestNewJob(t *testing.T) {
-	payload := []byte("test payload")
-	j := New(TypeImageProcessing, payload, 5, 3, 0, "test-node")
+	j := New("https://receiver.test/hook", []byte(`{"n": 1}`), 5, 3, 0)
 
 	assert.NotEmpty(t, j.ID)
-	assert.Equal(t, TypeImageProcessing, j.Type)
-	assert.Equal(t, payload, j.Payload)
+	assert.NotContains(t, j.ID, ".", "a webhook signature separates the ID from the rest with a dot")
+	assert.Equal(t, "https://receiver.test/hook", j.URL)
+	assert.Equal(t, `{"n": 1}`, string(j.Body))
 	assert.Equal(t, 5, j.Priority)
 	assert.Equal(t, StatusPending, j.Status)
 	assert.Equal(t, 3, j.MaxAttempts)
 	assert.Equal(t, 0, j.FailedAttempts)
 }
 
+func newJob() *Job {
+	return New("https://receiver.test/hook", []byte("{}"), 1, 3, 0)
+}
+
 func TestJobStateMachine(t *testing.T) {
-	j := New(TypeDataAnalysis, []byte("data"), 1, 3, 0, "test-node")
+	j := newJob()
 
 	err := j.Assign("worker-1")
 	require.NoError(t, err)
@@ -37,7 +41,7 @@ func TestJobStateMachine(t *testing.T) {
 	assert.Equal(t, StatusRunning, j.Status)
 	assert.False(t, j.StartedAt.IsZero())
 
-	result := NewResult([]byte("output"), 100*time.Millisecond)
+	result := &Result{Success: true, StatusCode: 200, DurationMs: 100}
 	err = j.Complete(result, time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, StatusCompleted, j.Status)
@@ -46,7 +50,7 @@ func TestJobStateMachine(t *testing.T) {
 }
 
 func TestJobFailAndRetry(t *testing.T) {
-	j := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+	j := newJob()
 	j.Assign("worker-1")
 	j.Start(time.Now())
 
@@ -71,13 +75,13 @@ func TestJobFailAndRetry(t *testing.T) {
 }
 
 func TestJobFailRequiresActiveAttempt(t *testing.T) {
-	pending := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+	pending := newJob()
 
-	completed := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+	completed := newJob()
 	require.NoError(t, completed.Assign("worker-1"))
-	require.NoError(t, completed.Complete(NewResult([]byte("ok"), time.Second), time.Now()))
+	require.NoError(t, completed.Complete(&Result{Success: true}, time.Now()))
 
-	cancelled := New(TypeWebScraping, []byte("url"), 1, 3, 0, "test-node")
+	cancelled := newJob()
 	require.NoError(t, cancelled.Cancel(time.Now()))
 
 	for _, tc := range []struct {
@@ -91,30 +95,30 @@ func TestJobFailRequiresActiveAttempt(t *testing.T) {
 }
 
 func TestJobCancel(t *testing.T) {
-	j := New(TypeImageProcessing, []byte("image"), 1, 3, 0, "test-node")
+	j := newJob()
 
 	err := j.Cancel(time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, StatusCancelled, j.Status)
 
-	j2 := New(TypeDataAnalysis, []byte("data"), 1, 3, 0, "test-node")
+	j2 := newJob()
 	j2.Assign("worker-1")
 	j2.Start(time.Now())
-	j2.Complete(NewResult([]byte("result"), time.Second), time.Now())
+	j2.Complete(&Result{Success: true}, time.Now())
 
 	err = j2.Cancel(time.Now())
 	assert.Error(t, err)
 }
 
 func TestJobTimeout(t *testing.T) {
-	j := New(TypeImageProcessing, []byte("test"), 1, 3, 0, "test-node") // 0 = no timeout
+	j := newJob() // no timeout
 	j.Assign("worker-1")
 	j.Start(time.Now())
 
 	assert.False(t, j.IsTimeout())
 	assert.Equal(t, time.Duration(0), j.TimeoutDuration())
 
-	timeoutJob := New(TypeImageProcessing, []byte("test"), 1, 3, 1, "test-node") // 1 second timeout
+	timeoutJob := New("https://receiver.test/hook", []byte("{}"), 1, 3, 1) // 1 second timeout
 	timeoutJob.Assign("worker-1")
 
 	assert.False(t, timeoutJob.IsTimeout())
@@ -128,7 +132,7 @@ func TestJobTimeout(t *testing.T) {
 
 	assert.True(t, timeoutJob.IsTimeout())
 
-	timeoutJob.Complete(NewResult([]byte("done"), time.Second), time.Now())
+	timeoutJob.Complete(&Result{Success: true}, time.Now())
 	assert.False(t, timeoutJob.IsTimeout())
 }
 
@@ -152,27 +156,6 @@ func TestStatusStringConversion(t *testing.T) {
 			parsed, err := ParseStatus(tt.str)
 			require.NoError(t, err)
 			assert.Equal(t, tt.status, parsed)
-		})
-	}
-}
-
-func TestTypeStringConversion(t *testing.T) {
-	tests := []struct {
-		jobType Type
-		str     string
-	}{
-		{TypeImageProcessing, "image_processing"},
-		{TypeWebScraping, "web_scraping"},
-		{TypeDataAnalysis, "data_analysis"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.str, func(t *testing.T) {
-			assert.Equal(t, tt.str, tt.jobType.String())
-
-			parsed, err := ParseType(tt.str)
-			require.NoError(t, err)
-			assert.Equal(t, tt.jobType, parsed)
 		})
 	}
 }

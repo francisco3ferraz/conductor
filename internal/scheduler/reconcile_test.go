@@ -54,7 +54,7 @@ func newLeaderScheduler(t *testing.T) (*Scheduler, *consensus.FSM, string) {
 	for _, id := range []string{"worker-1", "worker-2"} {
 		require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: id, Address: "127.0.0.1:1", MaxConcurrentJobs: 10}))
 	}
-	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
 	require.NoError(t, s.applier.SubmitJob(j))
 	_, err = s.applier.AssignJob(j.ID, "worker-1")
 	require.NoError(t, err)

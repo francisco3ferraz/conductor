@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// repoRoot is where the binaries look for ./config/<profile>.yaml.
 const repoRoot = ".."
 
 type master struct {
@@ -34,8 +34,8 @@ type master struct {
 }
 
 // TestLeaderFailover kills the Raft leader of a 3-master cluster and requires
-// that the cluster keeps running jobs: the job submitted just before the kill
-// and new jobs submitted to either survivor all complete.
+// that the cluster keeps delivering webhooks: the one submitted just before the
+// kill and new ones submitted to either survivor all arrive.
 func TestLeaderFailover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a 3-master cluster")
@@ -49,7 +49,8 @@ func TestLeaderFailover(t *testing.T) {
 // from bin. leaderDies returns once the leader's process has ended.
 func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*testing.T, *exec.Cmd)) {
 	t.Helper()
-	logDir := keptOnFailure(t)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
 
 	masters := make([]*master, 3)
 	for i := range masters {
@@ -57,7 +58,7 @@ func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*te
 		if i > 0 {
 			masterBin, joinAddr = bin, masters[0].grpcAddr
 		}
-		masters[i] = startMaster(t, masterBin, logDir, i+1, joinAddr, nil)
+		masters[i] = startMaster(t, masterBin, runDir, i+1, joinAddr, nil)
 		// A node joins by calling the leader, so the first one must lead before the others start.
 		if i == 0 {
 			waitForLeader(t, masters[:1], 15*time.Second)
@@ -77,10 +78,10 @@ func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*te
 		}
 		masterAddrs += m.grpcAddr
 	}
-	startWorker(t, bin, logDir, "worker-1", masterAddrs, freePort(t), nil)
+	startWorker(t, bin, runDir, "worker-1", masterAddrs, freePort(t), nil)
 	waitForWorkers(t, leader, 1, 15*time.Second)
 
-	beforeDeath := submit(t, leader, "image_processing")
+	beforeDeath := submit(t, leader, receiver)
 	leaderDies(t, leader.cmd)
 
 	survivors := make([]*master, 0, 2)
@@ -98,41 +99,47 @@ func testLeaderFailover(t *testing.T, bin, leaderBin string, leaderDies func(*te
 		}
 	}
 
-	viaLeader := submit(t, newLeader, "image_processing")
-	viaFollower := submit(t, follower, "image_processing")
+	viaLeader := submit(t, newLeader, receiver)
+	viaFollower := submit(t, follower, receiver)
 
 	for _, id := range []string{beforeDeath, viaLeader, viaFollower} {
 		if got := waitForTerminal(t, newLeader, id, 45*time.Second); got.Status != "completed" {
 			t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 		}
+		if receiver.timesReceived(id) == 0 {
+			t.Errorf("webhook %s did not arrive", id)
+		}
 	}
 }
 
-// TestWorkerFailover kills the worker running a job and requires the job to
-// be retried on the other worker and complete there.
+// TestWorkerFailover kills a worker while the receiver holds its request. The
+// other worker must send the webhook again.
 func TestWorkerFailover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a master and two workers")
 	}
 
 	bin := buildBinaries(t)
-	logDir := keptOnFailure(t)
-	m := startMaster(t, bin, logDir, 1, "", nil)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
+	m := startMaster(t, bin, runDir, 1, "", nil)
 	waitForLeader(t, []*master{m}, 15*time.Second)
 
 	workers := map[string]*exec.Cmd{
-		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil),
-		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr, freePort(t), nil),
+		"worker-1": startWorker(t, bin, runDir, "worker-1", m.grpcAddr, freePort(t), nil),
+		"worker-2": startWorker(t, bin, runDir, "worker-2", m.grpcAddr, freePort(t), nil),
 	}
 	waitForWorkers(t, m, 2, 15*time.Second)
 
-	// data_analysis runs 3-5s, long enough to kill its worker mid-job.
-	id := submit(t, m, "data_analysis")
-	first := waitForAssignment(t, m, id, 10*time.Second)
+	held := receiver.holdRequests()
+	id := submit(t, m, receiver)
+	waitForRequest(t, held, id, 10*time.Second)
+	first := assignedTo(t, m, id)
 	stop(t, workers[first])
+	receiver.answerRequests()
 
 	// The worker is removed 10-11s after its last heartbeat (dev timeout), and
-	// the retry may then wait 2s for a scheduling pass and run for 5s.
+	// the retry may then wait 2s for a scheduling pass.
 	j := waitForTerminal(t, m, id, 30*time.Second)
 	if j.Status != "completed" {
 		t.Fatalf("job %s ended %q, want \"completed\"", id, j.Status)
@@ -140,37 +147,42 @@ func TestWorkerFailover(t *testing.T) {
 	if j.AssignedTo == first {
 		t.Errorf("job %s completed on %s, the worker that was killed", id, first)
 	}
+	if got := receiver.timesReceived(id); got != 2 {
+		t.Errorf("webhook %s arrived %d times, want 2 with the same ID", id, got)
+	}
 }
 
-// TestStoppingWorkerDeliversItsResult asks the worker running a job to stop.
-// That attempt must complete, and a job submitted meanwhile must go straight to
-// the other worker.
+// TestStoppingWorkerDeliversItsResult asks a worker to stop while the receiver
+// holds its request. That attempt must complete, and a webhook submitted
+// meanwhile must go straight to the other worker.
 func TestStoppingWorkerDeliversItsResult(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a master and two workers")
 	}
-	t.Setenv("WORKER_HEARTBEAT_INTERVAL", "500ms") // tells the leader that the job is running
 
 	bin := buildBinaries(t)
-	logDir := keptOnFailure(t)
-	m := startMaster(t, bin, logDir, 1, "", nil)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
+	m := startMaster(t, bin, runDir, 1, "", nil)
 	waitForLeader(t, []*master{m}, 15*time.Second)
 
 	workers := map[string]*exec.Cmd{
-		"worker-1": startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil),
-		"worker-2": startWorker(t, bin, logDir, "worker-2", m.grpcAddr, freePort(t), nil),
+		"worker-1": startWorker(t, bin, runDir, "worker-1", m.grpcAddr, freePort(t), nil),
+		"worker-2": startWorker(t, bin, runDir, "worker-2", m.grpcAddr, freePort(t), nil),
 	}
 	waitForWorkers(t, m, 2, 15*time.Second)
 
-	// data_analysis runs 3-5s, long enough to stop its worker mid-job. An
-	// assigned job may not have reached its worker yet, which would refuse it.
-	id := submit(t, m, "data_analysis")
-	stopping := waitForStatus(t, m, id, "running", 10*time.Second)
+	held := receiver.holdRequests()
+	id := submit(t, m, receiver)
+	request := waitForRequest(t, held, id, 10*time.Second)
+	receiver.answerRequests()
+	stopping := assignedTo(t, m, id)
 	if err := workers[stopping].Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	waitForStopping(t, m, stopping, 3*time.Second)
-	during := submit(t, m, "image_processing")
+	during := submit(t, m, receiver)
+	request.answer <- http.StatusOK
 
 	j := waitForTerminal(t, m, id, 30*time.Second)
 	if j.Status != "completed" || j.AssignedTo != stopping || j.Attempt != 1 {
@@ -195,10 +207,11 @@ func TestPausedWorkerGetsWorkAgain(t *testing.T) {
 	t.Setenv("WORKER_HEARTBEAT_TIMEOUT", "2s")
 
 	bin := buildBinaries(t)
-	logDir := keptOnFailure(t)
-	m := startMaster(t, bin, logDir, 1, "", nil)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
+	m := startMaster(t, bin, runDir, 1, "", nil)
 	waitForLeader(t, []*master{m}, 15*time.Second)
-	worker := startWorker(t, bin, logDir, "worker-1", m.grpcAddr, freePort(t), nil)
+	worker := startWorker(t, bin, runDir, "worker-1", m.grpcAddr, freePort(t), nil)
 	waitForWorkers(t, m, 1, 15*time.Second)
 
 	if err := worker.Process.Signal(syscall.SIGSTOP); err != nil {
@@ -210,7 +223,7 @@ func TestPausedWorkerGetsWorkAgain(t *testing.T) {
 	}
 	waitForWorkers(t, m, 1, 10*time.Second)
 
-	id := submit(t, m, "image_processing")
+	id := submit(t, m, receiver)
 	if got := waitForTerminal(t, m, id, 20*time.Second); got.Status != "completed" {
 		t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 	}
@@ -225,17 +238,17 @@ func TestClusterRestart(t *testing.T) {
 	}
 
 	bin := buildBinaries(t)
-	logDir := keptOnFailure(t)
-	first := startMaster(t, bin, logDir, 1, "", nil)
+	runDir := newRunDir(t, newReceiver(t))
+	first := startMaster(t, bin, runDir, 1, "", nil)
 	waitForLeader(t, []*master{first}, 15*time.Second)
-	second := startMaster(t, bin, logDir, 2, first.grpcAddr, nil)
+	second := startMaster(t, bin, runDir, 2, first.grpcAddr, nil)
 	masters := []*master{first, second}
 	waitForJoined(t, masters, 15*time.Second)
 
 	stop(t, first.cmd)
 	stop(t, second.cmd)
 	for _, m := range []*master{second, first} {
-		m.cmd = start(t, m.cmd.Path, filepath.Join(logDir, m.nodeID+"-restarted.log"), m.cmd.Env)
+		m.cmd = start(t, m.cmd.Path, filepath.Join(runDir, m.nodeID+"-restarted.log"), m.cmd.Env)
 	}
 
 	waitForLeader(t, masters, 15*time.Second)
@@ -256,7 +269,7 @@ func buildBinaries(t *testing.T) string {
 }
 
 // startMaster starts a master on localhost; extraEnv overrides its settings.
-func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs *testCerts, extraEnv ...string) *master {
+func startMaster(t *testing.T, bin, runDir string, n int, joinAddr string, certs *testCerts, extraEnv ...string) *master {
 	t.Helper()
 	m := &master{
 		nodeID:   fmt.Sprintf("master-%d", n),
@@ -275,23 +288,25 @@ func startMaster(t *testing.T, bin, logDir string, n int, joinAddr string, certs
 		fmt.Sprintf("BOOTSTRAP=%t", joinAddr == ""),
 		"JOIN_ADDR=" + joinAddr,
 	}
-	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(logDir, m.nodeID+".log"), slices.Concat(env, certs.env(), extraEnv))
+	m.cmd = start(t, filepath.Join(bin, "master"), filepath.Join(runDir, m.nodeID+".log"), slices.Concat(env, certs.env(), extraEnv))
 	return m
 }
 
 // startWorker starts a worker whose gRPC server listens on grpcPort; extraEnv
 // overrides its settings.
-func startWorker(t *testing.T, bin, logDir, id, masterAddrs string, grpcPort int, certs *testCerts, extraEnv ...string) *exec.Cmd {
+func startWorker(t *testing.T, bin, runDir, id, masterAddrs string, grpcPort int, certs *testCerts, extraEnv ...string) *exec.Cmd {
 	t.Helper()
 	env := []string{
 		"WORKER_ID=" + id,
 		"MASTER_ADDRS=" + masterAddrs,
 		fmt.Sprintf("GRPC_WORKER_PORT=%d", grpcPort),
 		fmt.Sprintf("WORKER_HTTP_PORT=%d", freePort(t)),
+		"WEBHOOK_SECRET=" + webhookSecret,
 	}
-	return start(t, filepath.Join(bin, "worker"), filepath.Join(logDir, id+".log"), slices.Concat(env, certs.env(), extraEnv))
+	return start(t, filepath.Join(bin, "worker"), filepath.Join(runDir, id+".log"), slices.Concat(env, certs.env(), extraEnv))
 }
 
+// start runs a node in the run directory that holds logPath.
 func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
 	t.Helper()
 	logFile, err := os.Create(logPath)
@@ -299,7 +314,7 @@ func start(t *testing.T, path, logPath string, env []string) *exec.Cmd {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(path)
-	cmd.Dir = repoRoot
+	cmd.Dir = filepath.Dir(logPath)
 	cmd.Env = append(os.Environ(),
 		"CONDUCTOR_PROFILE=development",
 		"JWT_SECRET_KEY=failover-test-secret",
@@ -415,12 +430,26 @@ func waitForJoined(t *testing.T, masters []*master, timeout time.Duration) {
 	t.Fatalf("not all %d masters joined after %v", len(masters), timeout)
 }
 
-// keptOnFailure returns a directory for process logs that is deleted when the
-// test passes and kept, with its path printed, when it fails.
-func keptOnFailure(t *testing.T) string {
+// newRunDir returns the directory the nodes run in. It holds their config, which
+// allows webhooks to r only, and their logs. It is deleted when the test passes
+// and kept, with its path printed, when it fails.
+func newRunDir(t *testing.T, r *receiver) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "conductor-failover-")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf(`worker:
+  advertise_host: localhost
+webhook:
+  receivers:
+    - host: %s
+      secret_env: WEBHOOK_SECRET
+`, r.Listener.Addr())
+	if err := os.WriteFile(filepath.Join(dir, "config", "dev.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -461,7 +490,8 @@ func waitForStopping(t *testing.T, leader *master, workerID string, timeout time
 	t.Fatalf("%s did not hear that %s is stopping after %v", leader.nodeID, workerID, timeout)
 }
 
-func submit(t *testing.T, m *master, jobType string) string {
+// submit sends a webhook for r to m and returns the job's ID.
+func submit(t *testing.T, m *master, r *receiver) string {
 	t.Helper()
 	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
@@ -470,38 +500,28 @@ func submit(t *testing.T, m *master, jobType string) string {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	id, err := c.SubmitJob(ctx, jobType, []byte("failover"), 5, 3)
+	id, err := c.SubmitJob(ctx, r.URL+"/hook", []byte(webhookBody), 5, 3)
 	if err != nil {
 		t.Fatalf("submit via %s: %v", m.nodeID, err)
 	}
 	return id
 }
 
-func waitForAssignment(t *testing.T, m *master, jobID string, timeout time.Duration) string {
-	t.Helper()
-	return waitForStatus(t, m, jobID, "assigned", timeout)
-}
-
-// waitForStatus returns the worker a job is assigned to once it has the status.
-func waitForStatus(t *testing.T, m *master, jobID, want string, timeout time.Duration) string {
+// assignedTo returns the ID of the worker that has the job.
+func assignedTo(t *testing.T, m *master, jobID string) string {
 	t.Helper()
 	c, err := client.New(m.grpcAddr, m.certs.clientOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		j, err := c.GetJobStatus(ctx, jobID)
-		cancel()
-		if err == nil && j.Status == want {
-			return j.AssignedTo
-		}
-		time.Sleep(50 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	j, err := c.GetJobStatus(ctx, jobID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("job %s not %s after %v", jobID, want, timeout)
-	return ""
+	return j.AssignedTo
 }
 
 func waitForTerminal(t *testing.T, m *master, jobID string, timeout time.Duration) *proto.Job {

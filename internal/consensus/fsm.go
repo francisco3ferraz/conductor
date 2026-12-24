@@ -183,7 +183,7 @@ func (f *FSM) applySubmitJob(payload json.RawMessage) any {
 	f.jobs[p.Job.ID] = p.Job
 	f.logger.Debug("Job submitted", zap.String("job_id", p.Job.ID))
 
-	f.metrics.JobsTotal.WithLabelValues(p.Job.Type.String(), p.Job.Status.String()).Inc()
+	f.metrics.JobsTotal.WithLabelValues(p.Job.Status.String()).Inc()
 
 	return nil
 }
@@ -294,7 +294,7 @@ func (f *FSM) applyCompleteJob(payload json.RawMessage) any {
 
 	f.logger.Debug("Job completed", zap.String("job_id", p.JobID))
 
-	f.metrics.UpdateJobMetrics(job.Type.String(), "completed", duration)
+	f.metrics.UpdateJobMetrics("completed", duration)
 
 	return nil
 }
@@ -335,7 +335,7 @@ func (f *FSM) failJob(j *job.Job, errMsg string, at time.Time) error {
 		zap.Int("failed_attempts", j.FailedAttempts),
 		zap.Int("max_attempts", j.MaxAttempts))
 
-	f.metrics.UpdateJobMetrics(j.Type.String(), "failed", 0)
+	f.metrics.UpdateJobMetrics("failed", 0)
 	if j.Status == job.StatusFailed {
 		f.metrics.DLQMovements.Inc()
 	}
@@ -450,7 +450,7 @@ func (f *FSM) LeaderGRPCAddr(leaderID string) string {
 }
 
 // Jobs are handed out as copies, because Apply keeps changing the originals.
-// The copies share Payload and Result, which Apply replaces but never modifies.
+// The copies share Body and Result, which Apply replaces but never modifies.
 
 func (f *FSM) Job(id string) (*job.Job, error) {
 	f.mu.RLock()

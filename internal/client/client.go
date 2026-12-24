@@ -149,14 +149,15 @@ func (c *Client) Close() error {
 	return c.conn.Close()
 }
 
-func (c *Client) SubmitJob(ctx context.Context, jobType string, payload []byte, priority, maxAttempts int32) (string, error) {
-	return c.SubmitJobWithTimeout(ctx, jobType, payload, priority, maxAttempts, 0)
+// SubmitJob returns the ID of a job that posts body, which must be JSON, to url.
+func (c *Client) SubmitJob(ctx context.Context, url string, body []byte, priority, maxAttempts int32) (string, error) {
+	return c.SubmitJobWithTimeout(ctx, url, body, priority, maxAttempts, 0)
 }
 
-func (c *Client) SubmitJobWithTimeout(ctx context.Context, jobType string, payload []byte, priority, maxAttempts int32, timeoutSeconds int64) (string, error) {
+func (c *Client) SubmitJobWithTimeout(ctx context.Context, url string, body []byte, priority, maxAttempts int32, timeoutSeconds int64) (string, error) {
 	resp, err := c.client.SubmitJob(ctx, &proto.SubmitJobRequest{
-		Type:           jobType,
-		Payload:        payload,
+		Url:            url,
+		Body:           body,
 		Priority:       priority,
 		MaxAttempts:    maxAttempts,
 		TimeoutSeconds: timeoutSeconds,
@@ -179,7 +180,8 @@ func (c *Client) GetJobStatus(ctx context.Context, jobID string) (*proto.Job, er
 	return resp.Job, nil
 }
 
-// ListJobs returns one page of jobs, oldest first, and how many there are in all.
+// ListJobs returns one page of jobs, oldest first and without their bodies, and
+// how many there are in all.
 func (c *Client) ListJobs(ctx context.Context, limit, offset int32) ([]*proto.Job, int32, error) {
 	resp, err := c.client.ListJobs(ctx, &proto.ListJobsRequest{
 		Limit:  limit,

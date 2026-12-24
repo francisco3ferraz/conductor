@@ -20,7 +20,7 @@ func TestSnapshotRestoresJobsAndWorkers(t *testing.T) {
 	running := assignedJob(t, fsm)
 	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: at}))
 	completed := assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: at}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true, StatusCode: 200, DurationMs: 1000}, At: at}))
 
 	snapshot, err := fsm.Snapshot()
 	require.NoError(t, err)

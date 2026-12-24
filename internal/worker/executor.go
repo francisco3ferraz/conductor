@@ -1,109 +1,92 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"math/rand"
+	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/francisco3ferraz/conductor/internal/job"
 	"go.uber.org/zap"
 )
 
-// Executor simulates jobs: it sleeps instead of doing real work.
+const requestTimeout = 10 * time.Second
+
+// Executor runs a job by posting its body to its URL.
 type Executor struct {
-	workerID string
-	logger   *zap.Logger
-	// Jobs run concurrently, so this must be safe for concurrent use; a *rand.Rand's method is not.
-	randFloat32 func() float32
+	keys   map[string][]byte // by receiver host
+	client *http.Client
+	logger *zap.Logger
 }
 
-func NewExecutor(workerID string, logger *zap.Logger) *Executor {
+// NewExecutor signs each request with the key of the receiver it goes to.
+func NewExecutor(keys map[string][]byte, logger *zap.Logger) *Executor {
 	return &Executor{
-		workerID:    workerID,
-		logger:      logger,
-		randFloat32: rand.Float32,
+		keys: keys,
+		client: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		logger: logger,
 	}
 }
 
-// Execute fails the job if ctx is cancelled.
+// Execute makes one attempt, which fails if ctx is cancelled.
 func (e *Executor) Execute(ctx context.Context, j *job.Job) *job.Result {
 	e.logger.Info("Executing job",
 		zap.String("job_id", j.ID),
 		zap.Int64("attempt", j.Attempt),
-		zap.String("type", j.Type.String()),
-		zap.String("worker_id", e.workerID),
 	)
 
-	startTime := time.Now()
+	start := time.Now()
+	statusCode, err := e.post(ctx, j)
+	duration := time.Since(start)
 
-	var result *job.Result
-	switch j.Type {
-	case job.TypeImageProcessing:
-		result = e.executeImageProcessing(ctx, j)
-	case job.TypeWebScraping:
-		result = e.executeWebScraping(ctx, j)
-	case job.TypeDataAnalysis:
-		result = e.executeDataAnalysis(ctx, j)
-	case job.TypeTestSleep:
-		select {
-		case <-time.After(30 * time.Second):
-			result = &job.Result{Success: true}
-		case <-ctx.Done():
-			result = job.NewErrorResult(ctx.Err(), 0)
-		}
-	default:
-		result = job.NewErrorResult(fmt.Errorf("unknown job type: %s", j.Type), 0)
+	result := &job.Result{Success: err == nil, StatusCode: statusCode, DurationMs: duration.Milliseconds()}
+	if err != nil {
+		result.Error = err.Error()
 	}
-
-	duration := time.Since(startTime)
-	result.DurationMs = duration.Milliseconds()
 
 	e.logger.Info("Job execution complete",
 		zap.String("job_id", j.ID),
 		zap.Int64("attempt", j.Attempt),
 		zap.Bool("success", result.Success),
+		zap.Int("status_code", statusCode),
 		zap.Duration("duration", duration),
 	)
 
 	return result
 }
 
-func (e *Executor) executeImageProcessing(ctx context.Context, j *job.Job) *job.Result {
-	processingTime := time.Duration(1000+rand.Intn(2000)) * time.Millisecond
-
-	select {
-	case <-time.After(processingTime):
-		output := fmt.Sprintf("Processed image: %s (worker: %s)", string(j.Payload), e.workerID)
-		return job.NewResult([]byte(output), processingTime)
-	case <-ctx.Done():
-		return job.NewErrorResult(ctx.Err(), processingTime)
+// post returns an error for any response but a 2xx.
+func (e *Executor) post(ctx context.Context, j *job.Job) (statusCode int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, j.URL, bytes.NewReader(j.Body))
+	if err != nil {
+		return 0, err
 	}
-}
-
-func (e *Executor) executeWebScraping(ctx context.Context, j *job.Job) *job.Result {
-	processingTime := time.Duration(2000+rand.Intn(2000)) * time.Millisecond
-
-	select {
-	case <-time.After(processingTime):
-		if e.randFloat32() < 0.9 {
-			output := fmt.Sprintf("Scraped data from: %s (worker: %s)", string(j.Payload), e.workerID)
-			return job.NewResult([]byte(output), processingTime)
-		}
-		return job.NewErrorResult(fmt.Errorf("scraping failed: timeout"), processingTime)
-	case <-ctx.Done():
-		return job.NewErrorResult(ctx.Err(), processingTime)
+	key, ok := e.keys[req.URL.Host]
+	if !ok {
+		return 0, fmt.Errorf("host %q is not in this worker's webhook.receivers", req.URL.Host)
 	}
-}
+	now := time.Now()
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("webhook-id", j.ID)
+	req.Header.Set("webhook-timestamp", strconv.FormatInt(now.Unix(), 10))
+	req.Header.Set("webhook-signature", sign(key, j.ID, now, j.Body))
 
-func (e *Executor) executeDataAnalysis(ctx context.Context, j *job.Job) *job.Result {
-	processingTime := time.Duration(3000+rand.Intn(2000)) * time.Millisecond
-
-	select {
-	case <-time.After(processingTime):
-		output := fmt.Sprintf("Analyzed data: %s (worker: %s)", string(j.Payload), e.workerID)
-		return job.NewResult([]byte(output), processingTime)
-	case <-ctx.Done():
-		return job.NewErrorResult(ctx.Err(), processingTime)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return 0, err.(*url.Error).Err // without the URL, which the job shows already
 	}
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return resp.StatusCode, fmt.Errorf("receiver answered with status %d", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
 }

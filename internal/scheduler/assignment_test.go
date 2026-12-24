@@ -2,7 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -45,17 +48,31 @@ func (n *slowNetwork) AssignJob(ctx context.Context, req *proto.AssignJobRequest
 	return n.carry(ctx, func() (*proto.AssignJobResponse, error) { return n.Server.AssignJob(ctx, req) })
 }
 
-// submitToRealWorker submits a job that runs 30s unless stopped. The only
-// worker with a free slot is worker-2, whose job queue it returns.
+// silentReceiver returns the URL of a receiver that never answers, and an
+// executor that may send to it.
+func silentReceiver(t *testing.T) (string, *worker.Executor) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // or the server does not notice the worker hanging up
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, worker.NewExecutor(map[string][]byte{srv.Listener.Addr().String(): []byte("key")}, zap.NewNop())
+}
+
+// submitToRealWorker submits a job that runs until its request times out, 10s
+// later, unless stopped. The only worker with a free slot is worker-2, whose job
+// queue it returns.
 func submitToRealWorker(t *testing.T, s *Scheduler, network *slowNetwork) (string, *worker.JobQueue) {
 	t.Helper()
-	queue := worker.NewJobQueue(worker.NewExecutor("worker-2", zap.NewNop()), nil, 2, zap.NewNop())
+	url, executor := silentReceiver(t)
+	queue := worker.NewJobQueue(executor, nil, 2, zap.NewNop())
 	queue.Start()
 	t.Cleanup(queue.Stop)
 	network.Server = worker.NewServer(queue, zap.NewNop())
 	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, network), 2))
 	s.loads["worker-1"] = workerLoad{activeJobs: 10}
-	j := job.New(job.TypeTestSleep, nil, 5, 3, 0, "node-1")
+	j := job.New(url, []byte("{}"), 5, 3, 0)
 	require.NoError(t, s.applier.SubmitJob(j))
 	return j.ID, queue
 }
@@ -183,7 +200,7 @@ func TestPushedJobIsAssignedToTheWorker(t *testing.T) {
 
 	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, w), 1))
 	s.loads["worker-1"] = workerLoad{activeJobs: 10} // full, so the job goes to worker-2
-	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
 	require.NoError(t, s.applier.SubmitJob(j))
 	s.schedulePendingJobs(context.Background())
 

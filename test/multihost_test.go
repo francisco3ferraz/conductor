@@ -22,7 +22,8 @@ func TestClusterAcrossHosts(t *testing.T) {
 	}
 
 	bin := buildBinaries(t)
-	logDir := keptOnFailure(t)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
 
 	masters := make([]*master, 3)
 	addrs := make([]string, 3)
@@ -33,7 +34,7 @@ func TestClusterAcrossHosts(t *testing.T) {
 		}
 		host := fmt.Sprintf("127.0.0.%d", i+2)
 		raftPort := freePort(t)
-		m := startMaster(t, bin, logDir, i+1, joinAddr, nil,
+		m := startMaster(t, bin, runDir, i+1, joinAddr, nil,
 			fmt.Sprintf("BIND_ADDR=0.0.0.0:%d", raftPort), "ADVERTISE_HOST="+host)
 		_, grpcPort, err := net.SplitHostPort(m.grpcAddr)
 		if err != nil {
@@ -49,13 +50,13 @@ func TestClusterAcrossHosts(t *testing.T) {
 	waitForJoined(t, masters, 15*time.Second)
 
 	workerPort := freePort(t)
-	startWorker(t, bin, logDir, "worker-1", strings.Join(addrs, ","), workerPort, nil, "WORKER_ADVERTISE_HOST=127.0.0.5")
+	startWorker(t, bin, runDir, "worker-1", strings.Join(addrs, ","), workerPort, nil, "WORKER_ADVERTISE_HOST=127.0.0.5")
 	waitForWorkers(t, leader, 1, 15*time.Second)
 	if got, want := workerAddr(t, leader), fmt.Sprintf("127.0.0.5:%d", workerPort); got != want {
 		t.Errorf("leader knows the worker as %q, want %q", got, want)
 	}
 
-	submitThroughFollower(t, masters, leader)
+	submitThroughFollower(t, masters, leader, receiver)
 
 	stop(t, leader.cmd)
 	var survivors []*master
@@ -66,13 +67,13 @@ func TestClusterAcrossHosts(t *testing.T) {
 	}
 	leader = waitForLeader(t, survivors, 10*time.Second)
 	waitForJoined(t, survivors, 10*time.Second) // a new leader announces its address only after winning
-	submitThroughFollower(t, survivors, leader)
+	submitThroughFollower(t, survivors, leader, receiver)
 }
 
 // submitThroughFollower submits a job to a master other than the leader,
 // which must know the leader by its advertised address to forward the job, and
 // requires the job to complete.
-func submitThroughFollower(t *testing.T, masters []*master, leader *master) {
+func submitThroughFollower(t *testing.T, masters []*master, leader *master, r *receiver) {
 	t.Helper()
 	var follower *master
 	for _, m := range masters {
@@ -80,7 +81,7 @@ func submitThroughFollower(t *testing.T, masters []*master, leader *master) {
 			follower = m
 		}
 	}
-	id := submit(t, follower, "image_processing")
+	id := submit(t, follower, r)
 	if got := waitForTerminal(t, leader, id, 45*time.Second); got.Status != "completed" {
 		t.Errorf("job %s ended %q, want \"completed\"", id, got.Status)
 	}

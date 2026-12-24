@@ -35,7 +35,7 @@ func registerWorker(t *testing.T, fsm *FSM, id string) {
 func assignedJob(t *testing.T, fsm *FSM) string {
 	t.Helper()
 	registerWorker(t, fsm, "worker-1")
-	j := job.New(job.TypeDataAnalysis, []byte("data"), 5, 3, 0, "node-1")
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
 	require.NoError(t, apply(t, fsm, commandSubmitJob, submitJobPayload{Job: j}))
 	require.NoError(t, apply(t, fsm, commandAssignJob, assignJobPayload{JobID: j.ID, WorkerID: "worker-1"}))
 	return j.ID
@@ -59,7 +59,7 @@ func TestLateFailureDoesNotReopenCompletedJob(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
 
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second)}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}}))
 	assert.Error(t, apply(t, fsm, commandFailJob, failJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Error: "timed out"}))
 
 	j, err := fsm.Job(id)
@@ -150,12 +150,12 @@ func TestCompletionFromPreviousAssigneeIsRejected(t *testing.T) {
 	fsm := newFSM()
 	id := reassigned(t, fsm)
 
-	assert.Error(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second)}))
+	assert.Error(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}}))
 	j, err := fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusAssigned, j.Status)
 
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 2, WorkerID: "worker-2", Result: job.NewResult([]byte("ok"), time.Second)}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 2, WorkerID: "worker-2", Result: &job.Result{Success: true}}))
 	j, err = fsm.Job(id)
 	require.NoError(t, err)
 	assert.Equal(t, job.StatusCompleted, j.Status)
@@ -178,7 +178,7 @@ func TestReportsFromAnEarlierAttemptOnTheSameWorkerAreRejected(t *testing.T) {
 
 		for cmd, payload := range map[string]any{
 			commandStartJob:    startJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", StartedAt: at.Add(time.Minute)},
-			commandCompleteJob: completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("late"), time.Second)},
+			commandCompleteJob: completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}},
 			commandFailJob:     failJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Error: "late"},
 			commandUnassignJob: unassignJobPayload{JobID: id, Attempt: 1},
 		} {
@@ -293,7 +293,7 @@ func TestJobEndTimesComeFromThePayload(t *testing.T) {
 	at := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC)
 	completed, failed, cancelled := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
 
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: at}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}, At: at}))
 	require.NoError(t, apply(t, fsm, commandFailJob, failJobPayload{JobID: failed, Attempt: 1, WorkerID: "worker-1", Error: "boom", At: at.Add(time.Minute)}))
 	require.NoError(t, apply(t, fsm, commandCancelJob, cancelJobPayload{JobID: cancelled, At: at.Add(2 * time.Minute)}))
 
@@ -313,7 +313,7 @@ func TestRemoveWorkerFailsItsJobsInTheSameEntry(t *testing.T) {
 
 	assigned, running, completed := assignedJob(t, fsm), assignedJob(t, fsm), assignedJob(t, fsm)
 	require.NoError(t, apply(t, fsm, commandStartJob, startJobPayload{JobID: running, Attempt: 1, WorkerID: "worker-1", StartedAt: earlier}))
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second), At: earlier}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}, At: earlier}))
 	lastAttempt := assignedJob(t, fsm)
 	for attempt := range int64(2) {
 		require.NoError(t, apply(t, fsm, commandFailJob, failJobPayload{JobID: lastAttempt, Attempt: attempt + 1, WorkerID: "worker-1", Error: "boom"}))
@@ -385,7 +385,7 @@ func TestCancellingAgainLeavesTheJobUnchanged(t *testing.T) {
 func TestCancelCompletedJobIsRejected(t *testing.T) {
 	fsm := newFSM()
 	id := assignedJob(t, fsm)
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult([]byte("ok"), time.Second)}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: id, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}}))
 
 	assert.Error(t, apply(t, fsm, commandCancelJob, cancelJobPayload{JobID: id}))
 

@@ -32,7 +32,7 @@ func TestJobGaugesMatchJobStates(t *testing.T) {
 	require.NoError(t, apply(t, fsm, commandCancelJob, cancelJobPayload{JobID: cancelled}))
 
 	completed := assignedJob(t, fsm) // in no gauge
-	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: job.NewResult(nil, time.Second)}))
+	require.NoError(t, apply(t, fsm, commandCompleteJob, completeJobPayload{JobID: completed, Attempt: 1, WorkerID: "worker-1", Result: &job.Result{Success: true}}))
 
 	exhaust(t, fsm, assignedJob(t, fsm)) // dead-lettered
 

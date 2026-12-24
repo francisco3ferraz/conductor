@@ -1,10 +1,12 @@
 package master
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +61,7 @@ func newMaster(t *testing.T, nodeID, raftAddr string, bootstrap bool) *Server {
 	cfg := &config.Config{
 		Raft:      config.RaftConfig{ApplyTimeout: time.Second, BarrierTimeout: time.Second},
 		Scheduler: config.SchedulerConfig{MaxAttempts: 4},
+		Webhook:   config.WebhookConfig{Receivers: []config.Receiver{{Host: "receiver.test"}, {Host: "receiver.test:8443"}}},
 	}
 	return NewServer(node, fsm, &fakeScheduler{workers: 1}, cfg, insecure.NewCredentials(), zap.NewNop())
 }
@@ -184,10 +187,14 @@ func (f *fakeScheduler) CancelJobOnWorker(_ context.Context, id job.AttemptID, w
 	return f.onCancel(id, workerID)
 }
 
+func submission() *proto.SubmitJobRequest {
+	return &proto.SubmitJobRequest{Url: "https://receiver.test/hook", Body: []byte("{}")}
+}
+
 // assignJob submits a job allowing 4 failures and assigns attempt 1 to worker-1.
 func assignJob(t *testing.T, s *Server) string {
 	t.Helper()
-	resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "test_sleep"})
+	resp, err := s.SubmitJob(context.Background(), submission())
 	require.NoError(t, err)
 	require.NoError(t, s.applier.RegisterWorker(&consensus.WorkerInfo{ID: "worker-1"}))
 	_, err = s.applier.AssignJob(resp.JobId, "worker-1")
@@ -199,7 +206,7 @@ func assignJob(t *testing.T, s *Server) string {
 // delivers late from attempt 1 must not count as attempt 2's.
 func TestLateResultFromAnEarlierAttemptIsRefused(t *testing.T) {
 	for _, running := range []bool{false, true} {
-		for _, result := range []*job.Result{{Success: true, Output: []byte("late")}, {Error: "late"}} {
+		for _, result := range []*job.Result{{Success: true}, {Error: "late"}} {
 			s, fsm := newLeaderMaster(t)
 			id := assignJob(t, s)
 			require.NoError(t, s.applier.UnassignJob(job.AttemptID{JobID: id, Attempt: 1}))
@@ -363,11 +370,10 @@ func TestErrorsCarryTheirGRPCCode(t *testing.T) {
 	assert.Equal(t, codes.FailedPrecondition, report(completed, true))
 	assert.Equal(t, codes.FailedPrecondition, report(completed, false))
 
-	submit := &proto.SubmitJobRequest{Type: "test_sleep"}
 	sched.pending = 10
-	assert.Equal(t, codes.ResourceExhausted, code(s.SubmitJob(ctx, submit)))
+	assert.Equal(t, codes.ResourceExhausted, code(s.SubmitJob(ctx, submission())))
 	sched.pending, sched.workers = 0, 0
-	assert.Equal(t, codes.Unavailable, code(s.SubmitJob(ctx, submit)))
+	assert.Equal(t, codes.Unavailable, code(s.SubmitJob(ctx, submission())))
 }
 
 // Raft failing to commit says nothing about the command, so the caller should
@@ -402,25 +408,75 @@ func TestWorkerStopsReportingAResultTheMasterRefuses(t *testing.T) {
 	assert.Empty(t, other.workers, "a refused result must not send the worker to another master")
 }
 
-func TestSubmitJobKeepsTheRequestedType(t *testing.T) {
+// jsonString returns a JSON string of size bytes, quotes included.
+func jsonString(size int) []byte {
+	return []byte(`"` + strings.Repeat("x", size-2) + `"`)
+}
+
+func TestSubmitJobKeepsTheWebhookAsSubmitted(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
 
-	for _, name := range []string{"image_processing", "web_scraping", "data_analysis", "test_sleep"} {
-		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: name})
-		require.NoError(t, err, name)
+	for _, tc := range []struct {
+		url  string
+		body []byte
+	}{
+		{"https://receiver.test/hook?a=b", []byte("{\"b\": 1,  \"a\": \"é\"}\n")},
+		{"http://receiver.test", []byte("[]")},
+		{"https://receiver.test:8443/hook", jsonString(256 * 1024)},
+	} {
+		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Url: tc.url, Body: tc.body})
+		require.NoError(t, err, tc.url)
 		j, err := fsm.Job(resp.JobId)
-		require.NoError(t, err, name)
-		assert.Equal(t, name, j.Type.String())
+		require.NoError(t, err, tc.url)
+		assert.Equal(t, tc.url, j.URL)
+		assert.True(t, bytes.Equal(tc.body, j.Body), tc.url)
 	}
 }
 
-func TestSubmitJobRejectsUnknownType(t *testing.T) {
+func TestSubmitJobRefusesABadWebhook(t *testing.T) {
 	s, fsm := newLeaderMaster(t)
+	const good = "https://receiver.test/hook"
 
-	_, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "mine_bitcoin"})
-
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	for _, tc := range []struct {
+		name, url string
+		body      []byte
+		want      string
+	}{
+		{"unparsable URL", "https://receiver.test/%zz", []byte("{}"), `parse "https://receiver.test/%zz": invalid URL escape "%zz"`},
+		{"no URL", "", []byte("{}"), `URL "" must start with http:// or https://`},
+		{"other scheme", "ftp://receiver.test/hook", []byte("{}"), `URL "ftp://receiver.test/hook" must start with http:// or https://`},
+		{"unlisted host", "https://other.test/hook", []byte("{}"), `host "other.test" is not in webhook.receivers`},
+		{"unlisted port", "https://receiver.test:9000/hook", []byte("{}"), `host "receiver.test:9000" is not in webhook.receivers`},
+		{"listed host as the user name", "https://receiver.test@other.test/", []byte("{}"), `host "other.test" is not in webhook.receivers`},
+		{"no body", good, nil, "body is not valid JSON"},
+		{"body that is not JSON", good, []byte("cat.jpg"), "body is not valid JSON"},
+		{"body over 256 KB", good, jsonString(256*1024 + 1), "body is 262145 bytes, more than the 262144 allowed"},
+	} {
+		_, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Url: tc.url, Body: tc.body})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), tc.name)
+		assert.Equal(t, tc.want, status.Convert(err).Message(), tc.name)
+	}
 	assert.Empty(t, fsm.ListJobs())
+}
+
+func TestOnlyGetJobStatusReturnsTheBodyAndResult(t *testing.T) {
+	s, _ := newLeaderMaster(t)
+	id := assignJob(t, s)
+	c := newWorkerClient(t, serve(t, s))
+	require.NoError(t, c.ReportResult(testCtx(t), job.AttemptID{JobID: id, Attempt: 1}, &job.Result{Success: true, StatusCode: 202, DurationMs: 35}))
+
+	resp, err := s.GetJobStatus(context.Background(), &proto.GetJobStatusRequest{JobId: id})
+	require.NoError(t, err)
+	assert.Equal(t, "https://receiver.test/hook", resp.Job.Url)
+	assert.Equal(t, "{}", string(resp.Job.Body))
+	assert.True(t, protobuf.Equal(&proto.JobResult{Success: true, StatusCode: 202, DurationMs: 35}, resp.Job.Result), "got %v", resp.Job.Result)
+
+	list, err := s.ListJobs(context.Background(), &proto.ListJobsRequest{})
+	require.NoError(t, err)
+	require.Len(t, list.Jobs, 1)
+	assert.Equal(t, "https://receiver.test/hook", list.Jobs[0].Url)
+	assert.Empty(t, list.Jobs[0].Body)
+	assert.Nil(t, list.Jobs[0].Result)
 }
 
 func TestSubmitJobDefaultsMaxAttemptsToConfig(t *testing.T) {
@@ -430,7 +486,9 @@ func TestSubmitJobDefaultsMaxAttemptsToConfig(t *testing.T) {
 		requested int32
 		want      int
 	}{{0, 4}, {2, 2}} {
-		resp, err := s.SubmitJob(context.Background(), &proto.SubmitJobRequest{Type: "data_analysis", MaxAttempts: tc.requested})
+		req := submission()
+		req.MaxAttempts = tc.requested
+		resp, err := s.SubmitJob(context.Background(), req)
 		require.NoError(t, err)
 
 		j, err := fsm.Job(resp.JobId)

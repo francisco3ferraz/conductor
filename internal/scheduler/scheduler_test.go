@@ -32,7 +32,7 @@ func TestJobStaysPendingWhileEveryWorkerIsFull(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
 	s.loads["worker-1"] = workerLoad{activeJobs: 10}
 	s.loads["worker-2"] = workerLoad{activeJobs: 10}
-	j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+	j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
 	require.NoError(t, s.applier.SubmitJob(j))
 
 	s.schedulePendingJobs(t.Context())
@@ -67,7 +67,7 @@ func (panickingPolicy) selectWorker(*job.Job, []*candidate) *candidate { panic("
 func TestPanicInTheSchedulingLoopIsNotRecovered(t *testing.T) {
 	s, _, _ := newLeaderScheduler(t)
 	s.policy = panickingPolicy{}
-	require.NoError(t, s.applier.SubmitJob(job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")))
+	require.NoError(t, s.applier.SubmitJob(job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 

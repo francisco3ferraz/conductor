@@ -42,7 +42,7 @@ func (m *MockMasterServer) GetJobStatus(ctx context.Context, req *proto.GetJobSt
 	return &proto.GetJobStatusResponse{
 		Job: &proto.Job{
 			Id:        req.JobId,
-			Type:      "image_processing",
+			Url:       "https://receiver.test/hook",
 			Status:    "completed",
 			Priority:  5,
 			CreatedAt: timestamppb.Now(),
@@ -178,12 +178,12 @@ func TestClient_SubmitJobWithTimeout(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobID, err := client.SubmitJobWithTimeout(ctx, "image_processing", []byte("test payload"), 5, 3, 60)
+	jobID, err := client.SubmitJobWithTimeout(ctx, "https://receiver.test/hook", []byte(`{"n": 1}`), 5, 3, 60)
 
 	require.NoError(t, err)
 	assert.Equal(t, "job-test-123", jobID)
-	assert.Equal(t, "image_processing", sent.Type)
-	assert.Equal(t, []byte("test payload"), sent.Payload)
+	assert.Equal(t, "https://receiver.test/hook", sent.Url)
+	assert.Equal(t, `{"n": 1}`, string(sent.Body))
 	assert.Equal(t, int32(5), sent.Priority)
 	assert.Equal(t, int32(3), sent.MaxAttempts)
 	assert.Equal(t, int64(60), sent.TimeoutSeconds)
@@ -202,7 +202,7 @@ func TestClient_SubmitJob_RPCError(t *testing.T) {
 	defer client.Close()
 
 	ctx := context.Background()
-	jobID, err := client.SubmitJob(ctx, "image_processing", []byte("test"), 5, 3)
+	jobID, err := client.SubmitJob(ctx, "https://receiver.test/hook", []byte("{}"), 5, 3)
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to submit job")
@@ -223,7 +223,7 @@ func TestClient_GetJobStatus(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, job)
 	assert.Equal(t, "job-123", job.Id)
-	assert.Equal(t, "image_processing", job.Type)
+	assert.Equal(t, "https://receiver.test/hook", job.Url)
 	assert.Equal(t, "completed", job.Status)
 }
 

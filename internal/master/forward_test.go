@@ -88,7 +88,7 @@ func TestFollowerKeepsTheLeadersErrorCode(t *testing.T) {
 	assert.Equal(t, codes.NotFound, status.Code(err))
 	_, err = viaFollower.CancelJob(testCtx(t), &proto.CancelJobRequest{JobId: id})
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
-	_, err = viaFollower.SubmitJob(testCtx(t), &proto.SubmitJobRequest{Type: "mine_bitcoin"})
+	_, err = viaFollower.SubmitJob(testCtx(t), &proto.SubmitJobRequest{Url: "https://other.test/hook", Body: []byte("{}")})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
@@ -150,7 +150,7 @@ func TestCallsAreUnavailableWithoutALeader(t *testing.T) {
 	code := func(_ any, err error) codes.Code { return status.Code(err) }
 
 	for name, got := range map[string]codes.Code{
-		"SubmitJob":    code(s.SubmitJob(ctx, &proto.SubmitJobRequest{Type: "test_sleep"})),
+		"SubmitJob":    code(s.SubmitJob(ctx, submission())),
 		"GetJobStatus": code(s.GetJobStatus(ctx, &proto.GetJobStatusRequest{JobId: "job-1"})),
 		"ListJobs":     code(s.ListJobs(ctx, &proto.ListJobsRequest{})),
 		"CancelJob":    code(s.CancelJob(ctx, &proto.CancelJobRequest{JobId: "job-1"})),

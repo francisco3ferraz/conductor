@@ -37,7 +37,7 @@ func TestStoppingWorkerLogsTheLoadItReports(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	c := newTestClient(t, serve(t, &fakeMaster{leader: true}))
 	c.logger = zap.New(core)
-	queue := NewJobQueue(NewExecutor("worker-1", zap.NewNop()), nil, 4, zap.NewNop())
+	queue := NewJobQueue(NewExecutor(nil, zap.NewNop()), nil, 4, zap.NewNop())
 	queue.StopAccepting()
 
 	require.NoError(t, c.Heartbeat(testCtx(t), queue))

@@ -27,18 +27,16 @@ service MasterService {
 }
 
 message SubmitJobRequest {
-  string type = 1;           // "image_processing", "web_scraping", "data_analysis" or "test_sleep"
-  bytes payload = 2;
+  string url = 1;            // http or https, to a host in the masters' webhook.receivers
+  bytes body = 2;            // JSON, at most 256 KB
   int32 priority = 3;        // Higher runs first
   int32 max_attempts = 4;    // 0 = the cluster's scheduler.max_attempts
   int64 timeout_seconds = 5; // 0 = no timeout
 }
 
 message SubmitJobResponse {
-  reserved 2;
-  reserved "status";
   string job_id = 1;
-  string message = 3;
+  string message = 2;
 }
 
 message GetJobStatusRequest {
@@ -56,7 +54,7 @@ message ListJobsRequest {
 }
 
 message ListJobsResponse {
-  repeated Job jobs = 1;  // Oldest first, without result and timeout_seconds
+  repeated Job jobs = 1;  // Oldest first, without body, result and timeout_seconds
   int32 total = 2;        // Every job the filter matches, not just this page
 }
 
@@ -71,8 +69,8 @@ message CancelJobResponse {
 
 message Job {
   string id = 1;
-  string type = 2;
-  bytes payload = 3;
+  string url = 2;
+  bytes body = 3;
   int32 priority = 4;
   string status = 5;          // "pending", "assigned", "running", "completed", "failed" or "cancelled"
   string assigned_to = 6;     // Worker ID
@@ -95,7 +93,7 @@ message JobAttempt {
 
 message JobResult {
   bool success = 1;
-  bytes output = 2;
+  int32 status_code = 2;  // The receiver's HTTP status, 0 if it sent no response
   string error = 3;
   int64 duration_ms = 4;
 }
@@ -170,7 +168,7 @@ message ListDLQRequest {
 }
 
 message ListDLQResponse {
-  repeated Job jobs = 1;
+  repeated Job jobs = 1;  // As in ListJobsResponse
   int32 total = 2;
 }
 
@@ -187,21 +185,17 @@ message GetClusterHealthRequest {
 }
 
 message GetClusterHealthResponse {
-  reserved 5;
-  reserved "active_worker_count";
   string leader_id = 1;
   string leader_address = 2;      // The leader's gRPC address
   bool is_leader = 3;             // Whether the master that answers is the leader
   int32 worker_count = 4;
-  int32 pending_jobs = 6;
-  int32 running_jobs = 7;
-  int32 dlq_jobs = 8;
-  string raft_state = 9;          // "Leader" or "Follower"
+  int32 pending_jobs = 5;
+  int32 running_jobs = 6;
+  int32 dlq_jobs = 7;
+  string raft_state = 8;          // "Leader" or "Follower"
 }
 
 message ListWorkersRequest {
-  reserved 1;
-  reserved "status_filter";
 }
 
 message ListWorkersResponse {
@@ -210,11 +204,9 @@ message ListWorkersResponse {
 }
 
 message WorkerInfo {
-  reserved 5;
-  reserved "status";
   string id = 1;
   string address = 2;
   int32 max_concurrent_jobs = 3;
   int32 active_jobs = 4;                         // Only the leader knows this
-  google.protobuf.Timestamp last_heartbeat = 6;  // Only the leader knows this
+  google.protobuf.Timestamp last_heartbeat = 5;  // Only the leader knows this
 }

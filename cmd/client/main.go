@@ -1,4 +1,4 @@
-// Command client submits, inspects and cancels jobs from the command line.
+// Command client submits, inspects and cancels webhooks from the command line.
 package main
 
 import (
@@ -12,15 +12,12 @@ import (
 	"github.com/francisco3ferraz/conductor/internal/client"
 )
 
-// maxPayloadSize is gRPC's default limit on a received message.
-const maxPayloadSize = 4 * 1024 * 1024
-
 func main() {
 	addr := flag.String("addr", "localhost:9000", "Master server address")
 	action := flag.String("action", "submit", "Action: submit, status, list, cancel")
 	jobID := flag.String("job", "", "Job ID for status/cancel")
-	jobType := flag.String("type", "image_processing", "Job type")
-	payload := flag.String("payload", "test data", "Job payload")
+	url := flag.String("url", "", "Where submit sends the webhook; its host must be in the masters' webhook.receivers")
+	body := flag.String("body", "", "JSON body of the webhook")
 	timeoutSeconds := flag.Int64("timeout", 0, "Job timeout in seconds (0 = no timeout)")
 
 	caCert := flag.String("ca-cert", "", "Path to CA certificate")
@@ -58,20 +55,7 @@ func main() {
 
 	switch *action {
 	case "submit":
-		payloadBytes := []byte(*payload)
-		if len(payloadBytes) > maxPayloadSize {
-			log.Fatalf("Payload exceeds maximum size of %d bytes (4MB). Got %d bytes", maxPayloadSize, len(payloadBytes))
-		}
-
-		var jobID string
-		var err error
-
-		if *timeoutSeconds > 0 {
-			jobID, err = c.SubmitJobWithTimeout(ctx, *jobType, payloadBytes, 5, 3, *timeoutSeconds)
-		} else {
-			jobID, err = c.SubmitJob(ctx, *jobType, payloadBytes, 5, 3)
-		}
-
+		jobID, err := c.SubmitJobWithTimeout(ctx, *url, []byte(*body), 5, 3, *timeoutSeconds)
 		if err != nil {
 			log.Fatalf("SubmitJob failed: %v", err)
 		}
@@ -92,12 +76,15 @@ func main() {
 			log.Fatalf("GetJobStatus failed: %v", err)
 		}
 		fmt.Printf("Job: %s\n", job.Id)
-		fmt.Printf("Type: %s\n", job.Type)
+		fmt.Printf("URL: %s\n", job.Url)
 		fmt.Printf("Status: %s\n", job.Status)
 		fmt.Printf("Priority: %d\n", job.Priority)
 		fmt.Printf("Created: %v\n", job.CreatedAt.AsTime())
 		if job.AssignedTo != "" {
 			fmt.Printf("Assigned to: %s\n", job.AssignedTo)
+		}
+		if job.Result != nil {
+			fmt.Printf("Response status: %d\n", job.Result.StatusCode)
 		}
 		if job.ErrorMessage != "" {
 			fmt.Printf("Error: %s\n", job.ErrorMessage)
@@ -110,8 +97,8 @@ func main() {
 		}
 		fmt.Printf("Total jobs: %d\n", total)
 		for i, job := range jobs {
-			fmt.Printf("%d. ID=%s Type=%s Status=%s Priority=%d\n",
-				i+1, job.Id, job.Type, job.Status, job.Priority)
+			fmt.Printf("%d. ID=%s URL=%s Status=%s Priority=%d\n",
+				i+1, job.Id, job.Url, job.Status, job.Priority)
 		}
 
 	case "cancel":

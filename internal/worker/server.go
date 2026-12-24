@@ -28,7 +28,6 @@ func (w *Server) AssignJob(ctx context.Context, req *proto.AssignJobRequest) (*p
 	w.logger.Info("Received job assignment",
 		zap.String("job_id", req.Job.Id),
 		zap.Int64("attempt", req.Job.Attempt),
-		zap.String("type", req.Job.Type),
 		zap.Int32("priority", req.Job.Priority),
 	)
 
@@ -71,10 +70,6 @@ func (w *Server) CancelJob(ctx context.Context, req *proto.WorkerCancelJobReques
 // protoToJob converts what the leader pushes: only what running the job takes.
 // The leader keeps the retries and enforces the timeout.
 func protoToJob(pj *proto.Job) (*job.Job, error) {
-	jobType, err := job.ParseType(pj.Type)
-	if err != nil {
-		return nil, err
-	}
 	jobStatus, err := job.ParseStatus(pj.Status)
 	if err != nil {
 		return nil, err
@@ -82,8 +77,8 @@ func protoToJob(pj *proto.Job) (*job.Job, error) {
 
 	return &job.Job{
 		ID:         pj.Id,
-		Type:       jobType,
-		Payload:    pj.Payload,
+		URL:        pj.Url,
+		Body:       pj.Body,
 		Priority:   int(pj.Priority),
 		Status:     jobStatus,
 		AssignedTo: pj.AssignedTo,

@@ -30,6 +30,7 @@ type Config struct {
 	Log       LogConfig       `mapstructure:"log"`
 	Security  SecurityConfig  `mapstructure:"security"`
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
+	Webhook   WebhookConfig   `mapstructure:"webhook"`
 }
 
 type ValidationError struct {
@@ -120,6 +121,15 @@ type MetricsConfig struct {
 	Port int `mapstructure:"port"`
 }
 
+type WebhookConfig struct {
+	Receivers []Receiver `mapstructure:"receivers"` // Webhooks to any other host are refused
+}
+
+type Receiver struct {
+	Host      string `mapstructure:"host"`       // As in the URL, including any port
+	SecretEnv string `mapstructure:"secret_env"` // Names the variable holding its signing secret, which only workers read
+}
+
 type SecurityConfig struct {
 	TLS     TLSConfig `mapstructure:"tls"` // gRPC
 	JWT     JWTConfig `mapstructure:"jwt"`
@@ -180,7 +190,7 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file '%s': %w", configPath, err)
 	}
 
-	// Every setting can also be set as CONDUCTOR_<SECTION>_<KEY>.
+	// Every setting but webhook.receivers can also be set as CONDUCTOR_<SECTION>_<KEY>.
 	v.SetEnvPrefix("CONDUCTOR")
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
@@ -432,6 +442,18 @@ func (c *Config) Validate() error {
 
 	if _, err := zap.ParseAtomicLevel(c.Log.Level); err != nil {
 		errors = append(errors, ValidationError{"log.level", err.Error()})
+	}
+
+	hosts := map[string]bool{}
+	for i, r := range c.Webhook.Receivers {
+		field := fmt.Sprintf("webhook.receivers[%d]", i)
+		if r.Host == "" || r.SecretEnv == "" {
+			errors = append(errors, ValidationError{field, "needs a host and a secret_env"})
+		}
+		if hosts[r.Host] {
+			errors = append(errors, ValidationError{field, fmt.Sprintf("host %q is listed twice", r.Host)})
+		}
+		hosts[r.Host] = true
 	}
 
 	if c.Profile == ProfileProduction {

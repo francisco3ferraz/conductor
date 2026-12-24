@@ -20,8 +20,8 @@ func (s *Scheduler) sendJobToWorker(parentCtx context.Context, j *job.Job, w *co
 
 	pbJob := &proto.Job{
 		Id:         j.ID,
-		Type:       j.Type.String(),
-		Payload:    j.Payload,
+		Url:        j.URL,
+		Body:       j.Body,
 		Priority:   int32(j.Priority),
 		Status:     j.Status.String(),
 		AssignedTo: j.AssignedTo,

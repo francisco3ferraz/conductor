@@ -23,7 +23,7 @@ func TestSilentWorkerJobsAreAllFreedTogether(t *testing.T) {
 	s.cfg.Worker.HeartbeatTimeout = time.Second
 	ids := []string{first}
 	for range 3 {
-		j := job.New(job.TypeImageProcessing, []byte("x"), 5, 3, 0, "node-1")
+		j := job.New("https://receiver.test/hook", []byte("{}"), 5, 3, 0)
 		require.NoError(t, s.applier.SubmitJob(j))
 		_, err := s.applier.AssignJob(j.ID, "worker-1")
 		require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestHeartbeatNamesTheHeldAttemptsThatAreOver(t *testing.T) {
 }
 
 // The leader removed worker-1 while it was paused. Once it resumes, the job it
-// is still running, which would take its only slot for 30s, must be stopped.
+// is still running, which would take its only slot for 10s, must be stopped.
 func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -82,11 +82,12 @@ func TestRemovedWorkerStopsItsOldAttempts(t *testing.T) {
 	client, err := worker.NewClient("worker-1", []string{l.Addr().String()}, "127.0.0.1:1", 1, zap.NewNop(), nil, func() (string, error) { return "unchecked", nil })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	queue := worker.NewJobQueue(worker.NewExecutor("worker-1", zap.NewNop()), client, 1, zap.NewNop())
+	url, executor := silentReceiver(t)
+	queue := worker.NewJobQueue(executor, client, 1, zap.NewNop())
 	queue.Start()
 	t.Cleanup(queue.Stop)
 
-	j := job.New(job.TypeTestSleep, nil, 5, 3, 0, "node-1")
+	j := job.New(url, []byte("{}"), 5, 3, 0)
 	require.NoError(t, s.applier.SubmitJob(j))
 	assigned, err := s.applier.AssignJob(j.ID, "worker-1")
 	require.NoError(t, err)
