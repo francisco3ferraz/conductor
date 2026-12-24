@@ -126,12 +126,12 @@ func TestLeastLoadedWorkerWithAFreeSlotIsPicked(t *testing.T) {
 			s.RecordWorkerHeartbeat(fmt.Sprintf("worker-%d", i+1), load, nil)
 		}
 		for range 20 { // the workers are listed in random order
-			require.Equal(t, tc.want, s.leastLoadedWorker(nil).ID, "loads %v", tc.loads)
+			require.Equal(t, tc.want, s.leastLoadedWorker().ID, "loads %v", tc.loads)
 		}
 	}
 
 	s.RecordWorkerHeartbeat("worker-1", 10, nil)
-	assert.Nil(t, s.leastLoadedWorker(nil), "every worker is full")
+	assert.Nil(t, s.leastLoadedWorker(), "every worker is full")
 }
 
 func TestWorkerLoadIsKnownOnlyToTheLeader(t *testing.T) {

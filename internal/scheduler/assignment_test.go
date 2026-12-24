@@ -109,6 +109,7 @@ func TestPushThatTimedOutButArrivedIsReplacedByTheNextAttempt(t *testing.T) {
 	require.Equal(t, job.StatusPending, st)
 	require.Equal(t, attempts(id, 1), queue.Held())
 
+	s.RecordWorkerHeartbeat("worker-2", 1, queue.Held())
 	s.schedulePendingJobs(context.Background())
 
 	require.Eventually(t, func() bool { return len(queue.Held()) == 1 }, 5*time.Second, time.Millisecond)
@@ -163,6 +164,7 @@ func TestSchedulingLatencyLastsUntilTheWorkerAccepts(t *testing.T) {
 	count, _ := latency()
 	assert.Zero(t, count, "the worker refused the job")
 
+	s.RecordWorkerHeartbeat("worker-2", 0, nil)
 	s.schedulePendingJobs(context.Background())
 	count, seconds := latency()
 	assert.Equal(t, uint64(1), count)

@@ -106,6 +106,42 @@ func TestWakeAndFreedSlotAssignJobsWithoutATick(t *testing.T) {
 	assert.Equal(t, second.ID, pushed())
 }
 
+// The loop runs without a ticker, so the job must not wait for one either.
+func TestJobMovesOnFromAWorkerThatFailedItsPush(t *testing.T) {
+	s, fsm, _ := newLeaderScheduler(t)
+	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, proto.UnimplementedWorkerServiceServer{}), 10))
+	w := &fakeWorker{jobs: make(chan *proto.Job, 1)}
+	require.NoError(t, s.RegisterWorker("worker-3", serveWorker(t, w), 10))
+	s.loads["worker-1"] = workerLoad{activeJobs: 10}
+	s.loads["worker-3"] = workerLoad{activeJobs: 5} // so worker-2 is tried first
+	j := newJob(5)
+	require.NoError(t, s.applier.SubmitJob(j))
+	go s.run(t.Context(), nil)
+
+	s.Wake()
+
+	select {
+	case pushed := <-w.jobs:
+		assert.Equal(t, int64(2), pushed.Attempt, "worker-2 was tried once")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the job was not pushed to worker-3")
+	}
+	got, err := fsm.Job(j.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.FailedAttempts)
+}
+
+func TestHeartbeatMakesAWorkerThatFailedAPushAvailableAgain(t *testing.T) {
+	s, _, _ := newLeaderScheduler(t)
+	s.loads["worker-1"] = workerLoad{activeJobs: 10}
+
+	s.markPushFailed("worker-2")
+	assert.Nil(t, s.leastLoadedWorker())
+
+	s.RecordWorkerHeartbeat("worker-2", 0, nil)
+	assert.Equal(t, "worker-2", s.leastLoadedWorker().ID)
+}
+
 func TestFailingWorkerGetsOnePushPerPass(t *testing.T) {
 	s, fsm, _ := newLeaderScheduler(t)
 	require.NoError(t, s.RegisterWorker("worker-2", serveWorker(t, proto.UnimplementedWorkerServiceServer{}), 10))

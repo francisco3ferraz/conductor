@@ -123,7 +123,7 @@ The records in [`docs/adr`](docs/adr) are a few sentences each. The ones to star
 - Every master keeps every job in memory, so 10,000 pending webhooks at the 256 KB limit take about 2.5 GB on each. Completed and cancelled jobs are deleted after 24 h, dead-lettered ones never.
 - With 10,000 jobs pending, waiting retries included, or with no worker registered, submissions are refused. One receiver that is down can use up that limit for all.
 - One leader assigns all jobs one at a time, with several Raft writes for each, so throughput is limited.
-- Until a dead worker is removed, the leader may keep trying it first, and a webhook can wait those 10 s.
+- A worker that hangs instead of dying can hold up all assignments until the leader gives up on one push: 5 s in development, 10 s in production.
 - Low-priority webhooks can wait forever while higher-priority ones fill the workers.
 - All nodes share one JWT secret, so any of them can act as any other. A client can read and cancel every job.
 

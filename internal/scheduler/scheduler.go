@@ -191,23 +191,20 @@ func (s *Scheduler) schedulePendingJobs(ctx context.Context) {
 
 	s.logger.Debug("Scheduling due jobs", zap.Int("count", len(due)))
 
-	// A worker that is down or stopping can look like the least loaded one. It
-	// gets one push per pass, or every due job would be tried on it.
-	failed := make(map[string]bool)
 	for _, j := range due {
-		if !s.scheduleJob(ctx, j, failed) {
+		if !s.scheduleJob(ctx, j) {
 			break
 		}
 	}
 }
 
-// scheduleJob assigns a job to a worker and pushes it there. It adds a worker
-// that fails the push to failed, and returns false if no worker has a free slot.
-func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job, failed map[string]bool) bool {
+// scheduleJob assigns a job to a worker and pushes it there. It returns false if
+// no worker can take a job.
+func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job) bool {
 	defer s.setAsideOnPanic(j.ID)
 
 	start := time.Now()
-	worker := s.leastLoadedWorker(failed)
+	worker := s.leastLoadedWorker()
 	if worker == nil {
 		s.logger.Debug("No available workers")
 		return false
@@ -228,7 +225,7 @@ func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job, failed map[stri
 	s.addLoad(worker.ID, 1)
 	if err := s.sendJobToWorker(ctx, assigned, worker); err != nil {
 		s.addLoad(worker.ID, -1)
-		failed[worker.ID] = true
+		s.markPushFailed(worker.ID)
 		s.logger.Error("Failed to send job to worker",
 			zap.String("job_id", j.ID),
 			zap.String("worker_id", worker.ID),
@@ -241,6 +238,7 @@ func (s *Scheduler) scheduleJob(ctx context.Context, j *job.Job, failed map[stri
 		switch {
 		case err == nil:
 			s.logger.Info("Rolled back job assignment", zap.String("job_id", j.ID))
+			s.Wake() // another worker may take it
 		case errors.Is(err, consensus.ErrRejected):
 			s.logger.Info("Job moved on, assignment not rolled back", zap.String("job_id", j.ID), zap.Error(err))
 		default:
