@@ -18,6 +18,7 @@ func main() {
 	jobID := flag.String("job", "", "Job ID for status/cancel")
 	url := flag.String("url", "", "Where submit sends the webhook; its host must be in the masters' webhook.receivers")
 	body := flag.String("body", "", "JSON body of the webhook")
+	priority := flag.Int("priority", 0, "Priority of the webhook; higher is sent first")
 
 	caCert := flag.String("ca-cert", "", "Path to CA certificate")
 	certFile := flag.String("cert", "", "Path to client certificate")
@@ -54,7 +55,7 @@ func main() {
 
 	switch *action {
 	case "submit":
-		jobID, err := c.SubmitJob(ctx, *url, []byte(*body), 5, 3)
+		jobID, err := c.SubmitJob(ctx, *url, []byte(*body), int32(*priority), 0)
 		if err != nil {
 			log.Fatalf("SubmitJob failed: %v", err)
 		}
@@ -76,6 +77,9 @@ func main() {
 		fmt.Printf("Status: %s\n", job.Status)
 		fmt.Printf("Priority: %d\n", job.Priority)
 		fmt.Printf("Created: %v\n", job.CreatedAt.AsTime())
+		if job.DueAt != nil {
+			fmt.Printf("Next attempt due: %v\n", job.DueAt.AsTime())
+		}
 		if job.AssignedTo != "" {
 			fmt.Printf("Assigned to: %s\n", job.AssignedTo)
 		}
