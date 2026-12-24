@@ -1,6 +1,6 @@
 # Conductor
 
-A webhook delivery service in Go. You submit a URL and a JSON body, and Conductor posts the body to the URL, trying again if that fails. Three masters replicate every webhook with Raft, and the leader pushes each one to a worker, which sends it. An accepted webhook is delivered at least once or ends up in a dead-letter queue, even if the leader or the worker sending it dies. Inside Conductor, a webhook to deliver is called a job.
+A webhook delivery service in Go. You submit a URL and a JSON body, and Conductor posts the body to the URL, trying again if that fails. Three masters replicate every webhook with Raft, and the leader pushes each one to a worker, which sends it. Unless it is cancelled, an accepted webhook is delivered at least once or ends up in a dead-letter queue, even if the leader or the worker sending it dies. Inside Conductor, a webhook to deliver is called a job.
 
 - **Delivery.** An attempt is one POST of at most 10 s. A 2xx answer completes the job. Anything else fails the attempt, redirects included, and so does no answer. The job keeps the answer's status code but not its body.
 - **Receivers.** Masters accept webhooks only for the hosts listed in `webhook.receivers`, with a JSON body of at most 256 KB, and refuse any other at submission. Each request is signed as [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) specifies, with that receiver's own secret, and carries the job ID as `webhook-id`. The ID is the same in every attempt, so a receiver can drop duplicates.
@@ -39,7 +39,7 @@ JWT_SECRET_KEY=dev-secret make run-master                   # terminal 2
 export WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)      # terminal 3
 JWT_SECRET_KEY=dev-secret make run-worker
 
-./bin/client -url http://localhost:8000/hook -body '{"hello":"world"}'
+./bin/client -url http://localhost:8000/hook -body '{"hello":"world"}'    # terminal 4
 ```
 
 ## Configure it
