@@ -37,6 +37,25 @@ func newSingleNode(t *testing.T) (*FSM, *Applier) {
 	return fsm, NewApplier(node, time.Second)
 }
 
+// Holding the FSM's lock stops Raft halfway through a write, as a hung disk would.
+func TestWritesAndReadsGiveUpWhenRaftHangs(t *testing.T) {
+	fsm, apply := newSingleNode(t)
+	fsm.mu.Lock()
+	giveUp := time.AfterFunc(10*time.Second, fsm.mu.Unlock)
+
+	start := time.Now()
+	err := apply.CancelJob("job-1")
+	assert.ErrorContains(t, err, "timed out waiting for Raft")
+	assert.NotErrorIs(t, err, ErrRejected)
+	assert.ErrorContains(t, apply.raft.Barrier(time.Second), "timed out waiting for Raft")
+
+	assert.InDelta(t, 2, time.Since(start).Seconds(), 1, "two waits of 1s")
+	if giveUp.Stop() {
+		fsm.mu.Unlock()
+	}
+	assert.NoError(t, apply.raft.Barrier(5*time.Second), "Raft goes on once the hang is over")
+}
+
 func TestApplyReturnsStateMachineRejection(t *testing.T) {
 	fsm, apply := newSingleNode(t)
 

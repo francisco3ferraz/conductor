@@ -277,16 +277,7 @@ func (s *Scheduler) setAsideOnPanic(jobID string) {
 	if p == nil {
 		return
 	}
-	written := make(chan error, 1)
-	go func() { written <- s.applier.SetAsideJob(jobID, fmt.Sprintf("the scheduler panicked: %v", p)) }()
-
-	var err error
-	select {
-	case err = <-written:
-	case <-time.After(s.cfg.Raft.ApplyTimeout): // Raft's own timeout does not cover the commit
-		err = errors.New("timed out")
-	}
-	if err != nil {
+	if err := s.applier.SetAsideJob(jobID, fmt.Sprintf("the scheduler panicked: %v", p)); err != nil {
 		s.logger.Error("Failed to set aside the job that caused a panic", zap.String("job_id", jobID), zap.Error(err))
 	}
 	panic(p)

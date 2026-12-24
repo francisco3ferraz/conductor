@@ -141,18 +141,33 @@ func (rn *RaftNode) IsMember() (bool, error) {
 }
 
 // ErrRejected marks a command that Raft committed but the FSM refused, so
-// sending it again is refused again. Any other Apply error is Raft's own.
+// sending it again is refused again. After any other Apply error the command may
+// or may not have been committed, or still be.
 var ErrRejected = errors.New("command rejected by state machine")
 
 func (rn *RaftNode) Apply(cmd []byte, timeout time.Duration) (any, error) {
+	deadline := time.After(timeout)
 	future := rn.raft.Apply(cmd, timeout)
-	if err := future.Error(); err != nil {
+	if err := await(future, deadline); err != nil {
 		return nil, fmt.Errorf("failed to apply command: %w", err)
 	}
 	if err, ok := future.Response().(error); ok {
 		return nil, fmt.Errorf("%w: %w", ErrRejected, err)
 	}
 	return future.Response(), nil
+}
+
+// await gives up on a future at the deadline. Raft's own timeouts only cover the
+// wait for its queue, so a leader whose disk hangs would block its callers.
+func await(future raft.Future, deadline <-chan time.Time) error {
+	done := make(chan error, 1)
+	go func() { done <- future.Error() }()
+	select {
+	case err := <-done:
+		return err
+	case <-deadline:
+		return errors.New("timed out waiting for Raft")
+	}
 }
 
 func (rn *RaftNode) IsLeader() bool {
@@ -249,8 +264,8 @@ func (rn *RaftNode) State() raft.RaftState {
 // Barrier waits until this leader's FSM has applied every write made before the
 // call.
 func (rn *RaftNode) Barrier(timeout time.Duration) error {
-	future := rn.raft.Barrier(timeout)
-	if err := future.Error(); err != nil {
+	deadline := time.After(timeout)
+	if err := await(rn.raft.Barrier(timeout), deadline); err != nil {
 		return fmt.Errorf("barrier failed: %w", err)
 	}
 	return nil
