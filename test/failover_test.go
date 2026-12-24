@@ -182,6 +182,67 @@ func TestFailedWebhookIsSentAgain(t *testing.T) {
 	}
 }
 
+// TestDeadLetteredWebhookIsRetried has the receiver fail every attempt of a
+// webhook and then recover. The webhook must be listed as dead-lettered until it
+// is retried, and then arrive with the same ID.
+func TestDeadLetteredWebhookIsRetried(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a master and a worker")
+	}
+
+	bin := buildBinaries(t)
+	receiver := newReceiver(t)
+	runDir := newRunDir(t, receiver)
+	m := startMaster(t, bin, runDir, 1, "", nil, "SCHEDULER_FIRST_RETRY_WAIT=100ms")
+	waitForLeader(t, []*master{m}, 15*time.Second)
+	startWorker(t, bin, runDir, "worker-1", m.grpcAddr, freePort(t), nil)
+	waitForWorkers(t, m, 1, 15*time.Second)
+
+	held := receiver.holdRequests()
+	id := submit(t, m, receiver)
+	for range 3 { // submit allows 3 attempts
+		waitForRequest(t, held, id, 10*time.Second).answer <- http.StatusInternalServerError
+	}
+	if j := waitForTerminal(t, m, id, 10*time.Second); j.Status != "failed" {
+		t.Fatalf("job %s ended %q, want \"failed\"", id, j.Status)
+	}
+
+	c, err := client.New(m.grpcAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	jobs, total, err := c.ListDLQ(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || total != 1 {
+		t.Fatalf("dead-letter queue lists %d of %d jobs, want 1 of 1", len(jobs), total)
+	}
+	const wantError = "receiver answered with status 500"
+	if j := jobs[0]; j.Id != id || j.FailedAttempts != 3 || j.ErrorMessage != wantError {
+		t.Errorf("dead-letter queue has job %s with %d failed attempts and error %q, want %s with 3 and %q", j.Id, j.FailedAttempts, j.ErrorMessage, id, wantError)
+	}
+
+	if err := c.RetryFromDLQ(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	waitForRequest(t, held, id, 10*time.Second).answer <- http.StatusOK
+	if j := waitForTerminal(t, m, id, 10*time.Second); j.Status != "completed" {
+		t.Errorf("job %s ended %q after the retry, want \"completed\"", id, j.Status)
+	}
+	jobs, total, err = c.ListDLQ(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 || total != 0 {
+		t.Errorf("dead-letter queue lists %d of %d jobs after the retry, want none", len(jobs), total)
+	}
+}
+
 // TestStoppingWorkerDeliversItsResult asks a worker to stop while the receiver
 // holds its request. That attempt must complete, and a webhook submitted
 // meanwhile must go straight to the other worker.
